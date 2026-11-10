@@ -101,6 +101,19 @@ The runner builds `dist/` first, installs it twice (idempotency check), installs
 `tap`, runs every file, prints a per-image summary and exits non-zero on any
 failure or plan mismatch. Containers are named `mpm-<image>` and removed at the end.
 
+`MPM_TAG=<tag>` appends the tag to the container name (`mpm-mysql-8-4-<tag>`), so two suites in two
+checkouts can run at the same time without removing each other's container. Shell tests receive the
+container name as their first argument, so they need no change.
+
+```bash
+MPM_TAG=ops MPM_IMAGES="mysql:8.4" tests/run.sh
+```
+
+`shell/test-least-privilege.sh` replaces schema `partman` with a build made with `--definer` and
+installs the normal build again when it ends (also on failure); it sets
+`log_bin_trust_function_creators` for its duration and restores it. It overwrites `dist/` with the
+normal build at the end, which is the same file as the committed one.
+
 Matrix:
 
 | image | why |
@@ -195,6 +208,8 @@ File names mirror pg_partman where the case is the same.
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
 | `test-tap.sql` | the TAP library itself | M1 |
 | `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
+| `shell/test-least-privilege.sh` (50) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | M7, done (7.1) |
+| `shell/test-dump-partition.sh` (38) | `bin/dump_partition.sh`: refusals (partitioned, missing, bad name, password option, usage, no connection), dry run changes nothing, dump with files and checksum, round trip restore with newline, quote, backslash, UTF-8 and NULL, damaged dump, truncated dump with a fresh checksum, missing row, tampered count, table changed since the dump (table kept every time), `--verify --drop`, one-run dump and drop uncompressed, empty table with `--defaults-file`, managed table refused | M7, done (7.2) |
 | `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 chain (95 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.6.0 file refuses the 0.5.0 layout), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 / M5 |
 | `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | M4, done (4.2) |
 | `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | M4, done (4.4) |

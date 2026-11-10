@@ -6,6 +6,11 @@ Table change: apply `updates/mysql_partman--0.5.0--0.6.0.sql` to a 0.5.0 install
 `dist/mysql_partman--0.6.0.sql`. The install file refuses to run on the 0.5.0 layout, and the update refuses
 to run twice.
 
+- `bin/create_definer.sql`: a least-privilege owner account, with each grant explained and a variant with
+  grants per schema. `bin/dump_partition.sh`: `mysqldump` of an archive table with SHA-256 and metadata files,
+  a verify step, and a drop only with `--drop` after verification.
+- `tests/run.sh` reads `MPM_TAG` (container `mpm-<image>-<tag>`) so two runs can share a host.
+- New pages: `docs/managed_services.md` (RDS, Aurora, Cloud SQL, Azure), `docs/replication.md`, `docs/faq.md`.
 - `part_config` gets `partition_data_in_progress`, `partition_data_position` and `undo_in_progress`.
   Scheduled maintenance logs `skipped` for a table whose copy or undo is unfinished.
 - `partition_data_proc(table, source_table, options)`: copies or moves rows from a plain table into the managed

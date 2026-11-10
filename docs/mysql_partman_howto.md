@@ -398,6 +398,61 @@ creating a wide first partition.
   `run_maintenance()` from EventBridge + Lambda, or any cron host.
 - Nothing in mysql_partman needs SUPER, `SET GLOBAL` or binary log control.
 
+## Running without root
+
+The routines run with the privileges of the account that installed them, so the install account is the
+one that needs `ALTER`, `CREATE`, `DROP` on your tables. `bin/create_definer.sql` creates an account with
+exactly what mysql_partman needs and no `SUPER`, `FILE`, `RELOAD` or `GRANT OPTION`:
+
+```bash
+# 1. edit the three SET lines at the top (name, host, password), then
+mysql -u root -p < bin/create_definer.sql
+# 2. the server must let non-SUPER accounts create stored functions while the binary log is on
+#    (the RDS/Aurora default; on your own server ask an administrator): log_bin_trust_function_creators = 1
+# 3. build the install file with that definer and install it as that account
+./build.sh --definer 'partman_owner@localhost'
+mysql -u partman_owner -p < dist/mysql_partman--<version>.sql
+# 4. applications and people only need EXECUTE
+mysql -u root -p -e "GRANT EXECUTE ON partman.* TO 'app'@'%'"
+```
+
+When the file grants on `*.*` you may prefer one grant per schema: the file ends with a commented variant.
+A privilege that is missing later is not silent: maintenance logs an `error` row such as
+`ALTER command denied to user 'partman_owner'@'localhost'` (errno 1142) and `maintenance_last_run` turns NULL,
+which the `status` view and the monitoring queries already alert on. Without `PROCESS` and the two
+`performance_schema` grants the long-transaction pre-check does nothing, quietly.
+
+## Archiving and dropping retained tables
+
+With `retention_keep_table = 1` the expired partitions stay as tables (`events_p20260801`, ...).
+To move them to cold storage and free the space, dump each one, verify it and drop it:
+
+```bash
+# credentials in a mode-600 option file, never on the command line
+cat > ~/.partman-dump.cnf <<'CNF'
+[client]
+user=archiver
+password=...
+host=db.example.com
+CNF
+chmod 600 ~/.partman-dump.cnf
+
+bin/dump_partition.sh --defaults-file ~/.partman-dump.cnf --dry-run app_archive.events_p20260801   # look first
+bin/dump_partition.sh --defaults-file ~/.partman-dump.cnf --output-dir /backup/archive --drop app_archive.events_p20260801
+```
+
+The script writes `<schema>.<table>.<time>.sql.gz`, a `.sha256` file and a `.meta` file with the row
+count, verifies all three against the table, and drops the table only then. To copy the files to object
+storage first and drop later, run without `--drop`, and when the copy is in place:
+
+```bash
+bin/dump_partition.sh --defaults-file ~/.partman-dump.cnf --verify /backup/archive/app_archive.events_p20260801.<time>.sql.gz --drop
+```
+
+It refuses a table that still has partitions or that partman manages, so it cannot remove live data.
+Restore with `gzip -dc dump.sql.gz | mysql target_schema`. The account needs `SELECT` and `LOCK TABLES`
+on the archive schema, and `DROP` to use `--drop`.
+
 ## Removing partitioning
 
 *0.4.0 / 0.6.0.*

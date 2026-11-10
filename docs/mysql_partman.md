@@ -787,7 +787,71 @@ Nothing is scanned; the figures are estimates or counts of the moment you read.
 
 *Since 0.8.0.*
 
-- `bin/dump_partition.sh`: dumps every standalone table in a schema produced by
-  `retention_keep_table` with `mysqldump`, writes a SHA-512 next to each dump, and
-  drops the table only after the dump verified. Counterpart of `dump_partition.py`.
-- `bin/create_definer.sql`: creates a least-privilege account to own the routines.
+### bin/create_definer.sql
+
+Creates the account that owns the routines, with the privileges mysql_partman needs and nothing more.
+The name, host and password are three `SET` lines at the top of the file.
+
+```bash
+mysql -u root -p < bin/create_definer.sql          # after editing the SET lines
+./build.sh --definer 'partman_owner@localhost'
+mysql -u partman_owner -p < dist/mysql_partman--<version>.sql
+```
+
+The owner holds no `SUPER`, `FILE`, `RELOAD`, `CREATE USER` or `GRANT OPTION`:
+
+| scope | privileges | what for |
+|---|---|---|
+| `partman.*` | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, EVENT, CREATE VIEW, CREATE TEMPORARY TABLES` | its own tables, routines, views, event and the temporary table of `_bounds`; it creates schema `partman` itself |
+| `*.*` | `SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX` | the managed schemas and the retention schemas: `REORGANIZE`, `ADD`, `DROP PARTITION`, `EXCHANGE PARTITION`, `ANALYZE`, `CREATE TABLE ... LIKE`; `SELECT` is also what makes `information_schema` show a table's partitions to the account |
+| `*.*` | `PROCESS` | the long-transaction pre-check (`INNODB_TRX` shows only the account's own transactions without it) |
+| `performance_schema.metadata_locks`, `performance_schema.threads` | `SELECT` | the same pre-check. Without `PROCESS` and these two, the pre-check is silent and every table is maintained |
+
+For per-schema grants instead of `*.*`, the file ends with a commented variant: the same seven
+privileges on each managed schema and each retention schema. The retention schema must exist and
+the owner must hold a privilege on it, or `create_partition` answers `schema does not exist`; a
+managed table in a schema without a grant is refused as not found.
+
+Callers need `EXECUTE ON partman.*`. The views `status` and `partitions` also need `SELECT` on
+the view, and, because `information_schema` inside a view is filtered by the caller's privileges
+and not the definer's, they list partitions only for tables the caller can read; the `show_*`
+procedures have no such limit.
+
+Prerequisite: while the binary log is on, MySQL lets only an account with `SUPER` create a stored
+function unless the server has `log_bin_trust_function_creators = 1` (the RDS and Aurora default).
+Set it once as an administrator before installing as the owner; the install otherwise stops with
+error 1419 naming the variable. A missing privilege later shows up in `part_log` as an `error`
+row with the server message (`ALTER command denied to user ...`, errno 1142) and
+`maintenance_last_run` NULL.
+
+`tests/shell/test-least-privilege.sh` installs as this account and runs the workload as a user with
+only `EXECUTE`.
+
+### bin/dump_partition.sh
+
+Dumps one archive table (the standalone tables that `retention_keep_table` leaves behind), verifies
+the dump, and drops the table only when asked and only after the verification passed.
+
+```bash
+bin/dump_partition.sh [options] SCHEMA.TABLE
+bin/dump_partition.sh [options] --verify DUMPFILE
+```
+
+| option | meaning |
+|---|---|
+| `--defaults-file FILE`, `--host`, `--port`, `--user` | connection. The password comes from the option file (mode 600) or `MYSQL_PWD`; a password on the command line is refused |
+| `--output-dir DIR` | default the current directory, created if missing |
+| `--compress gzip\|zstd\|none` | default `gzip` |
+| `--drop` | drop the table after the dump verified |
+| `--verify DUMPFILE` | verify an existing dump (and, with `--drop`, drop its table), for dumps moved to other storage first |
+| `--dry-run` | run the read-only checks, print the plan, write and drop nothing |
+
+Steps: refuse a table that still has partition definitions (a partitioned table, or a partition still
+attached to one), is not a base table, or is in `partman.part_config`; count the rows; `mysqldump
+--single-transaction --skip-extended-insert` (one `INSERT` per row); write `<dump>.sha256` (SHA-256,
+`sha256sum` format) and `<dump>.meta` (table, row count, server version, time); verify: the checksum
+is re-read, the dump must decompress, end with the mysqldump completion line and hold as many
+`INSERT` lines as the recorded row count, and the table must hold that many rows now; with `--drop`,
+the row count is checked again right before `DROP TABLE`. Any failed check keeps the table and the
+files and exits 1 (2 for a usage error). The account needs `SELECT` and `LOCK TABLES` on the table,
+and `DROP` with `--drop`. Counterpart of `dump_partition.py`.
