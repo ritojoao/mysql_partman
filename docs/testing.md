@@ -138,7 +138,7 @@ File names mirror pg_partman where the case is the same.
 | `test-time-weekly.sql` | `test-time-weekly.sql` | M1 |
 | `test-time-monthly.sql`, `-quarterly`, `-yearly` | `test-time-monthly.sql`, `test-time-quarterly.sql`, `test-time-yearly.sql` | M1 |
 | `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql` (no seconds interval) | M2 |
-| `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql` | M2 |
+| `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql`, `test-interval-100-years.sql` (36: `100 years`, names and bounds centuries ahead, premake from the calendar year, bounds up to year 9900, refusal past the `DATETIME` range, interval grammar) | M2 |
 | `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | M2 |
 | `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | M2 |
 | `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` (40 assertions each: exact integer bounds, session at -03:00 and +09:00, retention drop and exchange, pmax repair, manual create and drop, gap fill, `infinite_time_partitions = 0`, show_*, views, dump) | M4, done (4.3) |
@@ -206,6 +206,9 @@ File names mirror pg_partman where the case is the same.
 | `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
 | `test-create-partition-options.sql` | every option key and its validation | M2 |
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
+| `test-generated-column.sql` (38) | control column is a `STORED` generated column (`DATE` from a `DATETIME`, `INT` from an expression): create_parent, premake, rows per partition, retention by drop and by exchange; nullable and outside-the-primary-key refusals | gap vs pg_partman |
+| `test-mixed-case-names.sql` (23) | backtick-quoted schema, table and column names with mixed case, a space or a dash: part_config as typed, partitions, premake, retention by exchange (archive name with a space) and drop, exact quoted statements in `part_log` | gap vs pg_partman |
+| `test-no-default-schema.sql` (19) | the API called from a default schema that is neither `partman` nor the table's: everything works with qualified names, nothing is created in the schema the session sits in | gap vs pg_partman |
 | `test-tap.sql` | the TAP library itself | M1 |
 | `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
 | `shell/test-least-privilege.sh` (50) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | M7, done (7.1) |
