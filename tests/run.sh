@@ -11,6 +11,8 @@ export PW=mpm-test
 TOTAL_FAIL=0
 SUMMARY=()
 
+DIST="$("$ROOT/build.sh")" || { echo "build failed"; exit 1; }
+
 source "$ROOT/tests/lib.sh"
 source "$ROOT/tests/cases.sh"
 
@@ -32,11 +34,11 @@ for image in "${IMAGES[@]}"; do
   echo "   server $(q 'SELECT VERSION()')"
 
   PASS=0 FAIL=0
-  if ! out=$(sql < "$ROOT/sql/partman.sql" 2>&1); then
+  if ! out=$(sql < "$DIST" 2>&1); then
     echo "   install failed: $out"
     FAIL=1
   else
-    sql < "$ROOT/sql/partman.sql" >/dev/null 2>&1 || { echo "   second install failed"; FAIL=1; }
+    sql < "$DIST" >/dev/null 2>&1 || { echo "   second install failed"; FAIL=1; }
     run_cases
   fi
   SUMMARY+=("$image: $PASS passed, $FAIL failed")

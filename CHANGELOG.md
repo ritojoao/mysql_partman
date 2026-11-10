@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+NEW FEATURES
+
+- Source split into one file per object under `sql/`; `build.sh` assembles
+  `dist/mysql_partman--<VERSION>.sql`, with an optional `--definer 'user@host'`.
+- `VERSION` file and `partman.version()`.
+- `partman.part_settings` table (`maintenance_wait`, `analyze`, `skip_read_only`,
+  `log_retention_days`, `default_premake`) and the `_setting()` function.
+- `create_parent` uses the `default_premake` setting when `p_premake` is NULL.
+
 ## 0.1.0
 
 First cut.

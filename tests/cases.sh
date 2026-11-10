@@ -167,7 +167,18 @@ case_install() {
   echo " - install objects"
   eq "event installed" "$(q "SELECT CONCAT(EVENT_NAME, ' ', INTERVAL_VALUE, ' ', INTERVAL_FIELD)
                                FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman'")" "run_maintenance_event 1 HOUR"
-  eq "routines" "$(q "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman'")" "13"
+  eq "routines" "$(q "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman'")" "15"
+  eq "version" "$(q 'SELECT partman.version()')" "0.2.0"
+  eq "settings seeded" "$(q 'SELECT COUNT(*) FROM partman.part_settings')" "5"
+}
+
+case_settings() {
+  echo " - default_premake setting"
+  q "CREATE TABLE app.dflt (id INT NOT NULL PRIMARY KEY)"
+  q "UPDATE partman.part_settings SET value = '2' WHERE name = 'default_premake'"
+  do_sql "create_parent with NULL premake" "CALL partman.create_parent('app.dflt', 'id', 'id', '10', NULL)"
+  q "UPDATE partman.part_settings SET value = '4' WHERE name = 'default_premake'"
+  eq "current + 2 + pmax" "$(parts app dflt)" "p0 p10 p20 pmax"
 }
 
 run_cases() {
@@ -180,4 +191,5 @@ run_cases() {
   case_adopt_monthly
   case_rejections
   case_lock_retry
+  case_settings
 }

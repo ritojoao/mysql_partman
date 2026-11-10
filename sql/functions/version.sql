@@ -1,0 +1,10 @@
+DROP FUNCTION IF EXISTS version;
+
+DELIMITER $$
+
+-- Installed version, substituted by build.sh.
+CREATE FUNCTION version() RETURNS VARCHAR(16)
+  DETERMINISTIC NO SQL
+RETURN '@VERSION@'$$
+
+DELIMITER ;

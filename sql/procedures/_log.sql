@@ -1,0 +1,14 @@
+DROP PROCEDURE IF EXISTS _log;
+
+DELIMITER $$
+
+CREATE PROCEDURE _log(IN p_id INT UNSIGNED, IN p_action VARCHAR(32), IN p_status VARCHAR(16),
+                      IN p_stmt TEXT, IN p_msg TEXT)
+BEGIN
+  INSERT INTO part_log (config_id, table_schema, table_name, action, status, statement, message)
+  SELECT p_id, c.table_schema, c.table_name, p_action, p_status, p_stmt, p_msg
+    FROM (SELECT 1) AS one
+    LEFT JOIN part_config AS c ON c.id = p_id;
+END$$
+
+DELIMITER ;

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Assemble sql/ into dist/mysql_partman--<VERSION>.sql and print its path.
+#   ./build.sh [--definer 'user@host']
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFINER=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --definer) DEFINER="${2:?--definer needs user@host}"; shift 2 ;;
+    *) echo "usage: build.sh [--definer 'user@host']" >&2; exit 2 ;;
+  esac
+done
+
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+OUT="$ROOT/dist/mysql_partman--$VERSION.sql"
+mkdir -p "$ROOT/dist"
+
+emit() { cat "$1"; }
+
+{
+  emit "$ROOT/sql/header.sql"
+  for t in part_config part_log part_settings; do emit "$ROOT/sql/tables/$t.sql"; done
+  for f in $(cd "$ROOT/sql/functions" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/functions/$f"; done
+  for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls _*.sql 2>/dev/null | sort); do emit "$ROOT/sql/procedures/$f"; done
+  for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls [!_]*.sql | sort); do emit "$ROOT/sql/procedures/$f"; done
+  for f in $(cd "$ROOT/sql/events" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/events/$f"; done
+} > "$OUT.tmp"
+
+if [[ -n "$DEFINER" ]]; then
+  d_user="${DEFINER%@*}"; d_host="${DEFINER##*@}"
+  sed -E "s/^CREATE (FUNCTION|PROCEDURE|EVENT)/CREATE DEFINER=\`$d_user\`@\`$d_host\` \1/" "$OUT.tmp" > "$OUT.tmp2"
+  mv "$OUT.tmp2" "$OUT.tmp"
+fi
+
+sed "s/@VERSION@/$VERSION/g" "$OUT.tmp" > "$OUT"
+rm -f "$OUT.tmp"
+echo "$OUT"

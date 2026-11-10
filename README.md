@@ -15,11 +15,14 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < sql/partman.sql
+mysql -u root -p < dist/mysql_partman--0.2.0.sql
 ```
 
-This creates the `partman` schema with `part_config`, `part_log`, the procedures,
-and an hourly event. Running it again keeps the tables and replaces the routines.
+`./build.sh` is only needed by developers: it assembles the files in `sql/` into
+that `dist/` file, which is committed.
+
+This creates the `partman` schema with `part_config`, `part_log`, `part_settings`,
+the functions and procedures, and an hourly event. Running it again keeps the tables and replaces the routines.
 Remove everything with `DROP DATABASE partman;`.
 
 The routines run as their definer (the user that installed them), so that user

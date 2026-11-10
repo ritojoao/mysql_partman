@@ -1,0 +1,10 @@
+DROP FUNCTION IF EXISTS _qi;
+
+DELIMITER $$
+
+-- Quote an identifier.
+CREATE FUNCTION _qi(p_name VARCHAR(64)) RETURNS VARCHAR(130)
+  DETERMINISTIC NO SQL
+RETURN CONCAT('`', REPLACE(p_name, '`', '``'), '`')$$
+
+DELIMITER ;
