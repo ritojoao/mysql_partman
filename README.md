@@ -1,63 +1,71 @@
 # mysql_partman
 
-Partition management for MySQL, in the spirit of PostgreSQL's
-[pg_partman](https://github.com/pgpartman/pg_partman).
+[![test](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml/badge.svg)](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml)
 
-Status: version 0.7.0 (unreleased; 0.4.0 is the last release). Pure SQL (stored procedures and one EVENT), tested on
-MySQL 8.0.39, 8.4 and the current `mysql:latest` image. Not used in production yet.
+mysql_partman is a partition manager for MySQL, written in pure SQL (stored procedures, functions, views and one
+EVENT). It is for DBAs and developers who run time-series or id-ranged tables on MySQL and want partitions created
+ahead of the data and expired on schedule. Think of it as pg_partman for MySQL: it follows the model of
+[pg_partman](https://github.com/pgpartman/pg_partman), the PostgreSQL extension, adapted to what MySQL can do.
 
 ## Why
 
-MySQL has native partitioning but no maintained tool to run it day to day.
-The usual answer is a stored procedure and an EVENT copied from a blog post.
-The closest project, yahoo/mysql_partition_manager, was archived in 2020.
+MySQL has native partitioning but no maintained tool to run it day to day. Doing it by hand goes wrong in
+predictable ways:
+
+- Nobody adds the next partition, and inserts fail or pile up in `pmax`.
+- Retention is a manual `DROP PARTITION`, run late or against the wrong range.
+- `pmax` collects rows, and splitting it later rewrites them.
+- Moving a live table onto partitions means one blocking copy, or a hand-written batch job.
+
+mysql_partman registers a table once and then keeps the layout ahead of the data, applies retention, and logs
+every statement it runs.
+
+## Features
+
+- Time partitions (second to year) and integer id partitions, with `premake` partitions kept ahead of the data.
+- Control columns: `DATE`, `DATETIME`, `TIMESTAMP` (with a stored time zone), integer epoch columns, and
+  integer `id` columns. `BINARY(16)` UUID columns (v7, experimental, and v1) and
+  text columns that hold a time are supported too.
+- `HASH` and `KEY` subpartitions under the managed partitions.
+- Retention by `DROP` or by `EXCHANGE` into an archive table, optionally in another schema.
+- Adopts a table that is already partitioned, including layouts with no `pmax` and `LIST` layouts.
+- Partitions a table that already has rows: one blocking copy (`allow_copy`) or batched online copy
+  (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`).
+- Dry run for maintenance and for `create_partition`: the plan is returned and written to `part_log`; the
+  `create_partition` dry run also prints the `ALTER` and ready-made gh-ost and pt-online-schema-change lines.
+- Inspection procedures (`show_partitions`, `check_default`, `check_unique`, and others) and the views
+  `partman.partitions` and `partman.status`.
+- Manual procedures for one-off work: backfill, gap fill, retention once, `dump_partitioned_table_definition`.
+- Lock wait retry, a maintenance lock between runs, and a log table with a retention of its own.
+- An optional least-privilege definer account and an archive dump tool in `bin/`.
+
+The full list and the status of each pg_partman feature is in [docs/parity.md](docs/parity.md).
+
+## Requirements
+
+- MySQL 8.0 or 8.4. CI runs the suite on `mysql:8.0.39`, `mysql:8.4` and `mysql:latest`.
+- MariaDB is not supported yet; see [docs/mariadb.md](docs/mariadb.md).
+- An account that can create the `partman` schema and alter the managed tables.
+- `event_scheduler = ON` if you use the installed event. It is ON by default in MySQL 8.0, but OFF in the default
+  RDS and Aurora parameter groups.
+- With the binary log on, an account without `SUPER` needs `log_bin_trust_function_creators = 1` before the
+  install (error 1419 otherwise).
+
+Notes for RDS, Aurora, Cloud SQL and Azure are in [docs/managed_services.md](docs/managed_services.md).
 
 ## Install
+
+The install file is committed in `dist/`:
 
 ```bash
 mysql -u root -p < dist/mysql_partman--0.7.0.sql
 ```
 
-Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
+This creates the `partman` schema. Running it again keeps the tables and the event and replaces the routines and
+views. To remove everything: `DROP DATABASE partman;`. Upgrading from an older version needs the update files
+first; see [docs/upgrading.md](docs/upgrading.md). Developers rebuild the install file with `./build.sh`.
 
-Upgrading from 0.5.0: apply `updates/mysql_partman--0.5.0--0.6.0.sql` first (it adds the
-`undo_in_progress`, `partition_data_in_progress` and `partition_data_position` columns to `part_config`;
-existing tables keep working unchanged), then `updates/mysql_partman--0.6.0--0.7.0.sql`, then the install file. The install file refuses to run on the 0.5.0 and 0.6.0 layouts.
-
-Upgrading from 0.4.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and then `updates/mysql_partman--0.5.0--0.6.0.sql` (the first adds
-`partition_method`, `epoch`, `has_pmax` and `time_zone` to `part_config`; existing tables keep
-working unchanged), then the install file. The install file refuses to run on the 0.4.0 layout.
-
-Upgrading from 0.3.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and `updates/mysql_partman--0.5.0--0.6.0.sql` (the 0.3.0 to 0.4.0
-step has no table changes; `updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder),
-then the install file.
-
-Upgrading from 0.2.0: apply the update files in order (`0.2.0--0.3.0`, `0.3.0--0.4.0`, `0.4.0--0.5.0`, `0.5.0--0.6.0`); the first (it
-changes `part_config` and `part_log`), then the install file. The install file
-refuses to run on the old table layout.
-
-`./build.sh` is only needed by developers: it assembles the files in `sql/` into
-that `dist/` file, which is committed.
-
-This creates the `partman` schema with `part_config`, `part_log`, `part_settings`,
-the functions and procedures, two views and an hourly event. Running it again keeps the tables and the event
-(it is created with `CREATE EVENT IF NOT EXISTS`) and replaces the routines and views. To change the event
-schedule use `ALTER EVENT`, see the reference. Remove everything with `DROP DATABASE partman;`.
-
-With the binary log on, MySQL lets only an account with `SUPER` create a stored function unless
-`log_bin_trust_function_creators = 1`. An installer without `SUPER` gets error 1419 otherwise. Set the variable
-before installing (on RDS and Aurora it is a parameter group setting); the install file itself runs no `SET GLOBAL`.
-
-The routines run as their definer (the user that installed them), so that user
-needs `ALTER`, `CREATE`, `DROP` and `SELECT` on the managed tables.
-To keep root out of it, `bin/create_definer.sql` creates a least-privilege owner account
-(no `SUPER`, `FILE` or `GRANT OPTION`) and `./build.sh --definer 'partman_owner@localhost'`
-builds the install file for it; callers then need only `EXECUTE ON partman.*`.
-See [Scripts in the reference](docs/mysql_partman.md#scripts).
-
-## Usage
-
-### Put a table under management
+## Quickstart
 
 ```sql
 CREATE TABLE app.events (
@@ -67,347 +75,97 @@ CREATE TABLE app.events (
   PRIMARY KEY (id, created_at)
 );
 
-CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4}');
 ```
 
-`create_parent(table, column, type, interval, premake)`:
-
-| argument | values |
-|---|---|
-| `table` | `'schema.table'`, always schema-qualified |
-| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for second, minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, and a `BINARY(16)` column with the `uuid` option holds UUIDv7 (`create_partition` only) |
-| `type` | `'time'` or `'id'` |
-| `interval` | `'<n> <unit>'` with unit `second`, `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Second, minute and hour intervals need a `DATETIME` column and must divide one day evenly (`'30 second'`, `'10 minute'`, `'6 hour'`; not `'7 minute'`); a 1 second interval is 86400 partitions a day, so it needs a short `retention`, and the `max_partitions_per_run` guard stops catch-up after a gap |
-| `premake` | partitions kept ahead of the current one; `NULL` means the setting `default_premake` (4) |
-
-The table must be either:
-
-- empty and unpartitioned: it gets `PARTITION BY RANGE COLUMNS(column)` with the
-  current period, `premake` periods ahead and a `pmax` catch-all (a `TIMESTAMP` column
-  gets `PARTITION BY RANGE (UNIX_TIMESTAMP(column))` with integer bounds, see below); or
-- already partitioned by `RANGE COLUMNS(column)`, `RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(column))`
-  (including the integer epoch and UUIDv7 forms) with `PARTITION pmax VALUES LESS THAN (MAXVALUE)` last, or
-  by `LIST COLUMNS(id)` with one id per partition: the layout is adopted as is and maintenance runs once to
-  fill in the premake. A layout with no `pmax` is adopted with `"pmax": false`, a `LIST` table with
-  `"list": true`; see [Layouts and adoption](#layouts-and-adoption).
-
-`create_partition(table, column, interval, options)` is the same call with the type
-read from the column (`DATE`/`DATETIME`/`TIMESTAMP` is `time`, integer is `id`, integer with `epoch` is `time`) and the rest in
-a JSON object. `create_parent` is a thin wrapper over it:
+The call adds the current day, four days ahead and a `pmax` catch-all partition. Look at the result:
 
 ```sql
-CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 7}');
-CALL partman.create_partition('app.events', 'created_at', '1 month',
-     '{"premake": 2, "start_partition": "2026-02-20", "date_trunc_interval": "month",
-       "retention": "12 month", "infinite_time_partitions": false, "maintenance_order": 10}');
-CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offset_id": 1}');
-```
-
-| option | applies to | meaning |
-|---|---|---|
-| `premake` | both | integer 1..8000 (`create_parent` also accepts 0); default is the `default_premake` setting |
-| `start_partition` | both | first partition: a date or `'YYYY-MM-DD hh:mm:ss'` string for `time`, an integer for `id`; aligned down to the grid; not accepted for an already partitioned table |
-| `offset_id` | `id` | 0 to interval - 1; boundaries fall on `offset + n * interval` |
-| `date_trunc_interval` | `time` | `day`, `week`, `month`, `quarter` or `year`, not finer than the interval; truncates the first boundary |
-| `automatic_maintenance` | both | `'on'`/`'off'` or true/false/1/0 |
-| `infinite_time_partitions` | `time` | true (default): premake from `NOW()`; false: from `MAX(column)`, and an empty table gets nothing |
-| `epoch` | `time` | `'seconds'`, `'milliseconds'`, `'microseconds'` or `'nanoseconds'` (or `'none'`, the default) on an integer column that holds a Unix time; bounds are the integer epoch value of the boundary in UTC |
-| `pmax` | both | `false`: no catch-all partition; maintenance grows the layout with `ADD PARTITION`, and an insert beyond the last partition fails |
-| `list` | `id` | `true`, interval `'1'` only: `LIST COLUMNS`, one partition per id, no catch-all |
-| `uuid` | `time` | `'v7'` (experimental): a `BINARY(16)` column of UUIDv7 values, bounds are the smallest UUID of each boundary instant in UTC |
-| `allow_copy` | both | `true`: partition a table that has rows with one blocking `ALTER TABLE`; the partitions cover the existing rows (see [docs/migrate_to_partman.md](docs/migrate_to_partman.md)) |
-| `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
-| `maintenance_order` | both | integer or `null` |
-
-`NULL` options mean all defaults. A key that is unknown, a wrong type or an
-out-of-range value is an error that names the key.
-
-### Layouts and adoption
-
-`part_config.partition_method` records the form of each table: `range_columns`,
-`range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`,
-`range_columns_uuid7` and `list_columns`. An existing layout is detected and kept; new tables
-get `RANGE COLUMNS` (`RANGE (UNIX_TIMESTAMP())` for `TIMESTAMP`). `has_pmax` is 0 for tables
-created or adopted with `"pmax": false` and for every `LIST` table: they are grown with
-`ADD PARTITION`, retention keeps the last partition, and `check_default` skips them.
-`TO_DAYS`, `TO_SECONDS` and `YEAR` bounds are integers that `show_partitions` and the
-`partitions` view show as date-times. The `uuid` option is experimental: it needs the server
-to return `BINARY` bounds in a form that can be read back, and says
-`partman: uuid7 control columns are not supported on this server version` when it does not.
-Details: `docs/mysql_partman.md`, recipes: `docs/mysql_partman_howto.md`.
-
-### TIMESTAMP columns and integer epoch columns
-
-`RANGE COLUMNS` does not accept `TIMESTAMP`, so a `TIMESTAMP` column is partitioned
-`BY RANGE (UNIX_TIMESTAMP(column))` (`FLOOR(UNIX_TIMESTAMP(column))` for `TIMESTAMP(n)`, whose
-`UNIX_TIMESTAMP` is a `DECIMAL`). The bounds are integers, so they depend on a time zone: the
-zone of the session that ran `create_partition` is stored in `part_config.time_zone`, and every
-maintenance and manual call sets the session zone to it and restores the caller's zone
-afterwards, also on error. Partition names are the local dates of that zone, daily bounds are
-local midnights (a DST change shifts the offset, not the local midnight). A named zone such as
-`'America/Sao_Paulo'` needs the time zone tables (`mysql_tzinfo_to_sql`; RDS and Aurora have
-them); fixed offsets (`'+00:00'`) always work. Change `time_zone` only together with a rebuild of
-the bounds. `UNIX_TIMESTAMP` is 0 outside 1970..3001 (8.0.28 and later), so such bounds are refused.
-
-An integer column with `{"epoch": "seconds"}` (or `milliseconds`, `microseconds`, `nanoseconds`)
-is partitioned `BY RANGE COLUMNS(column)` with the Unix time of the boundary in that unit,
-always computed in UTC whatever the session zone, and "now" is `UTC_TIMESTAMP()`. The column must
-hold every value up to the year 2100: seconds need `INT UNSIGNED` or wider, milliseconds,
-microseconds and nanoseconds need `BIGINT`; otherwise `create_partition` says so. `epoch` on a
-non-integer column is an error. Retention, premake, `infinite_time_partitions = 0`, `pmax`
-repair, gap fill, the manual procedures and the `show_*` procedures all work as for other time
-tables, and show the bounds as date-times (a `TIMESTAMP` table in its own zone, an epoch table in UTC).
-
-The example above, on 2026-11-10, gives:
-
-```
-p20261110  VALUES LESS THAN ('2026-11-11 00:00:00')
-p20261111  ...
-p20261114  VALUES LESS THAN ('2026-11-15 00:00:00')
-pmax       VALUES LESS THAN (MAXVALUE)
-```
-
-Partition names come from the lower bound: `p20261110` (day, week), `p202611`
-(month), `p2026` (year), `p1000000` (id). Weeks start on Monday.
-
-### Run maintenance
-
-```sql
-CALL partman.run_maintenance();                          -- every table with automatic_maintenance = 1
-CALL partman.run_maintenance_table('app.events', NULL, FALSE); -- one table
-CALL partman.run_maintenance_table('app.events', NULL, TRUE);  -- dry run, returns the plan
-CALL partman.run_maintenance_proc(2, NULL);              -- same as run_maintenance(), 2 s between tables
-```
-
-`run_maintenance_table(table, analyze, dry_run)` and `run_maintenance_proc(wait, analyze)`
-accept `analyze`: `1` analyzes, `0` does not, `NULL` follows the table column and the setting. `run_maintenance()` and
-`run_maintenance_proc` run tables one at a time in `maintenance_order` (lowest first, `NULL`
-last, then schema and name) and pause `wait` seconds between tables (`NULL` uses the
-`maintenance_wait` setting, 0 does not pause). Every `part_log` row of one call shares a
-`run_id`; `maintenance_last_run` is `NOW()` after a successful run and `NULL` after an error.
-
-For each table, maintenance:
-
-1. Checks that `pmax` is empty. Rows there are logged as an `alert`.
-2. Adds partitions by splitting `pmax` with one `REORGANIZE PARTITION`. While `pmax`
-   is empty this only touches metadata. For `time` the target is `premake` periods
-   past the one holding `NOW()` (or `MAX(column)` when `infinite_time_partitions` is 0); for `id` it is `premake` intervals past the one
-   holding `MAX(column)`. If `pmax` had rows, the new partitions also cover them,
-   which moves those rows once.
-3. When partitions were added and analyze is on (the `analyze` argument, else `analyze_new_partition`,
-   else the `analyze` setting), runs `ANALYZE PARTITION` on the one that stopped being current.
-4. Applies retention, if set.
-
-A dry run writes every statement it would run to `part_log` with status `dry_run`,
-returns them as a result set (`action`, `statement`, `message`) and changes nothing. Runs are serialized with `GET_LOCK('partman.maintenance')`;
-a second concurrent run logs `skip` and returns. An error on one table is logged
-and the run moves on to the next.
-
-`run_maintenance()` returns at once on a `read_only` or `super_read_only` server (setting
-`skip_read_only`), skips a table while a transaction older than `long_trx_threshold`
-seconds holds a metadata lock on it (it needs `performance_schema`), and at the end purges
-`part_log` rows older than `log_retention_days`.
-
-The installed event calls `run_maintenance()` every hour. It needs `event_scheduler = ON`,
-which is the default since MySQL 8.0 but not on RDS and Aurora, where it is set in the
-parameter group (elsewhere: `SET PERSIST event_scheduler = ON;`). Or skip the event and call `run_maintenance()` from cron. On replicas, events
-replicated from the primary are disabled, so only the primary runs them.
-
-### Retention
-
-```sql
--- expire partitions whose whole range is older than 90 days (archived by default: retention_keep_table = 1)
-UPDATE partman.part_config SET retention = '90 day' WHERE table_schema = 'app' AND table_name = 'events';
-
--- keep the data: EXCHANGE each expired partition into its own table, then drop the empty partition
-UPDATE partman.part_config
-   SET retention = '90 day', retention_keep_table = 1, retention_schema = 'archive'
- WHERE table_schema = 'app' AND table_name = 'events';
-```
-
-A partition expires when its upper bound is at or below `NOW() - retention`
-(`time`) or `MAX(column) - retention` (`id`). The last partition before `pmax` is
-never dropped. Archive tables are named `<table>_<partition>` (for example
-`archive.events_p20260801`) in `retention_schema`, or in the table's own schema
-when it is `NULL`. Names over 64 characters become `<table prefix>_<8 hex of SHA-256>_<partition>`.
-An empty archive table left by an interrupted run is reused; one that holds rows while the
-partition also has rows is never overwritten: retention logs an error for that partition and
-goes on. Tables with columns added by `ALGORITHM=INSTANT` cannot use `EXCHANGE`: retention logs
-an `alert` and is skipped (premake continues) until the table is rebuilt.
-
-`bin/dump_partition.sh SCHEMA.TABLE` dumps one archive table with `mysqldump`, writes a SHA-256
-file, verifies the dump (checksum, row count against the table) and, with `--drop`, drops the table
-only after the verification passed. It refuses tables that are still partitioned or managed, never
-takes a password on the command line, and has `--dry-run`. See [Scripts in the reference](docs/mysql_partman.md#scripts).
-
-### Settings
-
-All per table, in `partman.part_config`:
-
-| column | default | meaning |
-|---|---|---|
-| `premake` | 4 | partitions kept ahead |
-| `retention` | `NULL` | same format as the interval; `NULL` keeps everything |
-| `retention_keep_table` | 1 | 1 = archive with EXCHANGE instead of dropping |
-| `retention_schema` | `NULL` | schema for archive tables |
-| `max_partitions_per_run` | 100 | refuse to add more than this in one run (guards against a far-future row in `pmax`) |
-| `lock_wait_timeout` | 5 | seconds, set for the session before each table's statements |
-| `lock_retries` | 3 | extra attempts after a lock wait timeout or deadlock |
-| `lock_retry_sleep` | 2 | seconds between attempts |
-| `automatic_maintenance` | 1 | 0 = skipped by `run_maintenance()` |
-| `infinite_time_partitions` | 1 | 0 = premake from `MAX(column)` instead of `NOW()` |
-| `maintenance_order` | `NULL` | lower runs first; `NULL` last |
-| `retention_keep_index` | 1 | 0 = drop the archive table's secondary indexes |
-| `pmax_repair_max_rows` | 100000 | more rows than this in `pmax`: alert, no reorganize |
-| `long_trx_threshold` | 60 | seconds; a transaction this old holding a metadata lock makes the table be skipped; 0 disables |
-| `analyze_new_partition` | `NULL` | 1 or 0 overrides the `analyze` setting for this table |
-
-Global settings are in `partman.part_settings`: `maintenance_wait`, `analyze` (`off`),
-`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything) and `default_premake`.
-
-### Monitoring
-
-Everything maintenance does lands in `partman.part_log`. Alert on `error` and
-`alert` rows:
-
-```sql
-SELECT logged_at, table_schema, table_name, action, status, message
-  FROM partman.part_log
- WHERE status IN ('error', 'alert') AND logged_at > NOW() - INTERVAL 1 DAY;
-```
-
-| status | meaning |
-|---|---|
-| `ok` | statement ran |
-| `dry_run` | statement logged, not run |
-| `retry` | lock wait timeout or deadlock, will retry |
-| `error` | gave up; `message` has the errno |
-| `alert` | rows in `pmax`, or more partitions needed than `max_partitions_per_run` or 8192 |
-| `skip` | another run holds the maintenance lock |
-| `skipped` | server is read-only, or a long transaction holds a metadata lock on the table |
-
-### Existing tables: moving data in and out
-
-```sql
--- offline, one blocking copy: the partitions cover the rows already there
-CALL partman.create_partition('app.events', 'created_at', '1 day', '{"allow_copy": true}');
-
--- online: an empty partitioned table filled in batches from the old one, then a RENAME swap
-CALL partman.create_partition('app.events_new', 'created_at', '1 day', '{"start_partition": "2024-01-01"}');
-CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "sleep": 1}');
-
--- rows waiting in pmax: create their partitions in bounded slices
-CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 50000}');
-
--- the way back
-CALL partman.undo_partition('app.events', 0);                                    -- one blocking copy
-CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size": 5000}');
-```
-
-Batches are keyset pages by the primary key, one transaction each, and a stopped or failed run resumes
-where it left off. Maintenance skips the table meanwhile. All three migration paths, with the swap and the
-checks, are in [docs/migrate_to_partman.md](docs/migrate_to_partman.md).
-
-### Inspect and operate by hand
-
-Version 0.4.0 adds procedures for looking at the tables and for doing once what
-maintenance does on a schedule. Each also leaves its rows in the session table
-`partman.partman_result`; `SET @partman_quiet = 1` stops the result set from being sent.
-
-```sql
-CALL partman.show_partitions('app.events', 'DESC');     -- bounds, rows, sizes, current, pmax
-CALL partman.show_partition_info('app.events', 'p20261110');
-CALL partman.show_partition_name('app.events', '2026-12-25');  -- name it would get, exists or not
-CALL partman.check_default(1);                          -- managed tables with rows in pmax
-CALL partman.check_unique(NULL);                        -- unique keys and what partitioning means for them
-CALL partman.run_analyze('app.events');                 -- ANALYZE TABLE, logged; NULL = all tables
-CALL partman.create_partition_time('app.events', '2027-03-01 00:00:00');  -- partitions up to a date, for a backfill
-CALL partman.drop_partition_time('app.events', '90 day', 1, NULL, 1);     -- retention once, dry run
-CALL partman.partition_gap_fill('app.events', 1);       -- split partitions wider than the interval, dry run
-CALL partman.dump_partitioned_table_definition('app.events');  -- PARTITION BY clause, create_partition call, UPDATE
-CALL partman.config_cleanup('app.events');              -- stop managing; table and data stay
-```
-
-Two views for monitoring and exporters: `partman.partitions` (every partition of every
-managed table, with bounds and statistics) and `partman.status` (one row per table:
-partitions, premade versus `premake`, `pmax` rows, last run, last status, errors and
-alerts in 24 hours, distance to the 8192 limit).
-
-```sql
+CALL partman.show_partitions('app.events', 'DESC');
 SELECT table_name, premade, premake, last_status, errors_24h FROM partman.status;
 ```
 
-The views read `information_schema` as the caller, and MySQL shows a table's partitions only to accounts that hold
-a privilege on the table. A caller without one sees no rows in `partitions` and `status` for that table.
+Run maintenance by hand, and set a retention of 90 days (expired partitions are archived by default):
 
-The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
+```sql
+CALL partman.run_maintenance();
+UPDATE partman.part_config SET retention = '90 day' WHERE table_schema = 'app' AND table_name = 'events';
+```
+
+To go back to a plain table, keeping all rows (one blocking copy):
+
+```sql
+CALL partman.undo_partition('app.events', 0);
+```
+
+More in [docs/quickstart.md](docs/quickstart.md).
+
+## Scheduling maintenance
+
+The install creates an hourly event that calls `partman.run_maintenance()`. It needs `event_scheduler = ON`
+(on RDS and Aurora, set it in the parameter group). To change the schedule use `ALTER EVENT`. Or skip the event and
+call `run_maintenance()` from cron. On replicas, events replicated from the primary are disabled, so only the
+primary runs them. Runs are serialized, and a failure on one table is logged while the run moves on to the next.
+See [Scheduling](docs/mysql_partman.md#scheduling) and [docs/replication.md](docs/replication.md).
 
 ## Documentation
 
-- [docs/quickstart.md](docs/quickstart.md): install to first managed table in a few minutes.
-- [docs/mysql_partman.md](docs/mysql_partman.md): reference for every object.
-- [docs/mysql_partman_howto.md](docs/mysql_partman_howto.md): worked examples.
-- [docs/cookbook.md](docs/cookbook.md): operational recipes (change interval, restore an archived partition, pause, failover, uninstall).
-- [docs/upgrading.md](docs/upgrading.md): upgrading with `bin/upgrade.sh`.
-- [docs/release.md](docs/release.md): release checklist and `bin/release-check.sh`.
-- [Coming from pg_partman](docs/pg_partman_comparison.md) and the [parity table](docs/parity.md).
-- [docs/migrate_to_partman.md](docs/migrate_to_partman.md): partitioning a table that already has data, and the way back.
-- [docs/architecture.md](docs/architecture.md): how the pieces fit and which DDL runs.
-- [docs/best_practices.md](docs/best_practices.md): MySQL partitioning practices behind the design.
-- [docs/monitoring.md](docs/monitoring.md): views, queries and alerts.
-- [docs/replication.md](docs/replication.md): replicas, failover and Group Replication.
-- [docs/concurrency.md](docs/concurrency.md): locks, metadata locks, online schema change tools and backups.
-- [docs/managed_services.md](docs/managed_services.md): RDS, Aurora, Cloud SQL and Azure.
-- [docs/faq.md](docs/faq.md): short answers.
-- [docs/scope.md](docs/scope.md): what is in, what is out, and the roadmap.
-- [docs/testing.md](docs/testing.md): the test suite.
-- [docs/parity.md](docs/parity.md): item-by-item gap matrix against pg_partman.
+| Page | What it covers |
+|---|---|
+| [docs/README.md](docs/README.md) | Index of the documentation by purpose. |
+| [docs/quickstart.md](docs/quickstart.md) | Install to first managed table in a few minutes. |
+| [docs/usage.md](docs/usage.md) | Long-form usage guide: options, layouts, maintenance, retention, settings. |
+| [docs/mysql_partman.md](docs/mysql_partman.md) | Reference for every object in the `partman` schema. |
+| [docs/mysql_partman_howto.md](docs/mysql_partman_howto.md) | Worked examples. |
+| [docs/cookbook.md](docs/cookbook.md) | Operational recipes: change interval, restore, pause, failover, uninstall. |
+| [docs/faq.md](docs/faq.md) | Short answers. |
+| [docs/upgrading.md](docs/upgrading.md) | Upgrading with the update files and `bin/upgrade.sh`. |
+| [docs/migrate_to_partman.md](docs/migrate_to_partman.md) | Partitioning a table that already has data, and the way back. |
+| [docs/monitoring.md](docs/monitoring.md) | Views, queries and alerts. |
+| [docs/replication.md](docs/replication.md) | Replicas, failover and Group Replication. |
+| [docs/concurrency.md](docs/concurrency.md) | Locks, metadata locks, online schema change tools and backups. |
+| [docs/managed_services.md](docs/managed_services.md) | RDS, Aurora, Cloud SQL and Azure. |
+| [docs/mariadb.md](docs/mariadb.md) | MariaDB compatibility survey and porting plan. |
+| [docs/architecture.md](docs/architecture.md) | How the pieces fit and which DDL runs. |
+| [docs/best_practices.md](docs/best_practices.md) | MySQL partitioning practices behind the design. |
+| [docs/pg_partman_comparison.md](docs/pg_partman_comparison.md) | Map from pg_partman to mysql_partman. |
+| [docs/parity.md](docs/parity.md) | Item-by-item gap matrix against pg_partman. |
+| [docs/scope.md](docs/scope.md) | What is in, what is out, and the roadmap. |
+| [docs/testing.md](docs/testing.md) | The test suite. |
+| [docs/development.md](docs/development.md) | Development rules and the work plan per milestone. |
+| [docs/release.md](docs/release.md) | Release checklist and `bin/release-check.sh`. |
 
-## Tests
+## Coming from pg_partman
 
-The suite needs Docker and starts one container per image, one at a time
-(about 900 MB each), named `mpm-<image>` (`mpm-<image>-<tag>` with `MPM_TAG=<tag>`, so two suites can run side by side), and removes it at the end:
+[docs/pg_partman_comparison.md](docs/pg_partman_comparison.md) maps pg_partman objects and settings to their
+mysql_partman equivalents and explains where MySQL forces a different design.
+[docs/parity.md](docs/parity.md) lists every pg_partman item with a status: done, partial, open or not planned.
+
+## Testing
+
+The suite needs Docker. It starts one container per image, one at a time, and removes it at the end:
 
 ```bash
 tests/run.sh
 MPM_IMAGES="mysql:8.4" tests/run.sh
 ```
 
-Tests are TAP files written in SQL on a small library (`tests/tap/tap.sql`):
-`tests/test-*.sql` run in one session with the clock fixed by `tap.set_now`, and
-`tests/shell/test-*.sh` cover cases that need a second session (lock retry,
-concurrent runs, long transactions, read-only servers, the event scheduler).
-`MPM_TESTS="tests/test-time-*.sql"` picks files. `tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]`
-runs the same files against an existing server (it drops schemas `t`, `t_archive`
-and `tap` and truncates the partman tables). Covered: daily, weekly, monthly,
-quarterly and yearly time partitions, id partitions (including values above 2^32),
-premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
-error isolation between tables, dry run, adopting a monthly DATE layout,
-create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
-10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, the least-privilege install and the archive dump tool, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0), `allow_copy`, `partition_data_proc`, `undo_partition` and `undo_partition_proc` (0.6.0), HASH and KEY subpartitions and partition data directories (0.7.0). CI runs
-the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
+Tests are TAP files written in SQL, plus shell tests for cases that need a second session.
+`tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]` runs them against an existing server (it drops the
+schemas `t`, `t_archive` and `tap`). `tests/lint.sh` checks the SQL rules. CI runs lint, shellcheck and the matrix
+on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
-## MySQL constraints the design works around
+## Project status
 
-- RANGE has no DEFAULT partition. `REORGANIZE PARTITION` on MAXVALUE rewrites its rows, so MAXVALUE must stay empty.
-- Every unique key must include the partitioning column.
-- Partitioned tables cannot have foreign keys.
-- Partition ALTERs take a metadata lock.
-- At most 8192 partitions per table.
-- `event_scheduler` is ON by default since MySQL 8.0, but OFF in the default RDS and Aurora parameter groups.
-- `RANGE COLUMNS` does not accept `TIMESTAMP`: those tables use `RANGE (UNIX_TIMESTAMP(column))` and a stored time zone.
+Version 0.7.0. No version has been tagged or released yet. The project is pre-1.0 and has not been used in
+production. The API may still change before 1.0. See [CHANGELOG.md](CHANGELOG.md) and
+[docs/scope.md](docs/scope.md).
 
-## Known limits of this cut
+## Contributing and security
 
-- A table with rows is partitioned only on request: `allow_copy` (one blocking copy) or an empty partitioned table filled by `partition_data_proc`. See [docs/migrate_to_partman.md](docs/migrate_to_partman.md).
-- `id` maintenance reads `MAX(column)`, so the column should lead an index.
-- Checking `pmax` counts at most `pmax_repair_max_rows + 1` of its rows, which is cheap while it stays small.
-- `time` boundaries follow `NOW()` in the session time zone (the stored `time_zone` for a `TIMESTAMP` table, UTC for an epoch table).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). To report a vulnerability,
+follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 
-## Later
+## License
 
-- HASH subpartitions.
-- Prometheus metrics.
-- Run only on the primary in a replication topology.
-- MariaDB in the test matrix.
+No license has been chosen yet. Until one is added, all rights are reserved.
