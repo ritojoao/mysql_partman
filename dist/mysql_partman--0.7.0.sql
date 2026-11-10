@@ -13,9 +13,9 @@ CREATE TABLE IF NOT EXISTS part_config (
   control_column           VARCHAR(64)  NOT NULL,
   control_type             VARCHAR(64)  NOT NULL COMMENT 'DATA_TYPE of control_column',
   partition_type           ENUM('time','id') NOT NULL,
-  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, list_columns',
+  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_text, list_columns',
   partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (minute, hour, day, week, month, year) or an integer for id',
-  epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds',
+  epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds; text_<format> for range_columns_text',
   offset_id                BIGINT       NOT NULL DEFAULT 0 COMMENT 'id partitions: shift of the first boundary',
   date_trunc_interval      VARCHAR(16)  NULL COMMENT 'time partitions: truncate the first boundary to this unit',
   has_pmax                 TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE); 0 = no catch-all, grown by ADD PARTITION (option pmax false, LIST)',
@@ -137,6 +137,8 @@ DELIMITER $$
 --   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
 --                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
 --                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
+--   range_columns_text     '2026-11-10 00:00:00' and the like (with the quotes): a string in the format that
+--                          _text_format gives for the key in p_epoch (text_<format>), the session time zone
 -- Inverse of _time_to_bound.
 CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
@@ -159,6 +161,8 @@ RETURN CASE
     TIMESTAMPADD(SECOND,
                  CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_text' THEN
+    STR_TO_DATE(TRIM(BOTH '''' FROM p_desc), _text_format(p_epoch))
   ELSE CAST(TRIM(BOTH '''' FROM p_desc) AS DATETIME)
 END$$
 
@@ -269,6 +273,30 @@ CREATE FUNCTION _qi(p_name VARCHAR(64)) RETURNS VARCHAR(130)
 RETURN CONCAT('`', REPLACE(p_name, '`', '``'), '`')$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _server_flavor;
+
+DELIMITER $$
+
+-- 'mariadb' on MariaDB, 'mysql' on everything else. System variables that exist on one server only are read in
+-- procedures with dynamic SQL, behind this test (a function cannot PREPARE).
+CREATE FUNCTION _server_flavor() RETURNS VARCHAR(8)
+  DETERMINISTIC NO SQL
+RETURN IF(VERSION() LIKE '%MariaDB%', 'mariadb', 'mysql')$$
+
+DELIMITER ;
+DROP FUNCTION IF EXISTS _server_version;
+
+DELIMITER $$
+
+-- Server version as major * 10000 + minor * 100 + patch, from VERSION() up to the first character that is not a
+-- digit or a dot: 8.0.39 gives 80039, 11.4.2-MariaDB gives 110402. Missing parts count as 0.
+CREATE FUNCTION _server_version() RETURNS INT
+  DETERMINISTIC NO SQL
+RETURN CAST(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(VERSION(), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 1) AS UNSIGNED) * 10000
+     + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(VERSION(), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 2), '.', -1) AS UNSIGNED) * 100
+     + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(VERSION(), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 3), '.', -1) AS UNSIGNED)$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _setting;
 
 DELIMITER $$
@@ -300,6 +328,29 @@ RETURN CASE
                        '; setting skip_read_only is on); nothing done')
          ELSE NULL
        END$$
+
+DELIMITER ;
+DROP FUNCTION IF EXISTS _text_format;
+
+DELIMITER $$
+
+-- The DATE_FORMAT / STR_TO_DATE pattern of a text time control column, by the key kept in part_config.epoch
+-- (text_<format>, option text_format). Every pattern is fixed width and zero padded, so the string order of
+-- the values is their time order. NULL for any other key.
+--   text_datetime  2026-11-10 12:00:00 (19)    text_date      2026-11-10 (10)
+--   text_compact   20261110120000 (14)         text_iso8601   2026-11-10T12:00:00 (19)
+--   text_yyyymmdd  20261110 (8)
+CREATE FUNCTION _text_format(p_key VARCHAR(16))
+  RETURNS VARCHAR(32)
+  DETERMINISTIC NO SQL
+RETURN CASE p_key
+  WHEN 'text_datetime' THEN '%Y-%m-%d %H:%i:%s'
+  WHEN 'text_date'     THEN '%Y-%m-%d'
+  WHEN 'text_compact'  THEN '%Y%m%d%H%i%s'
+  WHEN 'text_iso8601'  THEN '%Y-%m-%dT%H:%i:%s'
+  WHEN 'text_yyyymmdd' THEN '%Y%m%d'
+  ELSE NULL
+END$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _time_add;
@@ -432,6 +483,7 @@ DELIMITER $$
 --   range_to_days          TO_DAYS(p_t), range_to_seconds TO_SECONDS(p_t), range_year YEAR(p_t)
 --   range_columns_uuid7    X'<12 hex digits of the milliseconds since 1970-01-01 00:00:00 UTC, 20 zeros>':
 --                          the smallest UUID of the instant p_t (UTC)
+--   range_columns_text     QUOTE(DATE_FORMAT(p_t, _text_format(p_epoch))): a quoted string, session time zone
 CREATE FUNCTION _time_to_bound(p_t DATETIME, p_method VARCHAR(32), p_epoch VARCHAR(16), p_ctype VARCHAR(16))
   RETURNS VARCHAR(40)
   NOT DETERMINISTIC NO SQL
@@ -455,6 +507,8 @@ BEGIN
   ELSEIF p_method = 'range_columns_uuid7' THEN
     RETURN CONCAT('X''', LPAD(HEX(TIMESTAMPDIFF(SECOND, CAST('1970-01-01 00:00:00' AS DATETIME), p_t) * 1000), 12, '0'),
                   REPEAT('0', 20), '''');
+  ELSEIF p_method = 'range_columns_text' THEN
+    RETURN QUOTE(DATE_FORMAT(p_t, _text_format(p_epoch)));
   END IF;
   RETURN _time_literal(p_t, p_ctype);
 END$$
@@ -493,6 +547,7 @@ RETURN CASE
     TIMESTAMPADD(SECOND, CAST(p_val AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid7' THEN
     TIMESTAMPADD(SECOND, CAST(CONV(LEFT(p_val, 12), 16, 10) AS UNSIGNED) DIV 1000, CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_text' THEN STR_TO_DATE(p_val, _text_format(p_epoch))
   ELSE CAST(LEFT(p_val, 19) AS DATETIME)
 END$$
 
@@ -631,11 +686,17 @@ BEGIN
   DECLARE v_fmt VARCHAR(32);
   DECLARE v_pos, v_cur INT;
   DECLARE v_fq TEXT;
-  DECLARE v_old_exp BIGINT DEFAULT @@SESSION.information_schema_stats_expiry;
+  -- information_schema_stats_expiry is MySQL 8 only; NULL = not read (MariaDB, or nothing to restore yet)
+  DECLARE v_old_exp BIGINT DEFAULT NULL;
   -- a failure must not leave the caller's session with statistics caching off
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
-    SET SESSION information_schema_stats_expiry = v_old_exp;
+    IF v_old_exp IS NOT NULL THEN
+      SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
     RESIGNAL;
   END;
 
@@ -665,7 +726,17 @@ BEGIN
     is_current  TINYINT NOT NULL DEFAULT 0
   );
 
-  SET SESSION information_schema_stats_expiry = 0;
+  IF _server_flavor() = 'mysql' THEN
+    SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    SET v_old_exp = @partman_v;
+    SET @partman_q = 'SET SESSION information_schema_stats_expiry = 0';
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+  END IF;
   IF v_ptype = 'time' THEN
     -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, table_rows, data_bytes, index_bytes)
@@ -713,7 +784,12 @@ BEGIN
     SET v_cur = COALESCE(v_cur, (SELECT MIN(pos) FROM _partition_bounds));
     UPDATE _partition_bounds SET is_current = 1 WHERE pos = v_cur;
   END IF;
-  SET SESSION information_schema_stats_expiry = v_old_exp;
+  IF v_old_exp IS NOT NULL THEN
+    SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+  END IF;
 END$$
 
 DELIMITER ;
@@ -769,6 +845,8 @@ BEGIN
   DECLARE v_sm VARCHAR(8);
   DECLARE v_sx, v_dd VARCHAR(255);
   DECLARE v_dts VARCHAR(32);
+  DECLARE v_tf VARCHAR(16);
+  DECLARE v_tw, v_tlen BIGINT;
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
@@ -816,6 +894,18 @@ BEGIN
       CALL _fail('option epoch must be one of none, seconds, milliseconds, microseconds, nanoseconds');
     END IF;
   END IF;
+  -- Option text_format: a CHAR or VARCHAR column that holds a time as fixed-width text. It decides the type too.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.text_format') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.text_format'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin IN ('datetime', 'date', 'compact', 'iso8601', 'yyyymmdd') THEN
+      SET v_tf = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option text_format must be one of datetime, date, compact, iso8601, yyyymmdd');
+    END IF;
+  END IF;
+  IF v_tf IS NOT NULL AND v_epoch <> 'none' THEN
+    CALL _fail('options text_format, epoch and uuid are exclusive');
+  END IF;
   IF v_epoch <> 'none' AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
     CALL _fail(CONCAT('option epoch needs an integer column, ', p_column, ' is ', v_ctype));
   END IF;
@@ -832,6 +922,9 @@ BEGIN
   IF v_uuid IS NOT NULL AND v_epoch <> 'none' THEN
     CALL _fail('options uuid and epoch cannot be used together');
   END IF;
+  IF v_tf IS NOT NULL AND v_uuid IS NOT NULL THEN
+    CALL _fail('options text_format, epoch and uuid are exclusive');
+  END IF;
   IF v_uuid IS NOT NULL AND NOT (v_ctype = 'binary' AND v_coltype = 'binary(16)') THEN
     CALL _fail(CONCAT('option uuid needs a BINARY(16) column, ', p_column, ' is ', v_coltype));
   END IF;
@@ -840,6 +933,18 @@ BEGIN
   IF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
     SET v_type = 'time', v_pm = 'range_columns_uuid7';
+  ELSEIF v_tf IS NOT NULL THEN
+    -- plain RANGE COLUMNS on the string; the key text_<format> goes in part_config.epoch (see _text_format)
+    IF v_ctype NOT IN ('char', 'varchar') THEN
+      CALL _fail('option text_format needs a CHAR or VARCHAR column');
+    END IF;
+    SET v_tw = CASE v_tf WHEN 'datetime' THEN 19 WHEN 'date' THEN 10 WHEN 'compact' THEN 14 WHEN 'iso8601' THEN 19 ELSE 8 END;
+    SET v_tlen = (SELECT MAX(CHARACTER_MAXIMUM_LENGTH) FROM information_schema.COLUMNS
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column);
+    IF v_tlen < v_tw THEN
+      CALL _fail(CONCAT('column is shorter than text_format ', v_tf));
+    END IF;
+    SET v_type = 'time', v_pm = 'range_columns_text', v_epoch = CONCAT('text_', v_tf);
   ELSEIF v_epoch <> 'none' THEN
     SET v_type = 'time', v_pm = 'range_int_epoch';
     -- every value up to the year 2100 must fit the column
@@ -873,7 +978,7 @@ BEGIN
     CALL _fail('id partitioning needs an integer column');
   END IF;
   IF v_type IS NULL THEN
-    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, integer, or BINARY(16) with uuid'));
+    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use DATE, DATETIME or TIMESTAMP, integer, uuid, or CHAR/VARCHAR text_format'));
   END IF;
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
@@ -881,6 +986,9 @@ BEGIN
   IF v_type = 'time' AND v_unit IN ('SECOND', 'MINUTE', 'HOUR') THEN
     IF v_ctype = 'date' THEN
       CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
+    END IF;
+    IF v_tf IN ('date', 'yyyymmdd') THEN
+      CALL _fail(CONCAT('text_format ', v_tf, ' cannot be partitioned by ', LOWER(v_unit), 's; use datetime, compact or iso8601'));
     END IF;
     IF v_unit = 'SECOND' THEN
       IF 86400 MOD v_n <> 0 THEN
@@ -899,7 +1007,7 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'text_format', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
                            'partition_data_directory', 'datetime_string') THEN
@@ -1368,6 +1476,19 @@ BEGIN
                        AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
       IF v_badn > 0 THEN
         CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
+    END IF;
+    IF v_pm = 'range_columns_text' THEN
+      -- every existing bound must be a string of exactly that format (fixed width, zero padded): it parses and
+      -- formats back to itself. MAXVALUE is the catch-all.
+      SELECT COUNT(*), MIN(PARTITION_DESCRIPTION) INTO v_badn, v_txt
+        FROM information_schema.PARTITIONS
+       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+         AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+         AND COALESCE(DATE_FORMAT(STR_TO_DATE(TRIM(BOTH '''' FROM PARTITION_DESCRIPTION), _text_format(v_epoch)), _text_format(v_epoch))
+                      <> TRIM(BOTH '''' FROM PARTITION_DESCRIPTION), TRUE);
+      IF v_badn > 0 THEN
+        CALL _fail(CONCAT('existing bound ', LEFT(v_txt, 30), ' does not match text_format ', v_tf));
       END IF;
     END IF;
 
@@ -2590,7 +2711,15 @@ proc: BEGIN
       SET v_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members
                      WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1);
     END;
-    SET v_skip = _skip_reason(@@GLOBAL.read_only, @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only, v_role);
+    -- super_read_only and innodb_read_only are read dynamically, on MySQL only (MariaDB: 0)
+    SET @partman_sro = 0, @partman_iro = 0;
+    IF _server_flavor() = 'mysql' THEN
+      SET @partman_q = 'SELECT @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only INTO @partman_sro, @partman_iro';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
+    SET v_skip = _skip_reason(@@GLOBAL.read_only, @partman_sro, @partman_iro, v_role);
   END IF;
   IF v_skip IS NOT NULL THEN
     BEGIN
@@ -3024,7 +3153,8 @@ BEGIN
            'retention_keep_index', retention_keep_index,
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'date_trunc_interval', date_trunc_interval,
-           'epoch', IF(epoch = 'none', NULL, epoch),
+           'epoch', IF(epoch = 'none' OR epoch LIKE 'text\_%', NULL, epoch),
+           'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
            'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, CAST('false' AS JSON)),
            'list', IF(partition_method = 'list_columns', CAST('true' AS JSON), NULL),
            'uuid', IF(partition_method = 'range_columns_uuid7', 'v7', NULL),

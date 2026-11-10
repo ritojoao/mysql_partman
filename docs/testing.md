@@ -214,6 +214,9 @@ File names mirror pg_partman where the case is the same.
 | `test-datetime-string.sql` (15) | `datetime_string`: day, month and hour names, default unchanged, five refusals, maintenance, `show_partition_name`, dump, `part_config` | 0.7.0 |
 | `test-odd-identifiers.sql` (66) | hostile but legal identifiers (quote, backslash, `LIKE` wildcards, reserved words, 64 characters, digit and `$`, accents, space) through `create_partition`, `run_maintenance`, retention, the `status` view and `undo_partition`; the dot and backtick cases are asserted as known-limitation refusals | 0.7.0 |
 | `shell/test-upgrade-functional.sh` (126) | managed tables still work after the update chain from fixtures 0.2.0 to 0.6.0: config rows, premake, retention, views, `part_log`, row counts | 0.7.0 |
+| `test-text-time.sql` (17) | `text_format`: bounds of the four formats, maintenance, retention, refusals, dump, adoption check | 0.7.0 |
+| `test-server-flavor.sql` (5) | `_server_flavor`, `_server_version`, `information_schema_stats_expiry` left unchanged by `run_maintenance` | 0.7.0 |
+| `shell/test-upgrade-script.sh` (15) | `bin/upgrade.sh`: `--dry-run` order and no change, real upgrade 0.5.0 to current, "already at", exit 2 when not installed | 0.7.0 |
 | `test-innodb-name.sql` (9) | `_innodb_name`: a name in InnoDB's filename encoding (plain, case kept, space `@0020`, dash `@002d`, `$ . #`, a BMP character `@20ac`; NULL for accented letters and characters outside the BMP), used by the instant-column check of retention | gap vs pg_partman |
 | `test-no-default-schema.sql` (19) | the API called from a default schema that is neither `partman` nor the table's: everything works with qualified names, nothing is created in the schema the session sits in | gap vs pg_partman |
 | `test-tap.sql` | the TAP library itself | M1 |

@@ -4,11 +4,22 @@
 
 Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install
 `dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
-to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
+to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_server_flavor` and `_server_version` make 65 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
 
 - Option `datetime_string` for `create_partition`: a `DATE_FORMAT` pattern for the date part of time partition
   names (tokens `%Y %m %d %H %i %s` and `_`), stored in `part_config.datetime_string`; the 0.6.0 to 0.7.0 update
   adds the column.
+- Option `text_format` (`datetime`, `date`, `compact`, `iso8601`, `yyyymmdd`) for `CHAR`/`VARCHAR` time control
+  columns: `RANGE COLUMNS` on fixed-width text, method `range_columns_text`, key kept in `part_config.epoch` as
+  `text_<format>`.
+- `bin/upgrade.sh`: one-command upgrade (detects the installed version, applies the update scripts in order,
+  reinstalls from dist; `--dry-run`), and `docs/upgrading.md`.
+- `_server_flavor()` and `_server_version()`. `_bounds` and `_run_maintenance` read the MySQL-only system variables
+  (`information_schema_stats_expiry`, `super_read_only`, `innodb_read_only`) through dynamic SQL, so the install
+  file loads on MariaDB.
+- CI: `static` job (dist drift, `tests/lint.sh` SQL rules, shellcheck at warning level) gating the test job;
+  non-blocking MariaDB job.
+- Docs: `docs/cookbook.md`, 11 operational recipes.
 - Tests: functional upgrade test (tables created on each release fixture, 0.2.0 to 0.6.0, keep working after the
   update chain and the current install); odd identifiers end to end (quote, backslash, `LIKE` wildcards, reserved
   words, 64 characters, accents, space; a dot or a backtick in a name is a known limitation and is refused).
