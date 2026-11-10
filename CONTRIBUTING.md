@@ -15,11 +15,13 @@ Thank you for helping. Bug reports, tests, documentation fixes and features are 
 
 ```
 sql/            source, one object per file (tables, functions, procedures, views, events)
-dist/           built install files, committed
-updates/        mysql_partman--<from>--<to>.sql, one per release that changes a table
-tests/          test-*.sql (TAP in SQL), shell/test-*.sh, tap/ (the library), fixtures/ (old releases)
-docs/           scope, architecture, reference, how-to, testing, development
-build.sh        assembles dist/mysql_partman--<VERSION>.sql
+dist/           built install file, committed (built without --definer)
+updates/        mysql_partman--<from>--<to>.sql, one per release (a placeholder when no table changes)
+tests/          test-*.sql (TAP in SQL), shell/test-*.sh, tap/ (the library), fixtures/ (old releases),
+                lib.sh, run.sh (Docker), run-local.sh (existing server)
+docs/           scope, architecture, reference, how-to, best practices, monitoring, managed services,
+                replication, FAQ, testing, development
+build.sh        assembles dist/mysql_partman--<VERSION>.sql; --definer 'user@host' adds a DEFINER
 ```
 
 ## Rules
@@ -38,13 +40,15 @@ The full list is in [docs/development.md](docs/development.md). The ones that ma
 
 ## Running the tests
 
-Docker is required. One container at a time, named `mpm-<image>`, removed afterwards.
+`tests/run.sh` needs Docker. One container at a time, named `mpm-<image>`, removed afterwards.
 
 ```bash
 ./build.sh
 tests/run.sh                         # MySQL 8.0.39, 8.4 and latest
 MPM_IMAGES="mysql:8.4" tests/run.sh  # one image
-tests/run-local.sh                   # an existing server; it creates and drops test schemas
+tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]
+                                     # an existing server; needs the mysql client. It drops the schemas
+                                     # t, t_archive and tap and truncates the partman tables
 ```
 
 On Windows run them inside WSL. How the tests are written is in [docs/testing.md](docs/testing.md).
