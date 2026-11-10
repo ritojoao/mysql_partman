@@ -4,7 +4,8 @@ DELIMITER $$
 
 -- The partition that holds p_value, or would hold it by the naming rule when it does not exist yet:
 --   partition_name, lower_bound, upper_bound, partition_exists   (also in partman.partman_result)
--- p_value is a date or datetime string for a time table, an integer for an id table. A value before the
+-- p_value is a date or datetime string for a time table (local time of a TIMESTAMP table's time zone, UTC for
+-- epoch tables), an integer for an id table. A value before the
 -- last bound belongs to an existing partition (the first one has no lower bound: NULL). A value in the
 -- range of pmax gets the next partition on the grid that continues from the last bound, the one
 -- create_partition_time and create_partition_id would create; partition_exists is then 0.
@@ -20,6 +21,12 @@ BEGIN
   DECLARE v_n, v_k, v_i, v_i_last, v_i_lo BIGINT;
   DECLARE v_t, v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_fmt VARCHAR(32);
+  DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    CALL _tz_leave(v_old_tz);
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
@@ -45,6 +52,7 @@ BEGIN
     SET v_i = CAST(p_value AS SIGNED);
   END IF;
 
+  CALL _tz_enter(v_id);
   CALL _bounds(v_id);
   IF (SELECT COUNT(*) FROM _partition_bounds WHERE NOT is_pmax) < 1 THEN
     CALL _fail('unexpected layout: no partition before pmax');
@@ -80,6 +88,7 @@ BEGIN
     END IF;
   END IF;
 
+  CALL _tz_leave(v_old_tz);
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     partition_name   VARCHAR(64) NOT NULL,

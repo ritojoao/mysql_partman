@@ -12,6 +12,7 @@ Worked examples. Each section says which version it needs; check
 - [Adopting a table that is already partitioned](#adopting-a-table-that-is-already-partitioned)
 - [Partitioning an existing table](#partitioning-an-existing-table)
 - [TIMESTAMP columns](#timestamp-columns)
+- [Integer columns holding a Unix time](#integer-columns-holding-a-unix-time)
 - [Backfilling old data](#backfilling-old-data)
 - [Replication and failover](#replication-and-failover)
 - [RDS and Aurora](#rds-and-aurora)
@@ -253,10 +254,37 @@ CALL partman.create_partition('app.audit', 'ts', '1 day', NULL);
 ```
 
 MySQL cannot use TIMESTAMP in `RANGE COLUMNS`, so the table is created with
-`PARTITION BY RANGE (UNIX_TIMESTAMP(ts))` and integer bounds. Day boundaries are
-computed in the time zone of the session that runs maintenance. Keep that fixed
-(the event uses the server's `time_zone`); UTC is the simplest choice.
-`show_partitions` displays the bounds as date-times.
+`PARTITION BY RANGE (UNIX_TIMESTAMP(ts))` and integer bounds (`FLOOR(UNIX_TIMESTAMP(ts))` for
+`TIMESTAMP(3)` and the other fractional columns). Day boundaries are local midnights of the session
+time zone of the `create_partition` call, which is stored in `part_config.time_zone`. Every
+maintenance run, manual call and `show_*` call for that table switches the session to the stored zone
+and puts the caller's zone back afterwards (also on error), so the event, a cron job and your own
+session all give the same boundaries whatever their `time_zone`. Set the zone you want before the call,
+for example `SET time_zone = '+00:00'` (UTC is the simplest choice: no DST).
+`show_partitions` and the `partitions` view display the bounds as date-times in that zone.
+
+A named zone (`'America/Sao_Paulo'`) needs the time zone tables (`mysql_tzinfo_to_sql`; RDS and Aurora
+have them, the official docker images do not); fixed offsets always work. With a named zone the daily
+partitions follow the local midnight through a DST change. Do not change `time_zone` of a table
+that already has partitions: the bounds stay where they are.
+
+## Integer columns holding a Unix time
+
+*0.5.0.*
+
+```sql
+CREATE TABLE app.metrics (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  ts_ms BIGINT NOT NULL,                  -- milliseconds since 1970-01-01 UTC
+  PRIMARY KEY (id, ts_ms)
+);
+CALL partman.create_partition('app.metrics', 'ts_ms', '1 day', '{"epoch": "milliseconds", "premake": 7}');
+```
+
+The bound of each partition is the epoch value of the UTC midnight in that unit (seconds, milliseconds,
+microseconds or nanoseconds), and names are UTC dates. The session time zone plays no part. The column
+must hold every value up to the year 2100: seconds need `INT UNSIGNED` or `BIGINT` (a signed `INT` stops
+in 2038), the other units need `BIGINT`. `show_partitions` shows date-times.
 
 ## Backfilling old data
 

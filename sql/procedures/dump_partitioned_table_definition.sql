@@ -5,18 +5,22 @@ DELIMITER $$
 -- Print what recreates the partitioning of a managed table elsewhere, for example on a restored copy.
 -- Result set and partman.partman_result, three rows (kind, statement):
 --   partition_by    PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., pmax)
+--                   (TIMESTAMP tables: PARTITION BY RANGE (UNIX_TIMESTAMP(`col`)) with integer bounds)
 --                   with the bounds as stored; append it to the CREATE TABLE or run it after ALTER TABLE <t>
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
 --                   the options that are not the default (premake at least 1, as create_partition requires);
 --                   no start_partition: run it on a table already carrying the PARTITION BY clause
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
---                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition)
+--                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
+--                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
 -- Raises an error when the table is not managed or has no partitions.
 CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(130))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_col VARCHAR(64);
   DECLARE v_interval VARCHAR(32);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_expr TEXT;
   DECLARE v_clause, v_call, v_upd LONGTEXT;
   DECLARE v_opts JSON;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -24,8 +28,8 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  SELECT table_schema, table_name, control_column, partition_interval
-    INTO v_schema, v_table, v_col, v_interval FROM part_config WHERE id = v_id;
+  SELECT table_schema, table_name, control_column, partition_interval, partition_method
+    INTO v_schema, v_table, v_col, v_interval, v_pm FROM part_config WHERE id = v_id;
 
   SET SESSION group_concat_max_len = 16777216;
   SET v_clause = (SELECT GROUP_CONCAT(CONCAT('PARTITION ', _qi(PARTITION_NAME), ' VALUES LESS THAN (',
@@ -37,7 +41,13 @@ BEGIN
   IF v_clause IS NULL THEN
     CALL _fail(CONCAT('table has no partitions: ', p_table));
   END IF;
-  SET v_clause = CONCAT('PARTITION BY RANGE COLUMNS(', _qi(v_col), ') (', v_clause, ')');
+  -- the bounds are copied as MySQL stores them (integers for TIMESTAMP and epoch tables)
+  -- a TIMESTAMP table keeps the expression MySQL stores: UNIX_TIMESTAMP(`col`), FLOOR(...) around it for TIMESTAMP(n)
+  SET v_expr = (SELECT MAX(PARTITION_EXPRESSION) FROM information_schema.PARTITIONS
+                 WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+  SET v_clause = CONCAT('PARTITION BY ', IF(v_pm = 'range_unix_timestamp',
+                                           CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')'),
+                                           CONCAT('RANGE COLUMNS(', _qi(v_col), ')')), ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
   SELECT JSON_MERGE_PATCH(CAST('{}' AS JSON), JSON_OBJECT(
@@ -48,6 +58,7 @@ BEGIN
            'retention_keep_index', retention_keep_index,
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'date_trunc_interval', date_trunc_interval,
+           'epoch', IF(epoch = 'none', NULL, epoch),
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order)),
@@ -58,6 +69,7 @@ BEGIN
                 ', lock_retry_sleep = ', lock_retry_sleep,
                 ', long_trx_threshold = ', long_trx_threshold,
                 ', analyze_new_partition = ', COALESCE(analyze_new_partition, 'NULL'),
+                IF(partition_method = 'range_unix_timestamp', CONCAT(', time_zone = ', QUOTE(time_zone)), ''),
                 ' WHERE table_schema = ', QUOTE(table_schema), ' AND table_name = ', QUOTE(table_name), ';')
     INTO v_opts, v_upd
     FROM part_config WHERE id = v_id;

@@ -22,8 +22,8 @@ CALL tap.throws_ok('CALL partman.create_parent(''t.uk'', ''created_at'', ''time'
                    'PRIMARY KEY must include', 'unique key without the column');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name = ''uk''', '0', 'no config left behind');
 
-CREATE TABLE t.ts (id INT NOT NULL, created_at TIMESTAMP NOT NULL, PRIMARY KEY (id, created_at));
-CALL tap.throws_ok('CALL partman.create_parent(''t.ts'', ''created_at'', ''time'', ''1 day'', 1)', 'DATE or DATETIME', 'TIMESTAMP column');
+CREATE TABLE t.ts (id INT NOT NULL, amount DOUBLE NOT NULL, PRIMARY KEY (id));
+CALL tap.throws_ok('CALL partman.create_parent(''t.ts'', ''amount'', ''time'', ''1 day'', 1)', 'DATE or DATETIME', 'DOUBLE column');
 CALL tap.throws_ok('CALL partman.create_parent(''t.uk'', ''created_at'', ''time'', ''1 fortnight'', 1)', 'invalid time interval', 'bad interval');
 CALL tap.throws_ok('CALL partman.create_parent(''events'', ''created_at'', ''time'', ''1 day'', 1)', 'schema-qualified', 'unqualified name');
 

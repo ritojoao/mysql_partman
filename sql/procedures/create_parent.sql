@@ -5,9 +5,9 @@ DELIMITER $$
 -- Put a table under management. The short form of create_partition.
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_column) with pmax VALUES LESS THAN (MAXVALUE) last
---   p_type     'time' (DATE/DATETIME column) or 'id' (integer column); must match the column
+--   p_type     'time' (DATE/DATETIME/TIMESTAMP column) or 'id' (integer column); must match the column
 --   p_interval '<n> minute|hour|day|week|month|year' (or hourly, daily, weekly, monthly, quarterly,
---              yearly), or an integer for id. Minute and hour intervals need a DATETIME column
+--              yearly), or an integer for id. Minute and hour intervals need a DATETIME or TIMESTAMP column
 --              and must divide 1440 minutes evenly. Stored as '<n> <unit>'.
 --   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4; 0 is allowed)
 CREATE PROCEDURE create_parent(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),

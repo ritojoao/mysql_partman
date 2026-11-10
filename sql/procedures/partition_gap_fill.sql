@@ -17,6 +17,9 @@ BEGIN
   DECLARE v_schema, v_table, v_name VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_ptype, v_unit VARCHAR(8);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_epoch VARCHAR(16);
+  DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_interval VARCHAR(32);
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
@@ -26,14 +29,19 @@ BEGIN
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    CALL _tz_leave(v_old_tz);
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows
-    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
@@ -45,6 +53,8 @@ BEGIN
     message   TEXT NULL
   );
 
+  -- bounds are read and written in the time zone of the table
+  CALL _tz_enter(v_id);
   CALL _bounds(v_id);
   SELECT COUNT(*), COALESCE(MAX(pos), 0) INTO v_total, v_max_pos FROM _partition_bounds;
   SET v_pos = 0;
@@ -98,7 +108,7 @@ BEGIN
           SET v_t_next = LEAST(_time_add(v_t_lo, (v_j + 1) * v_n, v_unit), v_t_hi);
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit)),
-                              ' VALUES LESS THAN (', _time_literal(v_t_next, v_ctype), ')');
+                              ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')');
         ELSE
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(CONCAT('p', v_i_lo + v_j * v_n)), ' VALUES LESS THAN (',
@@ -130,6 +140,7 @@ BEGIN
     SET v_total = v_total + v_k - 1;
   END WHILE;
 
+  CALL _tz_leave(v_old_tz);
   IF v_dry THEN
     CALL _emit_result(NULL);
   END IF;

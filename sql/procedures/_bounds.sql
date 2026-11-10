@@ -7,26 +7,33 @@ DELIMITER $$
 --   pos, name, is_pmax (upper bound MAXVALUE)
 --   lower_t, upper_t (time tables) and lower_i, upper_i (id tables); the lower bound of a partition is the
 --   upper bound of the one before it, NULL for the first; the upper bound of pmax is NULL
---   lower_text, upper_text: the same bounds as text, dates for a DATE column, integers for id
+--   lower_t/upper_t come from _bound_to_time: local time (session time zone, which the caller sets to the
+--   table's with _tz_enter) for range_columns and range_unix_timestamp, UTC for range_int_epoch
+--   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
+--   time table (also TIMESTAMP and epoch tables, not their integers), integers for id
 --   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0
---   is_current: time = holds NOW() (pmax when NOW() is past the last bound); id = holds the highest id,
+--   is_current: time = holds the current time (pmax when it is past the last bound); id = holds the highest id,
 --   found by probing partitions from the last one down for a row (first partition when the table is empty)
 CREATE PROCEDURE _bounds(IN p_id INT UNSIGNED)
 BEGIN
   DECLARE v_schema, v_table, v_name VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_ptype VARCHAR(8);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_epoch VARCHAR(16);
+  DECLARE v_now DATETIME;
   DECLARE v_fmt VARCHAR(32);
   DECLARE v_pos, v_cur INT;
   DECLARE v_fq TEXT;
   DECLARE v_old_exp BIGINT DEFAULT @@SESSION.information_schema_stats_expiry;
 
-  SELECT table_schema, table_name, control_type, partition_type INTO v_schema, v_table, v_ctype, v_ptype
+  SELECT table_schema, table_name, control_type, partition_type, partition_method, epoch
+    INTO v_schema, v_table, v_ctype, v_ptype, v_pm, v_epoch
     FROM part_config WHERE id = p_id;
   IF v_schema IS NULL THEN
     CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
   END IF;
-  SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+  SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_now = _time_now(v_pm);
   SET v_fmt = IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s');
 
   DROP TEMPORARY TABLE IF EXISTS _partition_bounds;
@@ -54,13 +61,13 @@ BEGIN
       FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
                    PARTITION_DESCRIPTION = 'MAXVALUE' AS is_pmax,
                    CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                        THEN CAST(TRIM(BOTH '''' FROM PARTITION_DESCRIPTION) AS DATETIME) END AS upper_t,
+                        THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END AS upper_t,
                    TABLE_ROWS AS nrows, DATA_LENGTH AS dbytes, INDEX_LENGTH AS ibytes
               FROM information_schema.PARTITIONS
              WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL) AS x;
     UPDATE _partition_bounds
        SET lower_text = DATE_FORMAT(lower_t, v_fmt), upper_text = DATE_FORMAT(upper_t, v_fmt),
-           is_current = (lower_t IS NULL OR lower_t <= NOW()) AND (upper_t IS NULL OR NOW() < upper_t);
+           is_current = (lower_t IS NULL OR lower_t <= v_now) AND (upper_t IS NULL OR v_now < upper_t);
   ELSE
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_i, upper_i, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_i) OVER (ORDER BY x.pos), x.upper_i, x.nrows, x.dbytes, x.ibytes

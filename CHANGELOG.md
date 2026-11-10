@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+Table change: apply `updates/mysql_partman--0.4.0--0.5.0.sql` to a 0.4.0 install, then install
+`dist/mysql_partman--0.5.0.sql`. The install file refuses to run on the 0.4.0 layout, and the update refuses
+to run twice.
+
+- `part_config` gets `partition_method` (`range_columns`, `range_unix_timestamp`, `range_int_epoch`),
+  `epoch` (`none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`), `has_pmax` (stored, not used
+  yet) and `time_zone`. Existing tables are `range_columns` and behave exactly as before.
+- Partition bounds are read and written through one conversion pair (`_bound_to_time`, `_time_to_bound`),
+  used by the planner, retention, pmax repair, `show_*`, the manual procedures, gap fill and the
+  `partitions` and `status` views.
+- `TIMESTAMP` columns: `PARTITION BY RANGE (UNIX_TIMESTAMP(col))` (`FLOOR(...)` around it for `TIMESTAMP(n)`)
+  with integer bounds. The session time zone of `create_partition` is stored in `part_config.time_zone`;
+  maintenance and the manual and `show_*` procedures set the session zone to it and restore it afterwards,
+  also on error. Names and daily bounds are local dates of that zone. Named zones need the time zone tables.
+- Option `epoch` (`seconds`, `milliseconds`, `microseconds`, `nanoseconds`) on an integer column: time
+  partitioning with `RANGE COLUMNS(col)` and integer bounds computed in UTC. A unit whose values up to the year
+  2100 do not fit the column type, and `epoch` on a non-integer column, are refused.
+- `show_partitions`, `show_partition_info`, `show_partition_name` and the `partitions` view show date-time bounds
+  for `TIMESTAMP` and epoch tables.
+- Not yet: adopting an already partitioned `TIMESTAMP` or epoch table (refused with a message), the `pmax` option.
+- Tests: `test-timestamp.sql`, `test-time-epoch-*.sql`, new rejections in `test-create-partition-options.sql`, the
+  0.4.0 to 0.5.0 upgrade in `tests/shell/test-upgrade.sh`. `test-create-parent-rejections.sql` and
+  `test-create-partition-options.sql` no longer expect `TIMESTAMP` to be refused (they use a `DOUBLE` column), and the
+  old `epoch is not available` rejection became the new `epoch` rejections.
+- Documentation corrected: `part_config.id` is `INT UNSIGNED`, `control_type` holds the `DATA_TYPE`, the guide
+  no longer says the zone of the maintenance session decides the `TIMESTAMP` bounds.
+
 ## 0.4.0
 
 No table changes: install `dist/mysql_partman--0.4.0.sql` over 0.3.0.

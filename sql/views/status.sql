@@ -2,7 +2,7 @@
 -- estimates or counts of the moment you read; nothing is scanned.
 --   partitions              count, pmax included
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
---                           after NOW(). Id: after the last partition that holds rows (estimates).
+--                           after now (UTC for epoch tables). Id: after the last partition that holds rows (estimates).
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none)
@@ -37,11 +37,12 @@ SELECT c.table_schema, c.table_name,
                     MAX(CASE WHEN y.pos = y.total - 1 THEN y.name END) AS newest,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'time' AND y.lower_desc IS NOT NULL
                               AND CASE WHEN y.ptype = 'time' AND y.lower_desc <> 'MAXVALUE'
-                                       THEN CAST(TRIM(BOTH '''' FROM y.lower_desc) AS DATETIME) END > NOW()
+                                       THEN _bound_to_time(y.lower_desc, y.pm, y.ep, NULL) END > _time_now(y.pm)
                              THEN 1 ELSE 0 END) AS n_future_time,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'id' AND y.pos > y.last_rows_pos THEN 1 ELSE 0 END)
                       AS n_after_rows
                FROM (SELECT c2.id AS cid, c2.partition_type AS ptype,
+                            c2.partition_method AS pm, c2.epoch AS ep,
                             p.PARTITION_ORDINAL_POSITION AS pos,
                             p.PARTITION_NAME AS name,
                             (p.PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,

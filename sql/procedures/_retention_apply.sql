@@ -12,7 +12,8 @@ DELIMITER $$
 --   p_keep_index  0 = drop the secondary indexes of archive tables
 --   p_i_max       id tables: MAX(control column), NULL when the table is empty (nothing expires then)
 --   p_failed      OUT: 1 when a statement failed (it is in part_log)
--- The caller sets lock_wait_timeout and a group_concat_max_len big enough for a list of partition names.
+-- The caller sets lock_wait_timeout and a group_concat_max_len big enough for a list of partition names, and,
+-- for a TIMESTAMP table, the time zone of the table (_tz_enter).
 CREATE PROCEDURE _retention_apply(IN p_id INT UNSIGNED, IN p_retention VARCHAR(32), IN p_keep TINYINT,
                                   IN p_rschema VARCHAR(64), IN p_keep_index TINYINT, IN p_i_max BIGINT,
                                   IN p_dry_run BOOL, OUT p_failed BOOL)
@@ -20,6 +21,8 @@ BEGIN
   DECLARE v_schema, v_table, v_rschema, v_part, v_aschema, v_aname VARCHAR(64);
   DECLARE v_archive VARCHAR(200);
   DECLARE v_ptype, v_runit VARCHAR(8);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_epoch VARCHAR(16);
   DECLARE v_retention VARCHAR(32);
   DECLARE v_keep, v_keepidx TINYINT;
   DECLARE v_rn, v_nparts, v_i_max, v_i_cut, v_inst BIGINT;
@@ -27,7 +30,8 @@ BEGIN
   DECLARE v_t_cut DATETIME;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
 
-  SELECT table_schema, table_name, partition_type INTO v_schema, v_table, v_ptype
+  SELECT table_schema, table_name, partition_type, partition_method, epoch
+    INTO v_schema, v_table, v_ptype, v_pm, v_epoch
     FROM part_config WHERE id = p_id;
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)),
       v_retention = p_retention, v_keep = p_keep, v_rschema = p_rschema,
@@ -37,7 +41,7 @@ BEGIN
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
   IF v_ptype = 'time' THEN
-    SET v_t_cut = _time_add(NOW(), -v_rn, v_runit);
+    SET v_t_cut = _time_add(_time_now(v_pm), -v_rn, v_runit);
     SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
@@ -45,7 +49,7 @@ BEGIN
                      -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                AND PARTITION_ORDINAL_POSITION <= v_nparts - 2
-                              THEN CAST(TRIM(BOTH '''' FROM PARTITION_DESCRIPTION) AS DATETIME) END <= v_t_cut);
+                              THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END <= v_t_cut);
   ELSEIF v_i_max IS NOT NULL THEN
     SET v_i_cut = v_i_max - v_rn;
     SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)

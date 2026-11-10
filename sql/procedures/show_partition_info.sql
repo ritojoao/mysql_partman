@@ -7,11 +7,19 @@ DELIMITER $$
 CREATE PROCEDURE show_partition_info(IN p_table VARCHAR(130), IN p_partition VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
+  DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    CALL _tz_leave(v_old_tz);
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
+  CALL _tz_enter(v_id);
   CALL _bounds(v_id);
+  CALL _tz_leave(v_old_tz);
   IF p_partition IS NULL OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE name = p_partition) THEN
     CALL _fail(CONCAT('partition not found: ', COALESCE(p_partition, 'NULL')));
   END IF;

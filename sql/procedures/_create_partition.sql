@@ -10,6 +10,11 @@ CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(
 BEGIN
   DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
+  DECLARE v_coltype, v_tz VARCHAR(64);
+  DECLARE v_pm VARCHAR(32) DEFAULT 'range_columns';
+  DECLARE v_epoch VARCHAR(16) DEFAULT 'none';
+  DECLARE v_cap, v_need DECIMAL(30, 0);
+  DECLARE v_by VARCHAR(200);
   DECLARE v_type VARCHAR(8);
   DECLARE v_unit, v_runit VARCHAR(8);
   DECLARE v_norm, v_retention VARCHAR(32);
@@ -44,27 +49,61 @@ BEGIN
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
     CALL _fail(CONCAT('already managed: ', p_table));
   END IF;
-  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE) INTO v_col, v_ctype
+  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE) INTO v_col, v_ctype, v_coltype
     FROM information_schema.COLUMNS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column;
   IF v_col IS NULL THEN
     CALL _fail(CONCAT('column not found: ', p_column));
   END IF;
 
+  -- Option epoch: an integer column that holds a Unix time. It decides the type, so it is read first.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.epoch') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.epoch'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin IN ('seconds', 'milliseconds', 'microseconds', 'nanoseconds') THEN
+      SET v_epoch = JSON_UNQUOTE(v_val);
+    ELSEIF NOT (v_jt = 'NULL' OR (v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin = 'none')) THEN
+      CALL _fail('option epoch must be one of none, seconds, milliseconds, microseconds, nanoseconds');
+    END IF;
+  END IF;
+  IF v_epoch <> 'none' AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
+    CALL _fail(CONCAT('option epoch needs an integer column, ', p_column, ' is ', v_ctype));
+  END IF;
+
   -- The partition type follows from the column type.
-  IF v_ctype IN ('date', 'datetime') THEN
+  IF v_epoch <> 'none' THEN
+    SET v_type = 'time', v_pm = 'range_int_epoch';
+    -- every value up to the year 2100 must fit the column
+    SET v_need = 4102444800 * _epoch_factor(v_epoch),
+        v_cap = CASE v_ctype
+                  WHEN 'tinyint'   THEN 127
+                  WHEN 'smallint'  THEN 32767
+                  WHEN 'mediumint' THEN 8388607
+                  WHEN 'int'       THEN 2147483647
+                  ELSE 9223372036854775807 END;
+    IF v_coltype LIKE '%unsigned%' THEN
+      SET v_cap = v_cap * 2 + 1;
+    END IF;
+    IF v_need > v_cap THEN
+      CALL _fail(CONCAT('option epoch: ', v_epoch, ' values up to the year 2100 (', v_need, ') do not fit a ',
+                        v_coltype, ' column; use a wider column or a coarser epoch'));
+    END IF;
+  ELSEIF v_ctype IN ('date', 'datetime') THEN
     SET v_type = 'time';
+  ELSEIF v_ctype = 'timestamp' THEN
+    -- RANGE COLUMNS does not accept TIMESTAMP: RANGE (UNIX_TIMESTAMP(col)) with integer bounds, which
+    -- depend on the session time zone, so the zone is stored and maintenance uses it
+    SET v_type = 'time', v_pm = 'range_unix_timestamp', v_tz = @@SESSION.time_zone;
   ELSEIF v_ctype IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
     SET v_type = 'id';
   END IF;
   IF p_type = 'time' AND NOT (v_type <=> 'time') THEN
-    CALL _fail('time partitioning needs a DATE or DATETIME column (RANGE COLUMNS does not accept TIMESTAMP)');
+    CALL _fail('time partitioning needs a DATE or DATETIME column, or a TIMESTAMP column, or an integer column with the epoch option of create_partition');
   END IF;
   IF p_type = 'id' AND NOT (v_type <=> 'id') THEN
     CALL _fail('id partitioning needs an integer column');
   END IF;
   IF v_type IS NULL THEN
-    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE or DATETIME column, or an integer column'));
+    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, or an integer column'));
   END IF;
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
@@ -86,9 +125,9 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin IN ('epoch', 'pmax', 'allow_copy') THEN
+      IF v_key COLLATE utf8mb4_bin IN ('pmax', 'allow_copy') THEN
         CALL _fail(CONCAT('option ', v_key, ' is not available in this version'));
-      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('epoch', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
@@ -239,16 +278,17 @@ BEGIN
     -- one holding NOW() (time) or id 0 (id), or past the first partition when that is later.
     SET v_k = 0, v_list = '';
     IF v_type = 'time' THEN
-      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, NOW()), v_trunc),
-                                              _time_floor(COALESCE(v_start_t, NOW()), v_n, v_unit)),
-          v_t_ref = GREATEST(v_t_first, _time_floor(NOW(), v_n, v_unit)),
+      -- "now" is UTC for epoch tables, the session time zone for the others
+      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, _time_now(v_pm)), v_trunc),
+                                              _time_floor(COALESCE(v_start_t, _time_now(v_pm)), v_n, v_unit)),
+          v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit)),
           v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
       WHILE _time_add(v_t_first, v_k * v_n, v_unit) < v_t_target DO
         IF v_k >= 8191 THEN
           CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit)),
-                            ' VALUES LESS THAN (', _time_literal(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_ctype), '), ');
+                            ' VALUES LESS THAN (', _time_to_bound(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), '), ');
         SET v_k = v_k + 1;
       END WHILE;
     ELSE
@@ -267,14 +307,21 @@ BEGIN
     END IF;
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
+                             partition_method, epoch, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order)
-    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_tz,
+            v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY RANGE COLUMNS(', _qi(v_col), ') (', v_list,
+    -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
+    SET v_by = IF(v_pm = 'range_unix_timestamp',
+                  CONCAT('RANGE (', IF(v_coltype LIKE 'timestamp(%', 'FLOOR(UNIX_TIMESTAMP(', 'UNIX_TIMESTAMP('), _qi(v_col),
+                         IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')'),
+                  CONCAT('RANGE COLUMNS(', _qi(v_col), ')'));
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by, ' (', v_list,
                        'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
@@ -286,6 +333,11 @@ BEGIN
     -- Already partitioned: adopt it if the layout is the one maintenance expects.
     IF v_has_start THEN
       CALL _fail('option start_partition cannot be used on a table that is already partitioned');
+    END IF;
+    IF v_pm <> 'range_columns' THEN
+      CALL _fail(CONCAT('adopting a table that is already partitioned is not available in this version for ',
+                        IF(v_pm = 'range_unix_timestamp', 'TIMESTAMP columns', 'the epoch option'),
+                        '; create_partition needs an unpartitioned table'));
     END IF;
     IF v_method <> 'RANGE COLUMNS' OR REPLACE(v_expr, '`', '') <> v_col THEN
       CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, '), found ', v_method, '(', v_expr, ')'));

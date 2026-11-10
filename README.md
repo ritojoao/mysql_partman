@@ -3,7 +3,7 @@
 Partition management for MySQL, in the spirit of PostgreSQL's
 [pg_partman](https://github.com/pgpartman/pg_partman).
 
-Status: version 0.4.0. Pure SQL (stored procedures and one EVENT), tested on
+Status: version 0.5.0 (unreleased; 0.4.0 is the last release). Pure SQL (stored procedures and one EVENT), tested on
 MySQL 8.0.39, 8.4 and the current `mysql:latest` image. Not used in production yet.
 
 ## Why
@@ -15,11 +15,16 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.4.0.sql
+mysql -u root -p < dist/mysql_partman--0.5.0.sql
 ```
 
-Upgrading from 0.3.0: no table changes; install the new file over the old one
-(`updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder).
+Upgrading from 0.4.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` first (it adds
+`partition_method`, `epoch`, `has_pmax` and `time_zone` to `part_config`; existing tables keep
+working unchanged), then the install file. The install file refuses to run on the 0.4.0 layout.
+
+Upgrading from 0.3.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` (the 0.3.0 to 0.4.0
+step has no table changes; `updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder),
+then the install file.
 
 Upgrading from 0.2.0: apply `updates/mysql_partman--0.2.0--0.3.0.sql` first (it
 changes `part_config` and `part_log`), then the install file. The install file
@@ -55,7 +60,7 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 | argument | values |
 |---|---|
 | `table` | `'schema.table'`, always schema-qualified |
-| `column` | `DATE` or `DATETIME` (`DATETIME` only for minute and hour) for `time`, any integer type for `id` |
+| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column (`create_partition` only) |
 | `type` | `'time'` or `'id'` |
 | `interval` | `'<n> <unit>'` with unit `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Minute and hour intervals need a `DATETIME` column and must divide 1440 minutes evenly (`'10 minute'`, `'6 hour'`; not `'7 minute'`) |
 | `premake` | partitions kept ahead of the current one; `NULL` means 4 |
@@ -63,13 +68,15 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 The table must be either:
 
 - empty and unpartitioned: it gets `PARTITION BY RANGE COLUMNS(column)` with the
-  current period, `premake` periods ahead and a `pmax` catch-all; or
+  current period, `premake` periods ahead and a `pmax` catch-all (a `TIMESTAMP` column
+  gets `PARTITION BY RANGE (UNIX_TIMESTAMP(column))` with integer bounds, see below); or
 - already partitioned by `RANGE COLUMNS(column)` with
   `PARTITION pmax VALUES LESS THAN (MAXVALUE)` last: the layout is adopted as is
-  and maintenance runs once to fill in the premake.
+  and maintenance runs once to fill in the premake. Adopting a `TIMESTAMP` or `epoch`
+  layout is not available yet.
 
 `create_partition(table, column, interval, options)` is the same call with the type
-read from the column (`DATE`/`DATETIME` is `time`, integer is `id`) and the rest in
+read from the column (`DATE`/`DATETIME`/`TIMESTAMP` is `time`, integer is `id`, integer with `epoch` is `time`) and the rest in
 a JSON object. `create_parent` is a thin wrapper over it:
 
 ```sql
@@ -88,12 +95,35 @@ CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offse
 | `date_trunc_interval` | `time` | `day`, `week`, `month`, `quarter` or `year`, not finer than the interval; truncates the first boundary |
 | `automatic_maintenance` | both | `'on'`/`'off'` or true/false/1/0 |
 | `infinite_time_partitions` | `time` | true (default): premake from `NOW()`; false: from `MAX(column)`, and an empty table gets nothing |
+| `epoch` | `time` | `'seconds'`, `'milliseconds'`, `'microseconds'` or `'nanoseconds'` (or `'none'`, the default) on an integer column that holds a Unix time; bounds are the integer epoch value of the boundary in UTC |
 | `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
 | `maintenance_order` | both | integer or `null` |
 
 `NULL` options mean all defaults. A key that is unknown, a wrong type or an
-out-of-range value is an error that names the key; `epoch`, `pmax` and `allow_copy`
+out-of-range value is an error that names the key; `pmax` and `allow_copy`
 are reserved for later versions and say so.
+
+### TIMESTAMP columns and integer epoch columns
+
+`RANGE COLUMNS` does not accept `TIMESTAMP`, so a `TIMESTAMP` column is partitioned
+`BY RANGE (UNIX_TIMESTAMP(column))` (`FLOOR(UNIX_TIMESTAMP(column))` for `TIMESTAMP(n)`, whose
+`UNIX_TIMESTAMP` is a `DECIMAL`). The bounds are integers, so they depend on a time zone: the
+zone of the session that ran `create_partition` is stored in `part_config.time_zone`, and every
+maintenance and manual call sets the session zone to it and restores the caller's zone
+afterwards, also on error. Partition names are the local dates of that zone, daily bounds are
+local midnights (a DST change shifts the offset, not the local midnight). A named zone such as
+`'America/Sao_Paulo'` needs the time zone tables (`mysql_tzinfo_to_sql`; RDS and Aurora have
+them); fixed offsets (`'+00:00'`) always work. Change `time_zone` only together with a rebuild of
+the bounds. `UNIX_TIMESTAMP` is 0 outside 1970..3001 (8.0.28 and later), so such bounds are refused.
+
+An integer column with `{"epoch": "seconds"}` (or `milliseconds`, `microseconds`, `nanoseconds`)
+is partitioned `BY RANGE COLUMNS(column)` with the Unix time of the boundary in that unit,
+always computed in UTC whatever the session zone, and "now" is `UTC_TIMESTAMP()`. The column must
+hold every value up to the year 2100: seconds need `INT UNSIGNED` or wider, milliseconds,
+microseconds and nanoseconds need `BIGINT`; otherwise `create_partition` says so. `epoch` on a
+non-integer column is an error. Retention, premake, `infinite_time_partitions = 0`, `pmax`
+repair, gap fill, the manual procedures and the `show_*` procedures all work as for other time
+tables, and show the bounds as date-times (a `TIMESTAMP` table in its own zone, an epoch table in UTC).
 
 The example above, on 2026-11-10, gives:
 
@@ -271,7 +301,7 @@ premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
 create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
 10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, and the inspection and manual-operation procedures and views of 0.4.0. CI runs
+ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0). CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around
@@ -282,14 +312,15 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 - Partition ALTERs take a metadata lock.
 - At most 8192 partitions per table.
 - `event_scheduler` is ON by default since MySQL 8.0, but OFF in the default RDS and Aurora parameter groups.
-- `RANGE COLUMNS` does not accept `TIMESTAMP`, so `time` needs `DATE` or `DATETIME`.
+- `RANGE COLUMNS` does not accept `TIMESTAMP`: those tables use `RANGE (UNIX_TIMESTAMP(column))` and a stored time zone.
 
 ## Known limits of this cut
 
 - Only empty tables can be partitioned. Existing data needs a manual migration.
 - `id` maintenance reads `MAX(column)`, so the column should lead an index.
 - Checking `pmax` runs `COUNT(*)` on it, which is cheap only while it stays empty.
-- `time` boundaries follow `NOW()` in the session time zone.
+- `time` boundaries follow `NOW()` in the session time zone (the stored `time_zone` for a `TIMESTAMP` table, UTC for an epoch table).
+- Adopting an already partitioned `TIMESTAMP` or epoch table is not available yet.
 
 ## Later
 

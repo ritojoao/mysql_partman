@@ -3,12 +3,13 @@ DROP PROCEDURE IF EXISTS create_partition;
 DELIMITER $$
 
 -- Put a table under management, with options. The partition type comes from the column:
--- DATE and DATETIME are time, integer types are id.
+-- DATE, DATETIME and TIMESTAMP are time (TIMESTAMP: RANGE (UNIX_TIMESTAMP(col)), session time zone
+-- stored in part_config.time_zone), integer types are id, an integer with option epoch is time.
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_control) with pmax VALUES LESS THAN (MAXVALUE) last
 --   p_interval as in create_parent
 --   p_options  JSON object or NULL (defaults). Keys: premake, start_partition, offset_id,
---              date_trunc_interval, automatic_maintenance, infinite_time_partitions, retention,
+--              date_trunc_interval, epoch, automatic_maintenance, infinite_time_partitions, retention,
 --              retention_keep_table, retention_keep_index, retention_schema, maintenance_order.
 --              See docs/mysql_partman.md. Unknown keys and bad values raise 'partman: ' errors.
 CREATE PROCEDURE create_partition(IN p_table VARCHAR(130), IN p_control VARCHAR(64),

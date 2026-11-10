@@ -1,5 +1,5 @@
 -- create_partition: type from the column, every option accepted and stored, every rejection
-CALL tap.plan(81);
+CALL tap.plan(87);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.def (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -12,6 +12,8 @@ CREATE TABLE t.rej (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT N
 CREATE TABLE t.rid (id BIGINT NOT NULL, PRIMARY KEY (id));
 CREATE TABLE t.txt (id BIGINT NOT NULL, name VARCHAR(20) NOT NULL, PRIMARY KEY (id, name));
 CREATE TABLE t.ts (id INT NOT NULL, created_at TIMESTAMP NOT NULL, PRIMARY KEY (id, created_at));
+CREATE TABLE t.dbl (id INT NOT NULL, amount DOUBLE NOT NULL, PRIMARY KEY (id));
+CREATE TABLE t.ei (id BIGINT NOT NULL AUTO_INCREMENT, ts INT NOT NULL, PRIMARY KEY (id, ts));
 
 -- type derived from the column, NULL options = defaults
 CALL tap.lives_ok('CALL partman.create_partition(''t.def'', ''created_at'', ''daily'', NULL)', 'DATETIME column, NULL options');
@@ -65,6 +67,12 @@ CALL tap.query_is('SELECT CONCAT_WS(''|'', automatic_maintenance, date_trunc_int
                   '0|quarter|1 week', 'normalized forms stored');
 CALL tap.has_partition('t', 'forms', 'p20261001', 'quarter truncation starts on October 1st');
 
+-- epoch: none is the default, an unsigned INT holds seconds up to 2100
+CREATE TABLE t.en (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CREATE TABLE t.eu (id BIGINT NOT NULL AUTO_INCREMENT, ts INT UNSIGNED NOT NULL, PRIMARY KEY (id, ts));
+CALL tap.lives_ok('CALL partman.create_partition(''t.en'', ''created_at'', ''1 day'', ''{"epoch": "none"}'')', 'epoch none on a DATETIME column');
+CALL tap.lives_ok('CALL partman.create_partition(''t.eu'', ''ts'', ''1 day'', ''{"epoch": "seconds"}'')', 'epoch seconds on an unsigned INT column');
+
 -- rejections
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''[1, 2]'')', '^partman: options must be a JSON object', 'array');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''"premake"'')', '^partman: options must be a JSON object', 'string');
@@ -72,8 +80,16 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''null'')', '^partman: options must be a JSON object', 'JSON null');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"bogus": 1}'')', '^partman: unknown option bogus', 'unknown key');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"Premake": 1}'')', '^partman: unknown option Premake', 'keys are case sensitive');
-CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"premake": 2, "epoch": "seconds"}'')',
-                   '^partman: option epoch is not available in this version', 'epoch is for a later version');
+CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"epoch": "fortnights"}'')',
+                   '^partman: option epoch must be one of', 'epoch unknown unit');
+CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"epoch": 5}'')',
+                   '^partman: option epoch must be one of', 'epoch as number');
+CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"epoch": "seconds"}'')',
+                   '^partman: option epoch needs an integer column', 'epoch on a DATETIME column');
+CALL tap.throws_ok('CALL partman.create_partition(''t.ei'', ''ts'', ''1 day'', ''{"epoch": "milliseconds"}'')',
+                   '^partman: option epoch: milliseconds values up to the year 2100 .* do not fit a int column', 'INT too small for milliseconds');
+CALL tap.throws_ok('CALL partman.create_partition(''t.ei'', ''ts'', ''1 day'', ''{"epoch": "nanoseconds"}'')',
+                   '^partman: option epoch: nanoseconds values up to the year 2100 .* do not fit', 'INT too small for nanoseconds');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"pmax": false}'')',
                    '^partman: option pmax is not available in this version', 'pmax is for a later version');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"allow_copy": true}'')',
@@ -117,7 +133,7 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1
 
 -- column and table problems
 CALL tap.throws_ok('CALL partman.create_partition(''t.txt'', ''name'', ''1 day'', NULL)', '^partman: column type varchar is not supported', 'VARCHAR column');
-CALL tap.throws_ok('CALL partman.create_partition(''t.ts'', ''created_at'', ''1 day'', NULL)', '^partman: column type timestamp is not supported.*DATE or DATETIME', 'TIMESTAMP column');
+CALL tap.throws_ok('CALL partman.create_partition(''t.dbl'', ''amount'', ''1 day'', NULL)', '^partman: column type double is not supported.*DATE, DATETIME or TIMESTAMP', 'DOUBLE column');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''nope'', ''1 day'', NULL)', '^partman: column not found', 'unknown column');
 CALL tap.throws_ok('CALL partman.create_partition(''t.def'', ''created_at'', ''1 day'', NULL)', '^partman: already managed', 'already managed');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rid'', ''id'', ''1 day'', NULL)', '^partman: invalid id interval', 'time interval on an integer column');
@@ -125,7 +141,7 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.rid'', ''id'', ''1 day'', 
 -- nothing left behind by any rejection
 CALL tap.partition_count_is('t', 'rej', 0, 'rejected time table untouched');
 CALL tap.partition_count_is('t', 'rid', 0, 'rejected id table untouched');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name IN (''rej'', ''rid'', ''txt'', ''ts'')', '0', 'no config row for a rejected table');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name IN (''rej'', ''rid'', ''txt'', ''dbl'', ''ei'')', '0', 'no config row for a rejected table');
 CALL tap.log_count_is('t.rej', NULL, NULL, 0, 'nothing logged for a rejected table');
 
 -- start_partition has no meaning for a table that is already partitioned

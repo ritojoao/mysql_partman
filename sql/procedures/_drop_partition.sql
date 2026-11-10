@@ -21,6 +21,12 @@ BEGIN
   DECLARE v_msg TEXT;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    CALL _tz_leave(v_old_tz);
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
@@ -58,7 +64,10 @@ BEGIN
 
   SET SESSION lock_wait_timeout = v_lwt;
   SET SESSION group_concat_max_len = 1048576;
+  -- the cut and the bounds are in the time zone of the table
+  CALL _tz_enter(v_id);
   CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_failed);
+  CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
 

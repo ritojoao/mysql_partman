@@ -117,7 +117,10 @@ CALL partman.create_partition(p_table, p_control, p_interval, p_options);
 ```
 
 The full form. The partition type (`time` or `id`) is derived from the column
-type unless `epoch` is given. Options:
+type: `DATE`, `DATETIME` and `TIMESTAMP` are `time`, integers are `id`, and an integer column with
+the option `epoch` is `time`. A `TIMESTAMP` column is partitioned by `RANGE (UNIX_TIMESTAMP(col))`
+and the session time zone of the call is stored (see [TIMESTAMP columns and time zones](#timestamp-columns-and-time-zones)).
+Options:
 
 | key | default | meaning |
 |---|---|---|
@@ -125,7 +128,7 @@ type unless `epoch` is given. Options:
 | `start_partition` | current period / 0 | first partition: a `'YYYY-MM-DD'` or `'YYYY-MM-DD hh:mm:ss'` string (1970-01-01 to 2999-12-31) or an integer; aligned down to the grid and created through the current period + premake. Rejected for a table that is already partitioned |
 | `offset_id` | 0 | `id` only, 0 to interval - 1: boundaries on `offset + n * interval`, e.g. interval 1000 and offset 1 give 1, 1001, 2001 |
 | `date_trunc_interval` | none | `time` only: `'day'`, `'week'`, `'month'`, `'quarter'` or `'year'` (any case), not finer than the interval. Truncates the first boundary at creation, e.g. `'2 week'` with `'month'` starts on the 1st; later partitions continue from the last bound |
-| `epoch` | `none` (rejected: "not available in this version" until 0.5.0) | integer column holds a Unix time in `seconds`, `milliseconds`, `microseconds` or `nanoseconds`; partitioning is then by time (0.5.0) |
+| `epoch` | `none` | integer column holds a Unix time in `seconds`, `milliseconds`, `microseconds` or `nanoseconds`; partitioning is then by time (*since 0.5.0*): `RANGE COLUMNS(col)` with integer bounds, the epoch value of the boundary in UTC whatever the session time zone. Every value up to the year 2100 must fit the column type (seconds: `INT UNSIGNED` or wider; the other units: `BIGINT`), otherwise the call is refused; a non-integer column is refused. `'none'` and `null` mean no epoch |
 | `infinite_time_partitions` | 1 | 1: premake from the clock. 0: premake from the newest row, as pg_partman does by default |
 | `automatic_maintenance` | 1 | `'on'`/`'off'`, true/false or 1/0. Off: only `run_maintenance_table` touches it |
 | `retention`, `retention_keep_table`, `retention_keep_index`, `retention_schema` | none, 1, 1, NULL | see [Retention](#retention); `retention_schema` must already exist |
@@ -139,14 +142,54 @@ type unless `epoch` is given. Options:
 |---|---|---|---|
 | `DATE`, `DATETIME[(n)]` | time | `RANGE COLUMNS(col)` | 0.1.0 |
 | `TINYINT` … `BIGINT` | id | `RANGE COLUMNS(col)` | 0.1.0 |
-| `TIMESTAMP[(n)]` | time | `RANGE (UNIX_TIMESTAMP(col))` | 0.5.0 |
+| `TIMESTAMP[(n)]` | time | `RANGE (UNIX_TIMESTAMP(col))`, `RANGE (FLOOR(UNIX_TIMESTAMP(col)))` when n > 0 | 0.5.0 |
 | integer + `epoch` | time | `RANGE COLUMNS(col)` with integer bounds | 0.5.0 |
 | integer, interval `'1'`, option `"type": "list"` | id | `LIST COLUMNS(col)` | 0.5.0 |
 | `BINARY(16)` / `CHAR(36)` UUIDv7 | time | `RANGE COLUMNS(col)` | 0.5.0, experimental |
 
 Existing layouts `RANGE (TO_DAYS(col))`, `RANGE (TO_SECONDS(col))`,
 `RANGE (YEAR(col))` and `RANGE (UNIX_TIMESTAMP(col))` are adopted and maintained
-(0.5.0); new tables never get them, except TIMESTAMP columns.
+(0.5.0, not yet: `create_partition` refuses an already partitioned `TIMESTAMP` or epoch table with
+"adopting a table that is already partitioned is not available in this version"); new tables never
+get them, except `TIMESTAMP` columns.
+
+### TIMESTAMP columns and time zones
+
+*Since 0.5.0.* `RANGE COLUMNS` does not accept `TIMESTAMP`. A `TIMESTAMP` column is partitioned
+`BY RANGE (UNIX_TIMESTAMP(col))` with integer bounds and `pmax VALUES LESS THAN (MAXVALUE)`
+(`FLOOR(UNIX_TIMESTAMP(col))` for `TIMESTAMP(n)` with n > 0: the `UNIX_TIMESTAMP` of a fractional
+column is a `DECIMAL`, which partitioning refuses). `partition_method` is `range_unix_timestamp`.
+
+- The integers depend on a time zone. `create_partition` stores the session `time_zone` in
+  `part_config.time_zone`. `run_maintenance`, `run_maintenance_table`, `create_partition_time`,
+  `drop_partition_time`, `partition_gap_fill` and the `show_*` procedures set the session zone to it for
+  that table and restore the caller's zone afterwards, also when the call fails. `part_log.logged_at` and
+  `maintenance_last_run` stay in the caller's zone.
+- Partition names are the dates of that zone (`p20261110`). Daily bounds are local midnights: with
+  `'-03:00'` the bound of `p20261110` is `2026-11-11 03:00:00` UTC (1794366000). Around a DST change a day
+  is 23 or 25 hours long, as it is for the clock on the wall.
+- A manual `p_until` is a local time in the zone of the table.
+- `show_partitions` and the `partitions` view show the bounds as date-times in the zone of the table,
+  not as integers. The view converts them from the session zone with `CONVERT_TZ`, so a named zone needs
+  the time zone tables.
+- **Named zones** (`'America/Sao_Paulo'`, `'Europe/Berlin'`) need the time zone tables
+  (`mysql_tzinfo_to_sql`); RDS and Aurora have them, the official docker images do not. Fixed offsets
+  (`'+00:00'`, `'-03:00'`) and `'SYSTEM'` need nothing. The tests use fixed offsets only.
+- Changing the zone of a table that already has partitions does not move its bounds: set `time_zone`
+  only together with a rebuild of the partitions.
+- `UNIX_TIMESTAMP` is 0 outside 1970-01-01 to 3001-01-18 (8.0.28 and later; 2038-01-19 before), and a
+  bound there is refused with "partman: boundary is outside the range of UNIX_TIMESTAMP".
+
+### Integer epoch columns
+
+*Since 0.5.0.* With `{"epoch": "seconds"}` (or `milliseconds`, `microseconds`, `nanoseconds`) an integer
+column is a time column: `partition_type` stays `time`, `partition_method` is `range_int_epoch`,
+`RANGE COLUMNS(col)` and the integer bound of a partition is the Unix time of its upper boundary in that
+unit. Boundaries and "now" (`UTC_TIMESTAMP()`) are always in UTC; the session time zone does not matter.
+Naming, premake, retention, `infinite_time_partitions = 0` (`MAX(col)` converted), `pmax` repair, gap fill
+and the manual procedures work as for `DATETIME`; `p_until` of `create_partition_time` is a UTC date-time.
+Capacity: values up to the year 2100 are 4102444800 seconds, so `INT` (signed) is too small even for
+seconds; `INT UNSIGNED` holds seconds, `BIGINT` holds every unit (nanoseconds up to the year 2262).
 
 ### create_sub_parent
 
@@ -240,7 +283,7 @@ Retention is off until `retention` is set in `part_config`.
 
 | column | meaning |
 |---|---|
-| `retention` | time: an interval; id: an integer. A partition expires when its upper bound is at or below `NOW() - retention` or `MAX(control) - retention` |
+| `retention` | time: an interval; id: an integer. A partition expires when its upper bound is at or below `NOW() - retention` (`UTC_TIMESTAMP()` for an epoch table) or `MAX(control) - retention` |
 | `retention_keep_table` | 1: exchange the partition into a standalone table, then drop the empty partition. 0: drop the partition and its data |
 | `retention_schema` | schema for the standalone tables; NULL = same schema |
 | `retention_keep_index` | 0: drop secondary indexes on the standalone table (the primary key stays); default 1 |
@@ -335,7 +378,7 @@ One row per partition, `pmax` included, ordered by position (`p_order` NULL is
 index_bytes, is_current, is_pmax`. Bounds are text: dates for a time table (a date
 alone for a DATE column), integers for an id table. The first partition has no lower
 bound and `pmax` no upper bound (NULL). `table_rows` and the sizes are statistics.
-`is_current` marks the partition that holds `NOW()` (time) or the highest id (id; the
+`is_current` marks the partition that holds `NOW()` (time; `UTC_TIMESTAMP()` for epoch tables) or the highest id (id; the
 first partition when the table is empty).
 
 ### show_partition_info
@@ -506,17 +549,18 @@ One row per managed table.
 
 | column | type | default | since | meaning |
 |---|---|---|---|---|
-| `id` | BIGINT | auto | 0.1.0 | |
+| `id` | INT UNSIGNED | auto | 0.1.0 | |
 | `table_schema`, `table_name` | VARCHAR(64) | | 0.1.0 | unique together |
 | `control_column` | VARCHAR(64) | | 0.1.0 | |
-| `control_type` | VARCHAR(64) | | 0.1.0 | column data type at registration |
+| `control_type` | VARCHAR(64) | | 0.1.0 | `DATA_TYPE` of the column at registration (`datetime`, `timestamp`, `bigint`) |
 | `partition_type` | ENUM('time','id') | | 0.1.0 | |
-| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_to_days`, `range_to_seconds`, `range_year`, `list_columns` |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`; `range_to_days`, `range_to_seconds`, `range_year`, `list_columns` come with adoption and list partitioning |
 | `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
-| `epoch` | VARCHAR(16) | `none` | 0.5.0 | |
+| `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch` |
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
 | `date_trunc_interval` | VARCHAR(16) | NULL | 0.3.0 | |
-| `has_pmax` | TINYINT(1) | 1 | 0.5.0 | |
+| `has_pmax` | TINYINT(1) | 1 | 0.5.0 | 1: the last partition is `pmax`. Stored for the `pmax` option; every table has `pmax` in 0.5.0 |
+| `time_zone` | VARCHAR(64) | NULL | 0.5.0 | `TIMESTAMP` tables: the session time zone the bounds were computed in; NULL for the other tables |
 | `premake` | INT | 4 | 0.1.0 | |
 | `infinite_time_partitions` | TINYINT(1) | 1 | 0.3.0 | |
 | `max_partitions_per_run` | INT | 100 | 0.1.0 | |
@@ -588,7 +632,7 @@ One row per managed table, made for monitoring and exporters:
 |---|---|
 | `table_schema`, `table_name` | |
 | `partitions` | count, `pmax` included |
-| `premade` | partitions after the current one, `pmax` not counted. Time: partitions whose lower bound is after `NOW()`. Id: partitions after the last one that holds rows (estimates) |
+| `premade` | partitions after the current one, `pmax` not counted. Time: partitions whose lower bound is after `NOW()` (UTC for epoch tables). Id: partitions after the last one that holds rows (estimates) |
 | `premake` | configured value |
 | `pmax_rows_estimate` | from table statistics; use `check_default` for an exact answer |
 | `oldest_partition` | the first partition |

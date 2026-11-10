@@ -9,11 +9,15 @@ DELIMITER $$
 -- nothing, when more than max_partitions_per_run partitions are needed, when the table would pass 8192
 -- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), when the
 -- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
+-- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch.
 CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT)
 proc: BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_ptype, v_unit VARCHAR(8);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_epoch VARCHAR(16);
+  DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_interval VARCHAR(32);
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
@@ -23,11 +27,16 @@ proc: BEGIN
   DECLARE v_ok BOOL;
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    CALL _tz_leave(v_old_tz);
+    RESIGNAL;
+  END;
 
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows
-    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -38,6 +47,8 @@ proc: BEGIN
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
 
+  -- bounds are read and written in the time zone of the table
+  CALL _tz_enter(p_id);
   CALL _bounds(p_id);
   SELECT COUNT(*), MAX(pos) INTO v_nparts, v_pos FROM _partition_bounds;
   IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
@@ -47,11 +58,13 @@ proc: BEGIN
 
   IF p_kind = 'time' THEN
     IF p_t < v_t_last THEN
+      CALL _tz_leave(v_old_tz);
       LEAVE proc;
     END IF;
     SET v_k = _time_steps(v_t_last, p_t, v_n, v_unit) + 1;
   ELSE
     IF p_i < v_i_last THEN
+      CALL _tz_leave(v_old_tz);
       LEAVE proc;
     END IF;
     SET v_k = (p_i - v_i_last) DIV v_n + 1;
@@ -81,7 +94,7 @@ proc: BEGIN
       SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
           v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
-                          _time_literal(v_t_hi, v_ctype), '), ');
+                          _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), '), ');
     ELSE
       SET v_i_lo = v_i_last + v_j * v_n;
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)), ' VALUES LESS THAN (', v_i_lo + v_n, '), ');
@@ -94,6 +107,7 @@ proc: BEGIN
   SET SESSION lock_wait_timeout = v_lwt;
   CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
   SET SESSION lock_wait_timeout = v_old_lwt;
+  CALL _tz_leave(v_old_tz);
   IF NOT v_ok THEN
     CALL _fail(v_msg);
   END IF;

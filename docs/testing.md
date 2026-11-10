@@ -128,7 +128,7 @@ File names mirror pg_partman where the case is the same.
 | `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql` | M2 |
 | `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | M2 |
 | `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | M2 |
-| `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` | M4 |
+| `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` (40 assertions each: exact integer bounds, session at -03:00 and +09:00, retention drop and exchange, pmax repair, manual create and drop, gap fill, `infinite_time_partitions = 0`, show_*, views, dump) | M4, done (4.3) |
 | `test-id-10.sql`, `test-id-100.sql`, bigint | `test-id-10.sql`, `test-id-1000000.sql`, `test-id-bigint.sql` | M1 |
 | `test-id-offset.sql` | `test-id-offset.sql` | M2 |
 | `test-id-list-*.sql` | `test-id-list.sql` | M4 |
@@ -192,8 +192,8 @@ File names mirror pg_partman where the case is the same.
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
 | `test-tap.sql` | the TAP library itself | M1 |
 | `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
-| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 chain and 0.3.0 to 0.4.0 direct (fixtures in `tests/fixtures/`): guard, data kept, layout equals a fresh install | M2 / M3 |
-| `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end | M4 |
+| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 chain, 0.3.0 to 0.4.0 direct and 0.4.0 to 0.5.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.5.0 file refuses the 0.2.0 and 0.4.0 layouts), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 |
+| `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | M4, done (4.2) |
 | `test-adopt-to-days.sql`, `test-adopt-unix-timestamp.sql` | legacy layouts | M4 |
 | `test-no-pmax.sql` | strict layout with `ADD PARTITION` | M4 |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
