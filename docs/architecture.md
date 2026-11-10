@@ -312,6 +312,13 @@ read `information_schema` as the caller, and MySQL shows the
 partitions of a table only to an account with a privilege on it. A caller without one
 sees no `partitions` rows, and `status` shows `partitions` and `premade` as 0.
 
+The views are `SQL SECURITY DEFINER`, so `status` reads `part_config` and `part_log` for any account that may select
+from it. That account learns the schema and name of every managed table, its last maintenance run and its error
+and alert counts, even with no privilege on the table. It does not learn partition names, bounds or row estimates
+(those come from `information_schema`, filtered by the caller). The views are left as they are: grant `SELECT`
+on `partitions` and `status` to operators only, not to application accounts. A caller with only these grants
+cannot call any routine (`tests/shell/test-view-privileges.sh`).
+
 ## Compatibility
 
 - MySQL 8.0.19+ (8.0.39 is the oldest tested), 8.4 LTS, current innovation/LTS.
