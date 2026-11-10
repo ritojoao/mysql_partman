@@ -22,6 +22,7 @@ tests/          test-*.sql (TAP in SQL), shell/test-*.sh, tap/ (the library), fi
                 lib.sh, run.sh (Docker), run-local.sh (existing server)
 docs/           scope, architecture, reference, how-to, best practices, monitoring, managed services,
                 replication, FAQ, testing, development, migration
+release         docs/release.md (checklist), bin/release-check.sh (consistency check), .github/workflows/release.yml (tag only)
 build.sh        assembles dist/mysql_partman--<VERSION>.sql; --definer 'user@host' adds a DEFINER
 ```
 
