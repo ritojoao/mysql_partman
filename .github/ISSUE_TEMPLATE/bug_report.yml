@@ -1,0 +1,63 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security problems here. Follow SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: mysql_partman version
+      description: Output of `SELECT partman.version();`
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server and version
+      description: MySQL, MariaDB or managed service, with the version (`SELECT VERSION();`).
+      placeholder: MySQL 8.4.3, Amazon RDS for MySQL 8.0.39
+    validations:
+      required: true
+  - type: textarea
+    id: part_config
+    attributes:
+      label: part_config row
+      description: The row for the table, for example `SELECT * FROM partman.part_config WHERE table_schema = 'app' AND table_name = 'events'\G`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: call
+    attributes:
+      label: The exact call
+      description: The statement you ran, with its arguments.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error text
+      description: The full error message, if there is one.
+      render: text
+  - type: textarea
+    id: part_log
+    attributes:
+      label: part_log rows
+      description: The `partman.part_log` rows of the failing run.
+      render: text

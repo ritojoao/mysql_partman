@@ -1,13 +1,14 @@
 # Contributing
 
 Thank you for helping. Bug reports, tests, documentation fixes and features are all welcome.
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). The documentation index is [docs/README.md](docs/README.md).
 
 ## Before you start
 
-- A bug: open an issue with the MySQL version (`SELECT VERSION()`), `SELECT partman.version()`, the
+- A bug: open an issue with the bug report form. It asks for the MySQL version (`SELECT VERSION()`), `SELECT partman.version()`, the
   `SHOW CREATE TABLE` of the table, its `partman.part_config` row and the `partman.part_log` rows of the
   failing run.
-- A feature: open an issue first. The scope and the parity matrix with pg_partman are in
+- A feature: open an issue first, with the feature request form. The scope and the parity matrix with pg_partman are in
   [docs/scope.md](docs/scope.md); the plan per milestone is in [docs/development.md](docs/development.md).
 - A security problem: see [SECURITY.md](SECURITY.md); do not open a public issue.
 
@@ -57,7 +58,10 @@ On Windows run them inside WSL. How the tests are written is in [docs/testing.md
 
 ## Pull requests
 
+The pull request template has the checklist. In short:
+
 - One subject per pull request, rebased on `main`.
+- `tests/lint.sh` passes (CI also runs shellcheck on the shell scripts).
 - `./build.sh` run and the `dist/` file committed with the source change.
 - The whole matrix green; CI runs it again.
 - Commit messages in the imperative, with the reason when it is not obvious.

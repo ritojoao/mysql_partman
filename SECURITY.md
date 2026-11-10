@@ -2,7 +2,8 @@
 
 ## Reporting
 
-Report a vulnerability privately through GitHub: Security tab, "Report a vulnerability". Please do
+Report a vulnerability privately through GitHub private vulnerability reporting on this repository: Security tab,
+"Report a vulnerability". Please do
 not open a public issue. Include the MySQL version, `SELECT partman.version()` and the steps. You
 will get an answer within a week.
 

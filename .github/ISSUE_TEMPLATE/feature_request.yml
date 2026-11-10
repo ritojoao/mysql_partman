@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a new feature or a change in behaviour.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check docs/scope.md and docs/parity.md first. The feature may already be planned or ruled out.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what stops you?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What the call, option or setting should do.
+    validations:
+      required: true
+  - type: textarea
+    id: pg_partman
+    attributes:
+      label: How pg_partman does it
+      description: If pg_partman has this feature, name the function or setting and describe it. Write "not applicable" if it does not.
