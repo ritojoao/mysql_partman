@@ -173,11 +173,16 @@ MPM_IMAGES="mysql:8.4" tests/run.sh
 
 Tests are TAP files written in SQL on a small library (`tests/tap/tap.sql`):
 `tests/test-*.sql` run in one session with the clock fixed by `tap.set_now`, and
-`tests/shell/test-*.sh` cover cases that need a second session (lock retry).
-`MPM_TESTS="tests/test-time-*.sql"` picks files. Covered: daily time partitions,
-premake, DROP retention, rows in `pmax`, id partitions with EXCHANGE retention,
-dry run, adopting a monthly DATE layout, create_parent rejections, settings and
-lock wait retry. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
+`tests/shell/test-*.sh` cover cases that need a second session (lock retry,
+concurrent runs).
+`MPM_TESTS="tests/test-time-*.sql"` picks files. `tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]`
+runs the same files against an existing server (it drops schemas `t`, `t_archive`
+and `tap` and truncates the partman tables). Covered: daily, weekly, monthly,
+quarterly and yearly time partitions, id partitions (including values above 2^32),
+premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
+error isolation between tables, dry run, adopting a monthly DATE layout,
+create_parent rejections, settings, lock wait retry and concurrent runs. CI runs
+the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around
 

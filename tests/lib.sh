@@ -1,8 +1,76 @@
-# Helpers for tests/run.sh and tests/shell/test-*.sh. Expects $C (container) and $PW.
+# Helpers for tests/run.sh, tests/run-local.sh and tests/shell/test-*.sh.
+# Expects $PW, and either $C (container name: docker exec) or $MPM_HOST, $MPM_PORT, $MPM_USER
+# (an existing server reached with the local mysql client; set by run-local.sh).
 # Shell tests print TAP lines: call tap_plan N first and tap_finish last.
 
-sql() { docker exec -i -e MYSQL_PWD="$PW" "$C" mysql -uroot -h127.0.0.1 -N -B "$@"; }
+MPM_TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# mysql_client ARGS...: the mysql command line for the current target.
+mysql_client() {
+  if [[ -n "${MPM_HOST:-}" ]]; then
+    MYSQL_PWD="${PW:-}" mysql -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"${MPM_USER:-root}" "$@"
+  else
+    docker exec -i -e MYSQL_PWD="$PW" "$C" mysql -uroot -h127.0.0.1 "$@"
+  fi
+}
+
+sql() { mysql_client -N -B "$@"; }
 q() { sql -e "$1"; }
+
+# pick_tests: set TESTS_GLOB and SHELL_GLOB from MPM_TESTS and MPM_SHELL.
+pick_tests() {
+  TESTS_GLOB="${MPM_TESTS:-tests/test-*.sql}"
+  if [[ -n "${MPM_SHELL:-}" ]]; then SHELL_GLOB="$MPM_SHELL"
+  elif [[ -n "${MPM_TESTS:-}" ]]; then SHELL_GLOB=""
+  else SHELL_GLOB="tests/shell/test-*.sh"; fi
+}
+
+# mysql_file FILE: run a SQL file as TAP output (stdout and stderr together).
+mysql_file() {
+  mysql_client --batch --raw --skip-column-names --force < "$1" 2>&1
+}
+
+# check_output NAME OUTPUT: update PASS, FAIL, FILES; print failing lines and a one-line result.
+check_output() {
+  local name="$1" out="$2" ok nok plan problems=0 bad
+  ok=$(grep -c '^ok [0-9]' <<< "$out")
+  nok=$(grep -c '^not ok [0-9]' <<< "$out")
+  plan=$(grep '^1\.\.[0-9][0-9]*$' <<< "$out" | tail -n 1)
+  plan="${plan#1..}"
+  bad=$(grep -E '^(not ok |ERROR|# Looks like|# have:|# want:)' <<< "$out")
+  FILES=$((FILES + 1))
+  PASS=$((PASS + ok))
+  FAIL=$((FAIL + nok))
+  if [[ -z "$plan" ]]; then
+    echo "   $name: no plan line (1..N)"; problems=$((problems + 1))
+  elif (( plan != ok + nok )); then
+    echo "   $name: plan 1..$plan but $((ok + nok)) assertion lines"; problems=$((problems + 1))
+  fi
+  if grep -q '^ERROR' <<< "$out"; then problems=$((problems + 1)); fi
+  if grep -q '^# Looks like you planned' <<< "$out"; then problems=$((problems + 1)); fi
+  FAIL=$((FAIL + problems))
+  if (( nok > 0 || problems > 0 )); then
+    echo "   FAIL $name: $ok ok, $nok not ok"
+    [[ -n "$bad" ]] && sed 's/^/        /' <<< "$bad"
+  else
+    echo "   ok   $name: $ok ok"
+  fi
+}
+
+# run_test_file FILE: reset schemas t, t_archive and the partman tables, run FILE (.sql through the
+# client, anything else with bash), and check its TAP output. Updates PASS, FAIL, FILES.
+run_test_file() {
+  local f="$1" out
+  if ! out=$(sql < "$MPM_TESTS_DIR/tap/reset.sql" 2>&1); then
+    echo "   reset failed before $f: $out"; FAIL=$((FAIL + 1)); return 0
+  fi
+  if [[ "$f" == *.sql ]]; then
+    out=$(mysql_file "$f")
+  else
+    out=$(bash "$f" "${C:-local}" 2>&1)
+  fi
+  check_output "$(basename "$f")" "$out"
+}
 
 TAP_N=0 TAP_PLAN=0 TAP_FAILED=0
 tap_plan() { TAP_PLAN=$1; TAP_N=0; TAP_FAILED=0; }

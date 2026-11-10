@@ -1,0 +1,17 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [mysql:8.0.39, mysql:8.4, mysql:latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the test suite on ${{ matrix.image }}
+        run: MPM_IMAGES="${{ matrix.image }}" tests/run.sh
