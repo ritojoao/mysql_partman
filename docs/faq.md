@@ -1,7 +1,7 @@
 # FAQ
 
 Operational questions, with short answers. Each answer ends with a link to the reference section. Answers
-describe version 0.5.0.
+describe version 0.6.0.
 
 - [Tables and keys](#tables-and-keys)
 - [Partitions, pmax and the limit](#partitions-pmax-and-the-limit)
@@ -54,10 +54,12 @@ Reference: [create_parent](mysql_partman.md#create_parent), [README](../README.m
 
 ### Can I partition a table that already has data?
 
-Not in one call in 0.5.0. `create_parent` needs an empty, unpartitioned table, or one that is already
-partitioned in a layout mysql_partman understands (it is then adopted unchanged). The option `allow_copy` is
-refused with "not available in this version". For a large live table use gh-ost, pt-online-schema-change or
-Spirit with the `PARTITION BY` clause that `dump_partitioned_table_definition` writes, then adopt the result.
+Yes, in 0.6.0, with a blocking copy. `create_parent` needs an empty, unpartitioned table, or one that is already
+partitioned in a layout mysql_partman understands (it is then adopted unchanged). On a table with rows
+`create_partition` refuses unless the option `allow_copy` is set; then `PARTITION BY` copies the table once and
+blocks writes while it runs. `partition_data_proc` then moves rows out of `pmax` or a source table in batches.
+For a large live table use gh-ost, pt-online-schema-change or Spirit with the `PARTITION BY` clause that
+`dump_partitioned_table_definition` writes, then adopt the result.
 
 Reference: [Adopting an already partitioned table](mysql_partman.md#adopting-an-already-partitioned-table),
 [Partitioning an existing table](mysql_partman.md#partitioning-an-existing-table),
@@ -303,6 +305,20 @@ it is off the check finds nothing and the table is maintained anyway.
 Reference: [run_maintenance](mysql_partman.md#run_maintenance), [monitoring.md](monitoring.md#what-can-go-wrong),
 [managed_services.md](managed_services.md#parameter-limits).
 
+### Why do `partitions` or `status` show nothing for my table?
+
+Both views read `information_schema` as the caller. MySQL shows a table's partitions only to an account that has
+some privilege on that table. A caller without one sees no `partitions` rows for it. `status` still returns the
+row, with `partitions` and `premade` at 0 and no oldest, newest or pmax estimate. Query the views as the account
+that owns the tables, or as the definer.
+
+```sql
+SELECT CURRENT_USER();
+SHOW GRANTS;
+```
+
+Reference: [partitions](mysql_partman.md#partitions), [status](mysql_partman.md#status).
+
 ### Which locks does maintenance take, and will it block my inserts?
 
 `REORGANIZE PARTITION pmax` on an empty `pmax`, `ADD PARTITION` and `DROP PARTITION` need a short exclusive metadata
@@ -361,7 +377,7 @@ privilege or index inheritance. `pmax` replaces the default partition and must s
 partition into a plain table instead of detaching it. Every DDL commits by itself, so each statement is logged
 and a run can resume. The scheduler is an event, not a background worker. Maintenance is a procedure, never a
 function. Procedures take positional arguments; `NULL` means default and options are a JSON object. Several
-pg_partman features are later milestones (data movement, sub-partitioning, a `partman_maintainer` role).
+pg_partman features are later milestones (sub-partitioning, a `partman_maintainer` role).
 
 Reference: [scope.md](scope.md#mysql-is-not-postgresql-what-changes), [Parity matrix](scope.md#parity-matrix).
 
@@ -369,7 +385,8 @@ Reference: [scope.md](scope.md#mysql-is-not-postgresql-what-changes), [Parity ma
 
 Partition DDL replicates as statements. Run maintenance on the primary only. The event is disabled on replicas and
 `run_maintenance()` returns at once on a read-only server. After a failover enable the event on the new primary,
-or schedule from outside. On RDS, Aurora, Cloud SQL and Azure no `SUPER` is needed.
+or schedule from outside. On RDS, Aurora, Cloud SQL and Azure no `SUPER` is needed, but with the binary log on the install needs
+`log_bin_trust_function_creators = 1` (a parameter group setting there), or it fails with error 1419.
 
 Reference: [replication.md](replication.md), [managed_services.md](managed_services.md).
 
@@ -381,7 +398,8 @@ version. The install file refuses to run on an old `part_config` layout and says
 
 ```bash
 mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
-mysql -u root -p < dist/mysql_partman--0.5.0.sql
+mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
+mysql -u root -p < dist/mysql_partman--0.6.0.sql
 ```
 
 ```sql

@@ -17,10 +17,11 @@ Thank you for helping. Bug reports, tests, documentation fixes and features are 
 sql/            source, one object per file (tables, functions, procedures, views, events)
 dist/           built install file, committed (built without --definer)
 updates/        mysql_partman--<from>--<to>.sql, one per release (a placeholder when no table changes)
+bin/            optional tools: create_definer.sql (least-privilege owner account), dump_partition.sh (archive dump)
 tests/          test-*.sql (TAP in SQL), shell/test-*.sh, tap/ (the library), fixtures/ (old releases),
                 lib.sh, run.sh (Docker), run-local.sh (existing server)
 docs/           scope, architecture, reference, how-to, best practices, monitoring, managed services,
-                replication, FAQ, testing, development
+                replication, FAQ, testing, development, migration
 build.sh        assembles dist/mysql_partman--<VERSION>.sql; --definer 'user@host' adds a DEFINER
 ```
 

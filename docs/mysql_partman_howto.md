@@ -85,8 +85,8 @@ UPDATE partman.part_config
 ```
 
 With `retention_keep_table = 1` each expired partition becomes a table such as
-`archive.events_p20260801`. Dump and drop those on your own schedule (from 0.8.0,
-`bin/dump_partition.sh` does both safely).
+`archive.events_p20260801`. Dump and drop those on your own schedule (`bin/dump_partition.sh`
+does both safely, see [Archiving and dropping retained tables](#archiving-and-dropping-retained-tables)).
 
 For id tables retention is a count of ids: `retention = '50000000'` keeps the
 partitions that overlap the newest fifty million ids.
@@ -394,9 +394,13 @@ creating a wide first partition.
 ## RDS and Aurora
 
 - Install as the master user: `mysql -h <endpoint> -u admin -p < dist/mysql_partman--<version>.sql`.
+- The master user has no `SUPER`. With the binary log on, creating a stored function then needs
+  `log_bin_trust_function_creators = 1`, or the install stops with error 1419. On RDS and Aurora that is a
+  setting in the DB (cluster) parameter group, not a `SET GLOBAL`. Check it with
+  `SELECT @@log_bin_trust_function_creators, @@log_bin;` before installing.
 - Set `event_scheduler = ON` in the DB (cluster) parameter group, or call
   `run_maintenance()` from EventBridge + Lambda, or any cron host.
-- Nothing in mysql_partman needs SUPER, `SET GLOBAL` or binary log control.
+- Once installed, mysql_partman itself needs no `SUPER`, no `SET GLOBAL` and no binary log control.
 
 ## Running without root
 
@@ -407,8 +411,9 @@ exactly what mysql_partman needs and no `SUPER`, `FILE`, `RELOAD` or `GRANT OPTI
 ```bash
 # 1. edit the three SET lines at the top (name, host, password), then
 mysql -u root -p < bin/create_definer.sql
-# 2. the server must let non-SUPER accounts create stored functions while the binary log is on
-#    (the RDS/Aurora default; on your own server ask an administrator): log_bin_trust_function_creators = 1
+# 2. the server must let non-SUPER accounts create stored functions while the binary log is on:
+#    log_bin_trust_function_creators = 1 (an administrator sets it; on RDS and Aurora it is a
+#    parameter group setting). Without it the install fails with error 1419.
 # 3. build the install file with that definer and install it as that account
 ./build.sh --definer 'partman_owner@localhost'
 mysql -u partman_owner -p < dist/mysql_partman--<version>.sql

@@ -43,8 +43,8 @@ retention to keep the count bounded.
   pruning a range, because invalid dates evaluate to NULL and sort first. Keep the
   first partition small or empty on such tables, or migrate to `RANGE COLUMNS`.
 - Do not change `sql_mode` after partitioning; expression results can change and
-  rows end up in the wrong partition. mysql_partman records the mode in the log
-  at registration.
+  rows end up in the wrong partition. mysql_partman does not record or check
+  `sql_mode`; note it yourself when you register a table.
 
 ## Keep the catch-all empty
 
@@ -73,7 +73,7 @@ InnoDB, MySQL 8.0 and 8.4:
 | `ADD PARTITION` (RANGE/LIST) | yes | no |
 | `DROP PARTITION` | yes | no |
 | `TRUNCATE PARTITION` | yes | no |
-| `EXCHANGE PARTITION` | yes | no (validates unless `WITHOUT VALIDATION`) |
+| `EXCHANGE PARTITION` | yes | no (validates the rows unless `WITHOUT VALIDATION`, which mysql_partman does not use) |
 | `REORGANIZE PARTITION` | reads only | yes, the affected partitions |
 | `REBUILD`/`OPTIMIZE PARTITION` | reads only | yes; OPTIMIZE rebuilds the whole table |
 | `COALESCE`/`ADD PARTITION` (HASH/KEY) | reads only | yes |
@@ -97,7 +97,7 @@ transaction plus a routine partition ALTER is a classic outage.
 - Keep the DDL itself short, which the empty-catch-all rule guarantees.
 
 mysql_partman: `lock_wait_timeout` 5 s, `lock_retries`, `long_trx_threshold`,
-`skip` rows in the log.
+`skipped` rows in the log.
 
 ## Retention: drop, or exchange then drop
 
@@ -132,11 +132,14 @@ mysql_partman: read-only check at the start of every run.
 
 - RDS, Aurora, Cloud SQL: no SUPER. Do not rely on `SET GLOBAL`, `SET sql_log_bin`
   or a specific DEFINER. Install as the master user.
+- With the binary log on, creating a stored function without SUPER needs
+  `log_bin_trust_function_creators = 1` (error 1419 otherwise). On RDS and Aurora
+  it is a parameter group setting, not a `SET GLOBAL`.
 - `event_scheduler` is set in the parameter group. On Aurora the event runs on
   the writer only.
 - Aurora's `ALTER TABLE` partition operations follow the same rules as InnoDB.
 
-mysql_partman: the install file needs no elevated privilege; `build.sh --definer`.
+mysql_partman: the install file runs no `SET GLOBAL` and needs no SUPER once `log_bin_trust_function_creators` is on; `build.sh --definer`.
 
 ## Statistics
 
