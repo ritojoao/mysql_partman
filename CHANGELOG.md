@@ -36,6 +36,14 @@ to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines
   subpartitioned partition once; reset also drops `partman.tap_boom`. CI: timeout, concurrency, read-only permissions.
 - `_time_add` returns NULL on overflow in strict mode too (error 1441 is handled), so every guard reports `partman: partition
   boundary is past the supported DATETIME range`; `show_partition_name` refuses such a value.
+- Fix: retention no longer splits partition names on commas. A partition named with a comma (`p1,p2`, legal when
+  backtick-quoted, possible on an adopted table) made `DROP PARTITION` name `p1` and `p2` instead, which could drop
+  the wrong partitions (real neighbours with those names), and the archive loop archived the wrong pieces.
+  `_retention_apply` now builds the quoted list straight from `information_schema` and hands names to the archive
+  loop hex-encoded, and raises `group_concat_max_len` so a list is never cut. New test `test-partition-name-comma`.
+- New test `shell/test-view-privileges.sh`: an account with `SELECT` on `partitions` and `status` only. Documented
+  property: it sees the schema and name of every managed table (from `part_config`) but no partition, and cannot call
+  any routine; grant the views to operators only (`docs/architecture.md`, `docs/monitoring.md`).
 
 ## 0.6.0
 
