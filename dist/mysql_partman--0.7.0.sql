@@ -185,11 +185,16 @@ DROP FUNCTION IF EXISTS _config_id;
 
 DELIMITER $$
 
--- part_config.id of 'schema.table' (backticks allowed), or NULL when the table is not managed.
-CREATE FUNCTION _config_id(p_table VARCHAR(130)) RETURNS INT UNSIGNED
+-- part_config.id of a table name, quoted or unquoted (see _split_name): dots and doubled backticks are allowed
+-- inside quoted names. NULL when the name does not parse or the table is not managed.
+CREATE FUNCTION _config_id(p_table VARCHAR(261)) RETURNS INT UNSIGNED
   READS SQL DATA
-RETURN (SELECT id FROM part_config
-         WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', ''))$$
+BEGIN
+  DECLARE v_schema VARCHAR(64);
+  DECLARE v_name VARCHAR(64);
+  CALL _split_name(p_table, v_schema, v_name);
+  RETURN (SELECT id FROM part_config WHERE table_schema = v_schema AND table_name = v_name);
+END$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _epoch_factor;
@@ -838,7 +843,7 @@ DELIMITER $$
 -- or RANGE (TO_DAYS|TO_SECONDS|YEAR(col)).
 --   p_type         NULL = derive from the control column; 'time' or 'id' = must match it (create_parent)
 --   p_min_premake  smallest accepted premake option (1 for create_partition, 0 for create_parent)
-CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
+CREATE PROCEDURE _create_partition(IN p_table VARCHAR(261), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                    IN p_interval VARCHAR(32), IN p_options JSON, IN p_min_premake INT)
 main: BEGIN
   DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
@@ -895,11 +900,10 @@ main: BEGIN
   END;
 
   SET @partman_run_id = NULL;
-  IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
+  CALL _split_name(p_table, v_schema, v_table);
+  IF v_schema IS NULL THEN
     CALL _fail('table must be schema-qualified, e.g. app.events');
   END IF;
-  SET v_schema = REPLACE(SUBSTRING_INDEX(p_table, '.', 1), '`', ''),
-      v_table = REPLACE(SUBSTRING(p_table, LOCATE('.', p_table) + 1), '`', '');
   IF p_type IS NOT NULL AND p_type NOT IN ('time', 'id') THEN
     CALL _fail('type must be ''time'' or ''id''');
   END IF;
@@ -1793,7 +1797,7 @@ DELIMITER $$
 -- the same partitions at once; a dry run changes nothing and takes no lock. lock_wait_timeout and
 -- group_concat_max_len are restored also when a statement fails. Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
-CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(130), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
+CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
                                  IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -2772,7 +2776,7 @@ DROP PROCEDURE IF EXISTS _run_maintenance;
 DELIMITER $$
 
 -- The engine behind run_maintenance, run_maintenance_table and run_maintenance_proc.
---   p_table    'schema.table' (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
+--   p_table    'schema.table', quoted or not (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
 --   p_analyze  1/0 or NULL = follow the setting
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
@@ -2781,7 +2785,7 @@ DELIMITER $$
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table ends by purging part_log rows older than setting log_retention_days.
-CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL,
+CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
 proc: BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
@@ -2796,10 +2800,11 @@ proc: BEGIN
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE v_role VARCHAR(16) DEFAULT NULL;
   DECLARE v_skip VARCHAR(255) DEFAULT NULL;
+  DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
      WHERE (p_table IS NULL AND automatic_maintenance = 1)
-        OR CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')
+        OR (p_table IS NOT NULL AND id = v_one)
      ORDER BY maintenance_order IS NULL, maintenance_order, table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -2812,8 +2817,7 @@ proc: BEGIN
     RESIGNAL;
   END;
 
-  IF p_table IS NOT NULL AND NOT EXISTS (
-       SELECT 1 FROM part_config WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')) THEN
+  IF p_table IS NOT NULL AND v_one IS NULL THEN
     CALL _fail(CONCAT('not managed: ', p_table));
   END IF;
 
@@ -2904,6 +2908,87 @@ proc: BEGIN
      WHERE v_run IS NOT NULL AND run_id = v_run AND status = 'dry_run'
      ORDER BY id;
   END IF;
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _split_name;
+
+DELIMITER $$
+
+-- Splits a qualified table name into schema and table. The one parser used by every entry point.
+-- Each part is quoted (`...`, a backtick inside is doubled, any other character is literal) or unquoted
+-- (no dot, no backtick; the schema ends at the first dot, the table runs to the end). Parts may be mixed.
+-- Never raises an error: when the text is not a valid name (NULL, empty, one part, an empty part, three parts,
+-- text after a closing backtick, an unterminated quote, a part over 64 characters) both OUT values are NULL
+-- and the caller decides what to say. No trimming: spaces are part of an unquoted name.
+CREATE PROCEDURE _split_name(IN p_name VARCHAR(261), OUT p_schema VARCHAR(64), OUT p_table VARCHAR(64))
+main: BEGIN
+  DECLARE v_len INT DEFAULT CHAR_LENGTH(p_name);
+  DECLARE v_pos INT DEFAULT 1;
+  DECLARE v_part INT DEFAULT 1;
+  DECLARE v_end INT;
+  DECLARE v_raw VARCHAR(261);
+  DECLARE v_name VARCHAR(261);
+  DECLARE v_s VARCHAR(261);
+  DECLARE v_t VARCHAR(261);
+
+  SET p_schema = NULL, p_table = NULL;
+  IF p_name IS NULL OR v_len = 0 THEN
+    LEAVE main;
+  END IF;
+  WHILE v_part <= 2 DO
+    IF v_pos > v_len THEN
+      LEAVE main;                                   -- a part is missing
+    END IF;
+    IF SUBSTRING(p_name, v_pos, 1) = '`' THEN
+      -- quoted: the closing backtick is the first one not followed by another backtick
+      SET v_end = v_pos + 1;
+      scan: LOOP
+        SET v_end = LOCATE('`', p_name, v_end);
+        IF v_end = 0 THEN
+          LEAVE main;                               -- unterminated
+        END IF;
+        IF SUBSTRING(p_name, v_end + 1, 1) = '`' THEN
+          SET v_end = v_end + 2;                    -- doubled backtick: skip both
+        ELSE
+          LEAVE scan;
+        END IF;
+      END LOOP;
+      SET v_name = REPLACE(SUBSTRING(p_name, v_pos + 1, v_end - v_pos - 1), '``', '`'),
+          v_pos = v_end + 1;
+    ELSE
+      -- unquoted: up to the next dot (schema) or to the end (table)
+      IF v_part = 1 THEN
+        SET v_end = LOCATE('.', p_name, v_pos);
+        IF v_end = 0 THEN
+          LEAVE main;
+        END IF;
+        SET v_raw = SUBSTRING(p_name, v_pos, v_end - v_pos);
+      ELSE
+        SET v_end = v_len + 1, v_raw = SUBSTRING(p_name, v_pos);
+      END IF;
+      IF LOCATE('`', v_raw) > 0 OR LOCATE('.', v_raw) > 0 THEN
+        LEAVE main;
+      END IF;
+      SET v_name = v_raw, v_pos = v_end;
+    END IF;
+    IF CHAR_LENGTH(v_name) NOT BETWEEN 1 AND 64 THEN
+      LEAVE main;
+    END IF;
+    IF v_part = 1 THEN
+      IF SUBSTRING(p_name, v_pos, 1) <> '.' THEN
+        LEAVE main;                                 -- junk after the schema
+      END IF;
+      SET v_s = v_name, v_pos = v_pos + 1;
+    ELSE
+      IF v_pos <= v_len THEN
+        LEAVE main;                                 -- junk after the table
+      END IF;
+      SET v_t = v_name;
+    END IF;
+    SET v_part = v_part + 1;
+  END WHILE;
+  SET p_schema = v_s, p_table = v_t;
 END$$
 
 DELIMITER ;
@@ -3010,7 +3095,7 @@ DELIMITER $$
 -- other key the columns besides the control column are unique only together with it: the same value can
 -- appear in several partitions, or under another control value, and nothing in MySQL prevents it.
 -- Nothing is scanned; to look for duplicates run a GROUP BY ... HAVING COUNT(*) > 1 on those columns.
-CREATE PROCEDURE check_unique(IN p_table VARCHAR(130))
+CREATE PROCEDURE check_unique(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -3063,7 +3148,7 @@ DELIMITER $$
 -- Stop managing a table: delete its part_config row. The table, its partitions and its data are not
 -- touched, and part_log rows stay. Logged (action config_cleanup) before the row goes.
 -- Raises an error when the table is not managed.
-CREATE PROCEDURE config_cleanup(IN p_table VARCHAR(130))
+CREATE PROCEDURE config_cleanup(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
 
@@ -3088,7 +3173,7 @@ DELIMITER $$
 --              yearly), or an integer for id. Second, minute and hour intervals need a DATETIME or TIMESTAMP
 --              column and must divide one day evenly. Stored as '<n> <unit>'.
 --   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4; 0 is allowed)
-CREATE PROCEDURE create_parent(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
+CREATE PROCEDURE create_parent(IN p_table VARCHAR(261), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                IN p_interval VARCHAR(32), IN p_premake INT)
 BEGIN
   IF p_type IS NULL OR p_type NOT IN ('time', 'id') THEN
@@ -3116,7 +3201,7 @@ DELIMITER $$
 --              date_trunc_interval, epoch, automatic_maintenance, infinite_time_partitions, retention,
 --              retention_keep_table, retention_keep_index, retention_schema, maintenance_order.
 --              See docs/mysql_partman.md. Unknown keys and bad values raise 'partman: ' errors.
-CREATE PROCEDURE create_partition(IN p_table VARCHAR(130), IN p_control VARCHAR(64),
+CREATE PROCEDURE create_partition(IN p_table VARCHAR(261), IN p_control VARCHAR(64),
                                   IN p_interval VARCHAR(32), IN p_options JSON)
 BEGIN
   CALL _create_partition(p_table, p_control, NULL, p_interval, p_options, 1);
@@ -3129,7 +3214,7 @@ DELIMITER $$
 
 -- Create every partition of an id table from the last bound up to the one that holds p_until, by
 -- splitting pmax (ADD PARTITION when the table has no pmax; LIST layouts add one partition per id). Rules and errors as in create_partition_time.
-CREATE PROCEDURE create_partition_id(IN p_table VARCHAR(130), IN p_until BIGINT)
+CREATE PROCEDURE create_partition_id(IN p_table VARCHAR(261), IN p_until BIGINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
 
@@ -3148,7 +3233,7 @@ DELIMITER $$
 -- splitting pmax (or appending with ADD PARTITION when the table has no pmax), for example before a backfill.
 -- Same rules as maintenance: pmax must be empty or hold at most pmax_repair_max_rows rows, and no more than max_partitions_per_run partitions are created; beyond
 -- that it raises an error and creates nothing. Does nothing when the partition exists. Logged as create_partition.
-CREATE PROCEDURE create_partition_time(IN p_table VARCHAR(130), IN p_until DATETIME)
+CREATE PROCEDURE create_partition_time(IN p_table VARCHAR(261), IN p_until DATETIME)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
 
@@ -3168,7 +3253,7 @@ DELIMITER $$
 -- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
 -- p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns the statements
 -- (action, statement, message) without running them. Logged as retention, like maintenance does.
-CREATE PROCEDURE drop_partition_id(IN p_table VARCHAR(130), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
+CREATE PROCEDURE drop_partition_id(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
   CALL _drop_partition(p_table, 'id', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE));
@@ -3184,7 +3269,7 @@ DELIMITER $$
 -- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
 -- p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns the statements
 -- (action, statement, message) without running them. Logged as retention, like maintenance does.
-CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(130), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
+CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
   CALL _drop_partition(p_table, 'time', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE));
@@ -3211,7 +3296,7 @@ DELIMITER $$
 --                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
 -- Raises an error when the table is not managed or has no partitions.
-CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(130))
+CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_col VARCHAR(64);
@@ -3289,7 +3374,8 @@ BEGIN
                 ' WHERE table_schema = ', QUOTE(table_schema), ' AND table_name = ', QUOTE(table_name), ';')
     INTO v_opts, v_upd
     FROM part_config WHERE id = v_id;
-  SET v_call = CONCAT('CALL partman.create_partition(', QUOTE(CONCAT(v_schema, '.', v_table)), ', ',
+  SET v_call = CONCAT('CALL partman.create_partition(', QUOTE(IF(LOCATE('.', v_schema) = 0 AND LOCATE('`', v_schema) = 0 AND LOCATE('.', v_table) = 0 AND LOCATE('`', v_table) = 0,
+                           CONCAT(v_schema, '.', v_table), CONCAT(_qi(v_schema), '.', _qi(v_table)))), ', ',
                       QUOTE(v_col), ', ', QUOTE(v_interval), ', ', QUOTE(CAST(v_opts AS CHAR)), ');');
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
@@ -3325,7 +3411,7 @@ DELIMITER $$
 -- order too) to resume.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
 -- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
-CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(130), IN p_source_table VARCHAR(130), IN p_options JSON)
+CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(261), IN p_source_table VARCHAR(261), IN p_options JSON)
 BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_schema, v_table, v_col, v_src_schema, v_src_table VARCHAR(64);
@@ -3408,11 +3494,10 @@ BEGIN
   END IF;
 
   IF p_source_table IS NOT NULL THEN
-    IF LOCATE('.', p_source_table) = 0 THEN
+    CALL _split_name(p_source_table, v_src_schema, v_src_table);
+    IF v_src_schema IS NULL THEN
       CALL _fail('source table must be schema-qualified, e.g. app.events');
     END IF;
-    SET v_src_schema = REPLACE(SUBSTRING_INDEX(p_source_table, '.', 1), '`', ''),
-        v_src_table = REPLACE(SUBSTRING(p_source_table, LOCATE('.', p_source_table) + 1), '`', '');
     IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                     WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table AND TABLE_TYPE = 'BASE TABLE') THEN
       CALL _fail(CONCAT('source table not found: ', p_source_table));
@@ -3578,7 +3663,7 @@ DELIMITER $$
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
 -- lock_wait_timeout, then raising an error); a dry run takes no lock.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
-CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(130), IN p_dry_run BOOL)
+CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run BOOL)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_name VARCHAR(64);
@@ -3746,7 +3831,7 @@ DELIMITER $$
 -- ANALYZE returns its own result set (Table, Op, Msg_type, Msg_text), one per table, to the caller.
 -- One table: raises an error when the statement fails or the table does not exist. All tables: a
 -- failure is logged (status error) and the next table runs.
-CREATE PROCEDURE run_analyze(IN p_table VARCHAR(130))
+CREATE PROCEDURE run_analyze(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
   DECLARE v_id, v_one INT UNSIGNED;
@@ -3823,7 +3908,7 @@ DELIMITER $$
 --   p_analyze  1/0 = override the analyze setting; NULL = use it (accepted now, ANALYZE itself comes later)
 --   p_dry_run  1 = change nothing; the statements are written to part_log with status dry_run and
 --              returned as a result set (action, statement, message)
-CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL)
+CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL)
 BEGIN
   CALL _run_maintenance(p_table, p_analyze, p_dry_run, 0);
 END$$
@@ -3835,7 +3920,7 @@ DELIMITER $$
 
 -- The row show_partitions returns for one partition (same columns, also in partman.partman_result).
 -- Raises 'partman: partition not found' when the table has no partition of that name.
-CREATE PROCEDURE show_partition_info(IN p_table VARCHAR(130), IN p_partition VARCHAR(64))
+CREATE PROCEDURE show_partition_info(IN p_table VARCHAR(261), IN p_partition VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
@@ -3884,7 +3969,7 @@ DELIMITER $$
 -- last bound belongs to an existing partition (the first one has no lower bound: NULL). A value in the
 -- range of pmax gets the next partition on the grid that continues from the last bound, the one
 -- create_partition_time and create_partition_id would create; partition_exists is then 0.
-CREATE PROCEDURE show_partition_name(IN p_table VARCHAR(130), IN p_value VARCHAR(64))
+CREATE PROCEDURE show_partition_name(IN p_table VARCHAR(261), IN p_value VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_ptype, v_unit VARCHAR(8);
@@ -3991,7 +4076,7 @@ DELIMITER $$
 -- first partition has no lower bound and pmax no upper bound (NULL). table_rows and the sizes are statistics.
 -- is_current: the partition that holds the current time (time) or the highest id (id; the first partition when empty).
 --   p_order  'ASC' (default) or 'DESC', by position
-CREATE PROCEDURE show_partitions(IN p_table VARCHAR(130), IN p_order VARCHAR(16))
+CREATE PROCEDURE show_partitions(IN p_table VARCHAR(261), IN p_order VARCHAR(16))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
@@ -4038,7 +4123,7 @@ DELIMITER $$
 -- whole table (use undo_partition_proc for a big one). The table stays, with all its rows.
 -- Deletes the part_config row unless p_keep_config = 1 (then the row stays, for a table that is partitioned
 -- again by hand). Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
-CREATE PROCEDURE undo_partition(IN p_table VARCHAR(130), IN p_keep_config TINYINT)
+CREATE PROCEDURE undo_partition(IN p_table VARCHAR(261), IN p_keep_config TINYINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_name VARCHAR(64);
@@ -4094,7 +4179,7 @@ DELIMITER $$
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
 -- partition was emptied are found by the final check, which then stops with an error and keeps the table.
-CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(130), IN p_target_table VARCHAR(130), IN p_options JSON)
+CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(261), IN p_target_table VARCHAR(261), IN p_options JSON)
 BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_schema, v_table, v_tgt_schema, v_tgt_table, v_part VARCHAR(64);
@@ -4172,11 +4257,10 @@ BEGIN
       CALL _fail('target table required: the table has rows to move');
     END IF;
   ELSE
-    IF LOCATE('.', p_target_table) = 0 THEN
+    CALL _split_name(p_target_table, v_tgt_schema, v_tgt_table);
+    IF v_tgt_schema IS NULL THEN
       CALL _fail('target table must be schema-qualified, e.g. app.events_plain');
     END IF;
-    SET v_tgt_schema = REPLACE(SUBSTRING_INDEX(p_target_table, '.', 1), '`', ''),
-        v_tgt_table = REPLACE(SUBSTRING(p_target_table, LOCATE('.', p_target_table) + 1), '`', '');
     IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                     WHERE TABLE_SCHEMA = v_tgt_schema AND TABLE_NAME = v_tgt_table AND TABLE_TYPE = 'BASE TABLE') THEN
       CALL _fail(CONCAT('target table not found: ', p_target_table));

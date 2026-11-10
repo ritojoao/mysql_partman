@@ -6,7 +6,7 @@ CALL tap.query_is('SELECT CONCAT(EVENT_NAME, '' '', INTERVAL_VALUE, '' '', INTER
                      FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ''partman''',
                   'run_maintenance_event 1 HOUR', 'event installed');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ''partman''',
-                  '65', 'routines');
+                  '66', 'routines');
 CALL tap.query_is('SELECT partman.version()', '0.7.0', 'version');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_settings', '5', 'settings seeded');
 
