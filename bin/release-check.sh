@@ -2,7 +2,8 @@
 # Checks that a release is consistent, without a database.
 #   bin/release-check.sh [--final]
 # V is read from VERSION; P is the newest tests/fixtures/mysql_partman--*.sql (sort -V).
-# --final also requires: no "(unreleased)" in CHANGELOG, a clean git work tree, and no tag vV yet.
+# --final also requires: no "(unreleased)" in CHANGELOG, a clean git work tree, and no tag vV
+# on another commit.
 # Runs ./build.sh, which rewrites dist/; restore it with `git checkout -- dist/` if you do not want the change.
 set -euo pipefail
 
@@ -105,7 +106,12 @@ if [[ $FINAL -eq 1 ]]; then
     fail "git work tree is not clean"
   fi
   if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
-    fail "tag v$V already exists"
+    # The release workflow runs on the pushed tag: there the tag exists and must be this commit.
+    if [[ "$(git rev-parse "refs/tags/v$V^{commit}")" == "$(git rev-parse HEAD)" ]]; then
+      ok "tag v$V points at HEAD"
+    else
+      fail "tag v$V already exists on another commit"
+    fi
   else
     ok "tag v$V does not exist yet"
   fi

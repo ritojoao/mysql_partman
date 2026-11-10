@@ -16,7 +16,7 @@ V is the new version and P the previous released one. Run every step from the re
 7. Run `tests/run.sh` on all images.
 8. Finish `CHANGELOG.md`: the `## V` heading, without `(unreleased)`.
 9. Run `bin/release-check.sh --final`. It checks the files above, builds the dist, and requires a clean git work
-   tree and no tag `vV` yet. Commit the rebuilt `dist/mysql_partman--V.sql` first if it changed.
+   tree and no tag `vV` on another commit. Commit the rebuilt `dist/mysql_partman--V.sql` first if it changed.
 10. Tag `vV`, signed if possible: `git tag -s vV -m "vV"` (or `git tag -a vV -m "vV"`).
 11. Push the tag: `git push origin vV`. The workflow `.github/workflows/release.yml` runs only on a pushed tag
     `v*`: it repeats the check, builds the dist and creates the GitHub release with the CHANGELOG section of V
@@ -33,7 +33,5 @@ V is the new version and P the previous released one. Run every step from the re
 ## First public release (owner decisions)
 
 - Which license applies? (License: TO BE DECIDED, reference it here and in the README once chosen.)
-- Which past versions get tags? No tag exists today, and the README says 0.4.0 was the last release. Tag 0.2.0
-  to 0.6.0 retroactively, tag only 0.7.0, or something else?
-- What is the repository visibility when the first release is published, and is a release attached to a private
-  repository wanted at all?
+- When does the repository become public? Versions 0.1.0 to 0.7.0 are tagged and have GitHub releases, made
+  while the repository was still private.
