@@ -147,7 +147,7 @@ File names mirror pg_partman where the case is the same.
 | `test-id-list-*.sql` | `test-id-list.sql` (54 assertions: `LIST COLUMNS` per id, `ADD PARTITION ... VALUES IN`, premake from the highest id, retention by drop and exchange with value + 1, dry run, show_*, views, create/drop by id, gap fill, dump, check_default, adoption, refusals) | M4, done (4.5) |
 | `test-subpart-*.sql`, `test-data-directory.sql` | `test-subpart-hash.sql` (57: HASH on a time table, premake, rows per subpartition, views, retention, manual create and drop, keep_table refusals, dump, `partition_data_proc`, `undo_partition_proc`), `test-subpart-key.sql` (19), `test-subpart-adopt.sql` (16), `test-subpart-id.sql` (14), `test-data-directory.sql` (`partition_data_directory`: validation, recording, the removed `partition_tablespace` refused, an unusable directory refused with nothing created, dump; it does not need `innodb_directories`) | M6 |
 | `test-id-gap-fill.sql`, `test-time-gap-fill.sql` | same names | M3, done |
-| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql` | M4 |
+| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql`, `test-uuid-variants.sql`, `test-text-time.sql` | M4 |
 | `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
 | `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | M3, done |
 | `test-*-undo*.sql` | `test-undo-partition-time.sql` (52), `test-undo-partition-id.sql` (23): `undo_partition` and `undo_partition_proc` | M5, done |
@@ -229,6 +229,7 @@ File names mirror pg_partman where the case is the same.
 | `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | M4, done (4.4) |
 | `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | M4, done (4.6) |
 | `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | M4, done (4.6) |
+| `test-uuid-variants.sql` (17) | uuid v1 swapped `BINARY(16)` and v7 text: bounds, rows by time, maintenance, refusals, dump, UTC clock | 0.7.0 |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |

@@ -20,6 +20,12 @@ to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_
 - CI: `static` job (dist drift, `tests/lint.sh` SQL rules, shellcheck at warning level) gating the test job;
   non-blocking MariaDB job.
 - Docs: `docs/cookbook.md`, 11 operational recipes.
+- UUID: option `uuid` accepts `"v1"` (`BINARY(16)` from `UUID_TO_BIN(UUID(), 1)`, `partition_method`
+  `range_columns_uuid1`) and `"v7"` on `CHAR`/`VARCHAR(36+)` (`range_columns_uuid7_text`); both partition by time in
+  UTC.
+- Docs: migrating from hand-rolled partitioning (`docs/migrate_to_partman.md`).
+- `bin/release-check.sh`, `docs/release.md` and a tag-only `release.yml` workflow: release checklist and consistency
+  check without a database.
 - Tests: functional upgrade test (tables created on each release fixture, 0.2.0 to 0.6.0, keep working after the
   update chain and the current install); odd identifiers end to end (quote, backslash, `LIKE` wildcards, reserved
   words, 64 characters, accents, space; a dot or a backtick in a name is a known limitation and is refused).
