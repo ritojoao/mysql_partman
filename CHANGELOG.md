@@ -4,8 +4,46 @@
 
 Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install
 `dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
-to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
+to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_server_flavor`, `_server_version`, `_split_name`, `_shell_quote`, `_gh_ost_cmd` and `_pt_osc_cmd` make 69 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
 
+- Option `datetime_string` for `create_partition`: a `DATE_FORMAT` pattern for the date part of time partition
+  names (tokens `%Y %m %d %H %i %s` and `_`), stored in `part_config.datetime_string`; the 0.6.0 to 0.7.0 update
+  adds the column.
+- Option `text_format` (`datetime`, `date`, `compact`, `iso8601`, `yyyymmdd`) for `CHAR`/`VARCHAR` time control
+  columns: `RANGE COLUMNS` on fixed-width text, method `range_columns_text`, key kept in `part_config.epoch` as
+  `text_<format>`.
+- `bin/upgrade.sh`: one-command upgrade (detects the installed version, applies the update scripts in order,
+  reinstalls from dist; `--dry-run`), and `docs/upgrading.md`.
+- `_server_flavor()` and `_server_version()`. `_bounds` and `_run_maintenance` read the MySQL-only system variables
+  (`information_schema_stats_expiry`, `super_read_only`, `innodb_read_only`) through dynamic SQL, so the install
+  file loads on MariaDB.
+- CI: `static` job (dist drift, `tests/lint.sh` SQL rules, shellcheck at warning level) gating the test job;
+  non-blocking MariaDB job.
+- Docs: `docs/cookbook.md`, 11 operational recipes.
+- UUID: option `uuid` accepts `"v1"` (`BINARY(16)` from `UUID_TO_BIN(UUID(), 1)`, `partition_method`
+  `range_columns_uuid1`) and `"v7"` on `CHAR`/`VARCHAR(36+)` (`range_columns_uuid7_text`); both partition by time in
+  UTC.
+- Docs: migrating from hand-rolled partitioning (`docs/migrate_to_partman.md`).
+- `bin/release-check.sh`, `docs/release.md` and a tag-only `release.yml` workflow: release checklist and consistency
+  check without a database.
+- The `dry_run` gh-ost and pt-online-schema-change command lines are single-quoted for a POSIX shell
+  (`_shell_quote`); no `pt_osc` line, and a note, when a name has a comma (`test-dry-run-commands`).
+- `create_partition` option `dry_run`: validates, changes nothing, returns `alter_sql`, `partition_clause`, `gh_ost`,
+  `pt_osc` and `note`; a table with rows needs no `allow_copy`.
+- Fixed: dropped `CAST(... AS JSON)` from `dump_partitioned_table_definition` and `_batch_range` (now
+  `JSON_EXTRACT`/`JSON_MERGE_PATCH` on literals), so both routines can be created on MariaDB; MySQL output is
+  unchanged.
+- Docs: `docs/pg_partman_comparison.md` (pg_partman to mysql_partman map) and `docs/parity.md` (item-by-item parity
+  table).
+- Tests: functional upgrade test (tables created on each release fixture, 0.2.0 to 0.6.0, keep working after the
+  update chain and the current install); odd identifiers end to end (quote, backslash, `LIKE` wildcards, reserved
+  words, 64 characters, accents, space, dots and backticks); HASH subpartitions on the text and UUID layouts (`test-subpart-text-uuid`).
+- Fixed: schema and table names may contain dots and backticks when quoted; one parser `_split_name` replaces the
+  ad hoc splitting (schema `a.b` with table `c` no longer collides with schema `a` and table `b.c`);
+  qualified-name parameters are `VARCHAR(261)`.
+- Tests: `run.sh` can start MariaDB images (`MPM_IMAGES=mariadb:11.4`); `MPM_CLIENT` selects the client binary.
+  MariaDB is not supported yet: the expected failures are listed in `docs/mariadb.md`.
+- Docs: `docs/quickstart.md`, `docs/concurrency.md` (locks, MDL, online schema change tools, backups).
 - Subpartitions: `create_partition` options `sub_partition_method` (`hash` or `key`), `sub_partition_expr` and
   `sub_partitions`. Premake, retention by `DROP`, gap fill, manual create and drop, `partition_data_proc`,
   `undo_partition`, `undo_partition_proc` and the definition dump work on them. Adoption of an already
@@ -34,8 +72,33 @@ to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines
   `PROCESS`). New test `test-innodb-name`.
 - Test fixes: expected counts in `test-subpart-id`, `test-subpart-key`, `test-subpart-adopt`; `tap.has_partition` counts a
   subpartitioned partition once; reset also drops `partman.tap_boom`. CI: timeout, concurrency, read-only permissions.
+- Second intervals: `'<n> second'` (plural accepted) on `DATETIME` and `TIMESTAMP` columns, like pg_partman's
+  down-to-one-second intervals. Boundaries align to multiples of the interval since midnight (`30 second` gives
+  :00 and :30) and the interval must divide 86400 seconds (`7 second` is refused). Partitions are named
+  `pYYYYMMDD_HHMISS` with the real seconds, for example `p20261110_130045`. `_parse_interval`, `_time_floor`,
+  `_time_add`, `_time_steps` and `_time_name` handle the unit; premake, retention, `show_partition_name`, gap fill,
+  adoption of a `RANGE COLUMNS` layout and the dump work on it. The `max_partitions_per_run` guard and the 8192
+  limit are unchanged, so a 1 second table that was not maintained for an hour logs the premake alert instead of
+  creating 3600 partitions. A second interval on an adopted `TO_DAYS` layout is refused like minute and hour.
+  A `DATE` column is refused. New test `test-interval-second` (43); `test-time-10min` now expects `7 second` to
+  be refused for not dividing a day (it expected `30 second` to be invalid).
+- `partition_data_proc` option `order` (`'ASC'` default, `'DESC'`, case-insensitive, JSON null = default), like
+  pg_partman's `p_order`: with a source table, `DESC` pages by decreasing primary key (`WHERE key < last key
+  ORDER BY key DESC`), so the highest keys move first. The position stores the order, a resume with another order is
+  refused, and a position written before the option counts as `ASC`. `DESC` without a source table (the pmax drain,
+  which can only create partitions upwards) and any other value are refused with `partman: ` errors. The internal
+  `_batch_range` takes the order as a new argument (no new routine, so still 62). New test
+  `test-partition-data-order` (43).
 - `_time_add` returns NULL on overflow in strict mode too (error 1441 is handled), so every guard reports `partman: partition
   boundary is past the supported DATETIME range`; `show_partition_name` refuses such a value.
+- Fix: retention no longer splits partition names on commas. A partition named with a comma (`p1,p2`, legal when
+  backtick-quoted, possible on an adopted table) made `DROP PARTITION` name `p1` and `p2` instead, which could drop
+  the wrong partitions (real neighbours with those names), and the archive loop archived the wrong pieces.
+  `_retention_apply` now builds the quoted list straight from `information_schema` and hands names to the archive
+  loop hex-encoded, and raises `group_concat_max_len` so a list is never cut. New test `test-partition-name-comma`.
+- New test `shell/test-view-privileges.sh`: an account with `SELECT` on `partitions` and `status` only. Documented
+  property: it sees the schema and name of every managed table (from `part_config`) but no partition, and cannot call
+  any routine; grant the views to operators only (`docs/architecture.md`, `docs/monitoring.md`).
 
 ## 0.6.0
 

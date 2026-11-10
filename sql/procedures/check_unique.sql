@@ -11,7 +11,7 @@ DELIMITER $$
 -- other key the columns besides the control column are unique only together with it: the same value can
 -- appear in several partitions, or under another control value, and nothing in MySQL prevents it.
 -- Nothing is scanned; to look for duplicates run a GROUP BY ... HAVING COUNT(*) > 1 on those columns.
-CREATE PROCEDURE check_unique(IN p_table VARCHAR(130))
+CREATE PROCEDURE check_unique(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;

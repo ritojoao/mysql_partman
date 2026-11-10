@@ -5,7 +5,7 @@ DELIMITER $$
 -- Stop managing a table: delete its part_config row. The table, its partitions and its data are not
 -- touched, and part_log rows stay. Logged (action config_cleanup) before the row goes.
 -- Raises an error when the table is not managed.
-CREATE PROCEDURE config_cleanup(IN p_table VARCHAR(130))
+CREATE PROCEDURE config_cleanup(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
 

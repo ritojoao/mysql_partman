@@ -13,6 +13,7 @@ BEGIN
     RETURN -1;
   END IF;
   SET v_k = CASE p_unit
+    WHEN 'SECOND' THEN TIMESTAMPDIFF(SECOND, p_last, p_ts)
     WHEN 'MINUTE' THEN TIMESTAMPDIFF(MINUTE, p_last, p_ts)
     WHEN 'HOUR'   THEN TIMESTAMPDIFF(HOUR, p_last, p_ts)
     WHEN 'DAY'    THEN TIMESTAMPDIFF(DAY, p_last, p_ts)

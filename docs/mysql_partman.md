@@ -38,12 +38,20 @@ Key properties:
 ## Conventions
 
 - **Table names** are always passed as `'schema.table'`. Backticks are accepted
-  and required when a name contains a dot.
+  and required when a name contains a dot; see [Table names](#table-names).
 - **NULL means default** for every parameter.
-- **Intervals** are strings: `'<n> <unit>'` with unit `minute`, `hour`, `day`,
-  `week`, `month`, `year` (plural accepted), or the aliases `hourly`, `daily`,
-  `weekly`, `monthly`, `quarterly`, `yearly`. For id partitioning the interval is
-  an integer in a string, for example `'1000000'`.
+- **Intervals** are strings: `'<n> <unit>'` with unit `second`, `minute`, `hour`,
+  `day`, `week`, `month`, `year` (plural accepted), or the aliases `hourly`,
+  `daily`, `weekly`, `monthly`, `quarterly`, `yearly`. Second, minute and hour
+  intervals need a `DATETIME` or `TIMESTAMP` column and must divide one day
+  (`'30 second'`, `'10 minute'`, `'6 hour'`; not `'7 second'`). Their partitions
+  are named `pYYYYMMDD_HHMISS` after the lower bound, for example
+  `p20261110_130045`. A short interval makes many partitions: a 1 second interval
+  is 86400 a day, so maintenance stops at `max_partitions_per_run` (an alert in
+  the log, nothing created) and a table never passes 8192 partitions; use a short
+  `retention` and run maintenance more often than the interval times `premake`.
+  For id partitioning the interval is an integer in a string, for example
+  `'1000000'`.
 - **Options** are passed as a JSON object: `'{"premake": 8, "retention": "90 day"}'`.
   Unknown keys raise an error.
 - **Booleans** are `TINYINT(1)`: 1 or 0.
@@ -108,6 +116,24 @@ any DDL:
 - the table is InnoDB and has no FULLTEXT or SPATIAL index;
 - the table is not already managed.
 
+### Table names
+
+Every `table` argument (`p_table`, and the source and target tables of `partition_data_proc` and
+`undo_partition_proc`) is read by one parser, `_split_name`. The parameter holds up to 261 characters: two
+quoted parts of 64 characters with every backtick doubled.
+
+- Accepted forms: `app.events`, `` `app`.`events` ``, and mixed (`` `app`.events ``, `` app.`events` ``).
+- Inside backticks every character is literal, including dots, spaces, quotes and backslashes. A backtick is
+  written twice: `` `t``x` `` is the table ``t`x``.
+- Without backticks a part has no dot and no backtick; the schema ends at the first dot. A dot in a name needs
+  backticks: `` `a.b`.`c` ``.
+- One dot between the two parts. Each part has 1 to 64 characters. Spaces are kept as typed, nothing is trimmed.
+- Refused: NULL or empty text, one part only, an empty part (`a.`, `.b`), three parts (`a.b.c`,
+  `` `a`.`b`.`c` ``), text after a closing backtick, an unterminated quote, a part over 64 characters. The
+  procedures that create or move data fail with `table must be schema-qualified, e.g. app.events` (the source and
+  target tables of `partition_data_proc` and `undo_partition_proc` have their own text with `source` or
+  `target`); the read-only procedures fail with `not managed: <name>`.
+
 ### create_partition
 
 *Since 0.3.0.*
@@ -135,10 +161,25 @@ Options:
 | `maintenance_order` | NULL | integer or `null`; lower runs first, NULL last, ties by schema and table name |
 | `pmax` | true | false (*since 0.5.0*): no catch-all partition; the layout is grown with `ADD PARTITION` and an insert beyond the last partition fails; see [Layouts without pmax](#layouts-without-pmax). `part_config.has_pmax` records it |
 | `list` | false | `true` (*since 0.5.0*), id columns with interval `'1'` only: `LIST COLUMNS(col)`, one partition per id value, no catch-all; see [LIST layouts](#list-layouts). Cannot be combined with `"pmax": true` |
-| `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). The only accepted value is `"v7"`; not with `epoch` or `list` |
+| `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). `"v1"` (*since 0.7.0*) takes a `BINARY(16)` from `UUID_TO_BIN(UUID(), 1)`, and `"v7"` also takes a `CHAR`/`VARCHAR` of 36 or more characters; see [UUID v1 (swapped) and v7 as text](#uuid-v1-swapped-and-v7-as-text). Not with `epoch` or `list` |
+| `text_format` | none | `"datetime"`, `"date"`, `"compact"`, `"iso8601"` or `"yyyymmdd"` (*since 0.7.0*): a `CHAR`/`VARCHAR` column holds a time as fixed-width text; see [Text time columns](#text-time-columns). Not with `epoch` or `uuid` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
+| `dry_run` | false | `true` (*since 0.7.0*, a JSON boolean): validate everything, change nothing, and return the `ALTER` plus online schema change command lines; see [dry_run](#dry_run-and-online-schema-change-command-lines). A non-empty table is not refused for `allow_copy` |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
+| `datetime_string` | none | pattern for the date part of time partition names (*since 0.7.0*); see below |
+
+`datetime_string` sets the date part of the names of time partitions, as pg_partman's column of the same name does.
+The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
+
+- Allowed tokens: `%Y`, `%m`, `%d`, `%H`, `%i`, `%s` and the literal `_` (2 to 32 characters, case-sensitive). `%Y` is required.
+- It must be at least as fine as the interval, so no two partitions share a name: YEAR needs `%Y`; QUARTER and MONTH need
+  `%m`; WEEK and DAY need `%m` and `%d`; HOUR adds `%H`; MINUTE adds `%i`; SECOND adds `%s`. `%Y%m` with a week interval is refused.
+- Example: `'%Y_%m_%d'` on a day interval gives `p2026_11_10`.
+- Only for time partitioning. Without it the names are `p20261110` (day, week, quarter), `p202611` (month), `p2026` (year),
+  `p20261110_130000` (hour, minute, second).
+- It applies only to partitions created from now on, by the manager or by maintenance. Existing partitions keep their names,
+  and adopting an already partitioned table renames nothing. The value is stored in `part_config.datetime_string`.
 
 ### Supported control columns
 
@@ -150,9 +191,40 @@ Options:
 | integer + `epoch` | time | `RANGE COLUMNS(col)` with integer bounds | 0.5.0 |
 | integer, interval `'1'`, option `"list": true` | id | `LIST COLUMNS(col)` | 0.5.0 |
 | `BINARY(16)`, option `"uuid": "v7"` | time | `RANGE COLUMNS(col)` with `BINARY` bounds | 0.5.0, experimental |
+| `CHAR(n)`/`VARCHAR(n)`, option `text_format` | time | `RANGE COLUMNS(col)` with string bounds | 0.7.0 |
 
 New tables get the method in the table, except that a `DATE` or `DATETIME` column is always
 `RANGE COLUMNS` and `TIMESTAMP` is always `RANGE (UNIX_TIMESTAMP(col))`.
+
+### dry_run and online schema change command lines
+
+*Since 0.7.0.* `create_partition` with `"dry_run": true` runs every check of a normal call, except that a table
+with rows is not refused for lacking `allow_copy`, and then changes nothing: no `ALTER`, no `part_config` row,
+no session setting left behind. It returns one result set with the columns
+
+| column | content |
+|---|---|
+| `alter_sql` | the full `ALTER TABLE ... PARTITION BY ...` statement the call would run; NULL when the table would be adopted |
+| `partition_clause` | the same statement without `ALTER TABLE <table> `, the part an online schema change tool takes as its alter |
+| `gh_ost` | ``gh-ost --database='<schema>' --table='<table>' --alter='<partition_clause>' --execute`` |
+| `pt_osc` | ``pt-online-schema-change --alter '<partition_clause>' 'D=<schema>,t=<table>' --execute``; NULL when the schema or table name has a comma |
+| `note` | `table would be adopted; no ALTER needed` when the table is already partitioned as expected; a message that `pt_osc` is NULL when a name has a comma; else NULL |
+
+One `part_log` row is written with action `create_parent`, status `dry_run` and the statement. In both
+lines the names and the clause are single-quoted for a POSIX shell (a single quote inside becomes ``'\''``); a name with
+a comma gives no `pt_osc` line (it cannot be written in the DSN) and a `note`. Review and edit the lines (add
+host, user, password options and the tool's own safety flags) before running them. The lines are not run by CI:
+check them against your tool version (see the gh-ost and pt-online-schema-change docs for flags). Nothing in
+mysql_partman runs gh-ost or pt-online-schema-change.
+
+```sql
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4, "dry_run": true}');
+```
+
+**The gh-ost and pt-online-schema-change lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
+
+After the tool has finished, the same call without `dry_run` adopts the table. See
+[Online with gh-ost or pt-online-schema-change](migrate_to_partman.md#online-with-gh-ost-or-pt-online-schema-change).
 
 ### Adopting an already partitioned table
 
@@ -169,6 +241,9 @@ detected from the table and stored in `part_config.partition_method`:
 | `RANGE (TO_SECONDS(col))` | `range_to_seconds` | `DATE`, `DATETIME` | any (also hours and minutes) |
 | `RANGE (YEAR(col))` | `range_year` | `DATE`, `DATETIME` | whole years (`'1 year'`, `'2 year'`) |
 | `RANGE COLUMNS(col)` with `BINARY` bounds and option `uuid` | `range_columns_uuid7` | `BINARY(16)` | any |
+| `RANGE COLUMNS(col)` with `BINARY` bounds and option `uuid` `"v1"` | `range_columns_uuid1` | `BINARY(16)` | any |
+| `RANGE COLUMNS(col)` with string bounds and option `uuid` `"v7"` | `range_columns_uuid7_text` | `CHAR`, `VARCHAR` | any |
+| `RANGE COLUMNS(col)` with string bounds and option `text_format` | `range_columns_text` | `CHAR`, `VARCHAR` | any the format allows; every bound must be a string of that format |
 | `LIST COLUMNS(col)`, one value per partition, and option `list` | `list_columns` | integer | `'1'` |
 
 Rules:
@@ -178,7 +253,9 @@ Rules:
   has a `MAXVALUE` partition (`partman: option pmax false: the table has a MAXVALUE partition ...`).
 - The partitions must be a single kind: a table partitioned by another expression (`DIV`, `MONTH`, ...), by
   `HASH` or `KEY`, or a `LIST COLUMNS` table adopted without option `list` is refused and nothing is
-  registered. `epoch` and `uuid` are never detected from the table: pass them.
+  registered. `epoch`, `uuid` and `text_format` are never detected from the table: pass them. A `CHAR`/`VARCHAR`
+  column is adopted only with `text_format`, and every existing bound but `MAXVALUE` must be a string of exactly
+  that format, else `partman: existing bound '...' does not match text_format <name>`.
 - `TO_DAYS` and `TO_SECONDS` bounds are integers (`TO_DAYS('2026-11-11')` is 740296); `YEAR` bounds are the
   year after the partition's. All three work on a `DATE` or `DATETIME` column and show date-time bounds in
   `show_partitions` and the `partitions` view. An interval finer than the layout (`'1 hour'` on `TO_DAYS`)
@@ -241,8 +318,30 @@ the manual procedures work as for `DATETIME`; `p_until` is a UTC date-time. `pma
   they do not come back as the instants that were written, removes the partitioning it just created and
   raises `partman: uuid7 control columns are not supported on this server version`. Nothing is registered.
   It works on 8.0.39, 8.4 and the current latest image in the test suite.
-- A `CHAR(36)` column, UUID versions other than 7 and a `BINARY(16)` column without the option are refused.
+- UUID versions other than 7 and 1, and a `BINARY(16)` column without the option, are refused.
 - Experimental means the layout may change in a later 0.x release; keep it for tables you can rebuild.
+
+#### UUID v1 (swapped) and v7 as text
+
+Two more layouts, both `RANGE COLUMNS(col)` by time in UTC, with the same naming, premake, retention and repair
+as the `BINARY(16)` v7 above:
+
+| Option | Column | `partition_method` | Bound |
+|---|---|---|---|
+| `"uuid": "v7"` | `BINARY(16)` | `range_columns_uuid7` | `X'...'`, the milliseconds then zeros |
+| `"uuid": "v7"` | `CHAR`/`VARCHAR`, 36 characters or more | `range_columns_uuid7_text` | `'xxxxxxxx-xxxx-0000-0000-000000000000'`, the lowercase hex of the milliseconds first |
+| `"uuid": "v1"` | `BINARY(16)` | `range_columns_uuid1` | `X'1...'`, `1` then the 15 hex digits of the count of 100 ns intervals since 1582-10-15, then zeros |
+
+- **v1 needs the swap**: the values must come from `UUID_TO_BIN(UUID(), 1)`. MySQL's `UUID()` is a v1 UUID, and the
+  swap flag moves the time to the front so the values sort by time. Without the flag the time is scattered and no
+  RANGE layout fits. When the table already holds rows, the first hex digit of `HEX(MIN(col))` and `HEX(MAX(col))`
+  must be `1`, otherwise `create_partition` fails with `rows do not look like UUID_TO_BIN(UUID(), 1): the
+  time-swapped v1 layout is required`. Node and clock-sequence bits are ignored. v1 on a text column is refused.
+- **v7 text** must be lowercase canonical text (`019b...-....-7...-....-............`). The column collation must be
+  case-insensitive (not `_bin`, not `_cs`), otherwise mixed-case hex sorts wrong:
+  `uuid v7 on a text column needs a case-insensitive collation`. Rows are checked the same way: character 15 of the
+  smallest value must be `7`.
+- Bounds have a precision of 1 second, which is fine because the smallest interval is one second.
 
 ### TIMESTAMP columns and time zones
 
@@ -281,6 +380,39 @@ Naming, premake, retention, `infinite_time_partitions = 0` (`MAX(col)` converted
 and the manual procedures work as for `DATETIME`; `p_until` of `create_partition_time` is a UTC date-time.
 Capacity: values up to the year 2100 are 4102444800 seconds, so `INT` (signed) is too small even for
 seconds; `INT UNSIGNED` holds seconds, `BIGINT` holds every unit (nanoseconds up to the year 2262).
+
+### Text time columns
+
+*Since 0.7.0.* `{"text_format": "<name>"}` makes a `CHAR`/`VARCHAR` column that holds a time as text a time
+column: `partition_type` is `time`, `partition_method` is `range_columns_text`, the layout is
+`RANGE COLUMNS(col)` and the bound of a partition is the quoted string of its upper boundary. Every format is
+fixed width and zero padded, so the string order of the values is their time order. Boundaries and "now" are in
+the session time zone, as for `DATETIME`. `part_config.epoch` holds the key `text_<name>`.
+
+| `text_format` | example | width (column at least) | smallest interval |
+|---|---|---|---|
+| `datetime` | `2026-11-10 12:00:00` | 19 | second |
+| `date` | `2026-11-10` | 10 | day |
+| `compact` | `20261110120000` | 14 | second |
+| `iso8601` | `2026-11-10T12:00:00` | 19 | second |
+| `yyyymmdd` | `20261110` | 8 | day |
+
+Rules:
+
+- Write values in exactly that format (fixed width, zero padded). MySQL does not check it: a string that does
+  not match goes to the partition its string sorts into, which need not be the one of its time (`'2026-11-1
+  08:00:00'` sorts as if it were later than `'2026-11-09 ...'`). Keep a `CHECK` constraint or validate in the
+  application.
+- Invalid data: `STR_TO_DATE` returns NULL for garbage. Maintenance reads `MAX(col)`, and a maximum that does not
+  parse is treated as no data (the clock decides the premake). Retention uses the partition bounds, never the
+  values.
+- `text_format` cannot be combined with `epoch` or `uuid`, and needs a column at least as wide as the format
+  (`partman: column is shorter than text_format datetime`). `date` and `yyyymmdd` accept intervals of a day or
+  longer.
+- A `CHAR`/`VARCHAR` column without the option is refused (`column type varchar is not supported`).
+- pg_partman 5 takes a `time_encoder` and a `time_decoder` function for a text control column, so any format
+  works there. MySQL stored functions cannot be passed by name and cannot run dynamic SQL, so mysql_partman
+  offers this fixed set of formats instead.
 
 ### Subpartitions
 
@@ -615,14 +747,20 @@ it.
 | `sleep` | 0 | seconds between batches, 0 to 3600 |
 | `delete_source` | false | delete each batch from the source in the same transaction; needs a source table |
 | `lock_wait_timeout` | the table's `lock_wait_timeout` | seconds, 1 to 3600, for the session while it runs |
+| `order` | `'ASC'` | `'ASC'` copies by increasing primary key; `'DESC'` by decreasing primary key, so the highest keys (normally the newest rows) move first. Case-insensitive. `DESC` needs a source table: a pmax drain creates partitions upwards and is refused with `DESC`. Any other value is refused |
+
+With `DESC` each batch is `WHERE key < last key ... ORDER BY key DESC`. The first
+batch creates every partition up to the newest row, the later ones need none.
+Newest first is a property of the primary key, so it holds when the key grows with
+time (an auto-increment id or a key that starts with the control column).
 
 An unknown option is refused (`partman: unknown option ...`). Replica lag is not
 checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
 
 While a run is not finished, `part_config.partition_data_in_progress` is 1 and
-`partition_data_position` holds the last key and the rows copied. The marker stays
+`partition_data_position` holds the last key, the order and the rows copied. The marker stays
 after an error or a stop by `batches`: call the procedure again with the same
-arguments to resume where it left off. A batch that fails is rolled back whole. A
+arguments (the same `order` too: a different one is refused) to resume where it left off. A batch that fails is rolled back whole. A
 run for another source, or in the other mode, is refused until the first one is
 finished. Scheduled maintenance skips the table meanwhile (log action
 `maintenance`, status `skipped`), and `undo_partition`, `undo_partition_proc` are
@@ -740,7 +878,7 @@ One row per managed table.
 | `control_column` | VARCHAR(64) | | 0.1.0 | |
 | `control_type` | VARCHAR(64) | | 0.1.0 | `DATA_TYPE` of the column at registration (`datetime`, `timestamp`, `bigint`) |
 | `partition_type` | ENUM('time','id') | | 0.1.0 | |
-| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `list_columns` |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `list_columns` |
 | `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
 | `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch` |
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
@@ -765,6 +903,7 @@ One row per managed table.
 | `long_trx_threshold` | INT | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | VARCHAR(8), VARCHAR(255), INT UNSIGNED | NULL | 0.7.0 | subpartitioning; see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | VARCHAR(255) | NULL | 0.7.0 | `DATA DIRECTORY` of new partitions |
+| `datetime_string` | VARCHAR(32) | NULL | 0.7.0 | `DATE_FORMAT` pattern for time partition names; NULL = default per interval |
 | `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_position` | JSON | NULL | 0.6.0 | |
@@ -814,7 +953,7 @@ is_pmax`. Bounds are text, never quoted. The format depends on the table:
 | `range_columns`, `DATE` column | `'YYYY-MM-DD'` |
 | `range_to_days`, `range_to_seconds`, `range_year` | `'YYYY-MM-DD hh:mm:ss'`, built with `DATE_FORMAT` from the integer bound (a `DATE` column also shows `00:00:00`) |
 | `range_unix_timestamp` (`TIMESTAMP`) | `'YYYY-MM-DD hh:mm:ss'` in the zone of the table (`part_config.time_zone`), converted from the session zone with `CONVERT_TZ`; a named zone needs the time zone tables |
-| `range_int_epoch`, `range_columns_uuid7` | `'YYYY-MM-DD hh:mm:ss'` in UTC, not the integer or the `BINARY` value that is stored |
+| `range_int_epoch`, `range_columns_uuid7`, `range_columns_uuid1`, `range_columns_uuid7_text` | `'YYYY-MM-DD hh:mm:ss'` in UTC, not the integer or the `BINARY` value that is stored |
 | id (`range_columns` on an integer) | the integer |
 | `list_columns` | `lower_bound` is the id and `upper_bound` is the id + 1 |
 

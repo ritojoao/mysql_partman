@@ -14,7 +14,7 @@ DELIMITER $$
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
 -- partition was emptied are found by the final check, which then stops with an error and keeps the table.
-CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(130), IN p_target_table VARCHAR(130), IN p_options JSON)
+CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(261), IN p_target_table VARCHAR(261), IN p_options JSON)
 BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_schema, v_table, v_tgt_schema, v_tgt_table, v_part VARCHAR(64);
@@ -92,11 +92,10 @@ BEGIN
       CALL _fail('target table required: the table has rows to move');
     END IF;
   ELSE
-    IF LOCATE('.', p_target_table) = 0 THEN
+    CALL _split_name(p_target_table, v_tgt_schema, v_tgt_table);
+    IF v_tgt_schema IS NULL THEN
       CALL _fail('target table must be schema-qualified, e.g. app.events_plain');
     END IF;
-    SET v_tgt_schema = REPLACE(SUBSTRING_INDEX(p_target_table, '.', 1), '`', ''),
-        v_tgt_table = REPLACE(SUBSTRING(p_target_table, LOCATE('.', p_target_table) + 1), '`', '');
     IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                     WHERE TABLE_SCHEMA = v_tgt_schema AND TABLE_NAME = v_tgt_table AND TABLE_TYPE = 'BASE TABLE') THEN
       CALL _fail(CONCAT('target table not found: ', p_target_table));
@@ -137,7 +136,7 @@ BEGIN
       END IF;
       SET v_from = CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')');
       moves: LOOP
-        CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, NULL, v_size, NULL, v_where, v_upper, v_cmax);
+        CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', NULL, v_size, NULL, v_where, v_upper, v_cmax);
         IF v_upper IS NULL THEN
           LEAVE moves;
         END IF;

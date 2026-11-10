@@ -107,6 +107,8 @@ What the copy does:
 - Scheduled maintenance skips the new table until the copy has finished.
 - `"delete_source": true` deletes each batch from the source in the same transaction.
   Use it only when the source is not read meanwhile: the rows move, they are not copied.
+- `"order": "DESC"` copies by decreasing primary key, so the newest rows (highest keys) arrive first; the default
+  `"ASC"` starts with the oldest. A resumed run must use the same order.
 
 When the copy has finished, catch up with what arrived and swap, in a short pause:
 
@@ -142,6 +144,34 @@ DROP TABLE app.events_old;
 
 Rollback before the drop: `RENAME TABLE app.events TO app.events_new, app.events_old TO app.events;`
 and `CALL partman.config_cleanup('app.events_new')`.
+
+## Online with gh-ost or pt-online-schema-change
+
+For a big table that is also updated and deleted from. mysql_partman does not run the tool; `dry_run`
+prints the command lines, you run them.
+
+1. Ask for the statement, with the options you will use later (`dry_run` changes nothing, even on a table with rows):
+
+   ```sql
+   CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4, "dry_run": true}');
+   ```
+
+   The result has `alter_sql`, `partition_clause`, `gh_ost` and `pt_osc`.
+2. Edit the `gh_ost` or `pt_osc` line (connection options, the tool's safety flags; names and clause are already single-quoted for a POSIX shell, and a name with a comma gives no `pt_osc` line and a `note`) and run it on a copy first, then on the table.
+3. Adopt the table. The same call without `dry_run` finds the table partitioned the way it would have been
+   created and registers it; no `allow_copy` is needed because nothing is copied:
+
+   ```sql
+   CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4}');
+   ```
+4. Check:
+
+   ```sql
+   CALL partman.show_partitions('app.events', 'ASC');
+   ```
+
+**The gh-ost and pt-online-schema-change lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
+Reference: [dry_run](mysql_partman.md#dry_run-and-online-schema-change-command-lines).
 
 ## C. Adopt a table that is already partitioned
 
@@ -213,6 +243,166 @@ have; the layout is then grown with `ADD PARTITION`, so keep maintenance running
 of the data (an insert past the last partition fails). Disable the Zabbix housekeeper
 for those tables (Administration, Housekeeping, partitioning in use) and the old
 stored procedure and its event or cron job.
+
+## From hand-rolled partitions (procedure plus EVENT, blog scripts)
+
+Many shops partition by hand: a stored procedure that runs `ALTER TABLE ... REORGANIZE
+PARTITION` or `ADD PARTITION`, called from an `EVENT`, often copied from the Rick James
+or Percona blog posts. The partitions have names like `p_2026_11` or `p20261110` and the
+table is often `RANGE (TO_DAYS(dt))`. Such a table is already partitioned, so this is
+path C: no data moves and writes are not blocked.
+
+### Inventory
+
+What the table is partitioned by, and where the bounds end:
+
+```sql
+SELECT PARTITION_METHOD, PARTITION_EXPRESSION, COUNT(*) AS partitions,
+       MAX(SUBPARTITION_METHOD) AS subpartition_method
+  FROM information_schema.PARTITIONS
+ WHERE TABLE_SCHEMA = 'app' AND TABLE_NAME = 'events' AND PARTITION_NAME IS NOT NULL
+ GROUP BY PARTITION_METHOD, PARTITION_EXPRESSION;
+
+SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION, TABLE_ROWS
+  FROM information_schema.PARTITIONS
+ WHERE TABLE_SCHEMA = 'app' AND TABLE_NAME = 'events' AND PARTITION_NAME IS NOT NULL
+   AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
+ ORDER BY PARTITION_ORDINAL_POSITION;
+```
+
+The old job: the event that fires it and the routine it calls.
+
+```sql
+SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, INTERVAL_VALUE, INTERVAL_FIELD, EVENT_DEFINITION
+  FROM information_schema.EVENTS
+ WHERE EVENT_DEFINITION LIKE '%PARTITION%' OR EVENT_DEFINITION LIKE '%CALL %';
+
+SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+  FROM information_schema.ROUTINES
+ WHERE ROUTINE_DEFINITION LIKE '%PARTITION%';
+```
+
+Note the interval it uses (a day, a month), how many partitions it keeps ahead, and
+whether it drops old ones. Those become `partition_interval`, `premake` and `retention`.
+
+### Supported shapes
+
+Adoption reads the expression from the data dictionary and picks the method from it.
+
+| hand-rolled layout | method | interval | notes |
+|---|---|---|---|
+| `RANGE (TO_DAYS(dt))`, `dt` DATE or DATETIME | `range_to_days` | a day or longer | `'1 hour'` is refused |
+| `RANGE (UNIX_TIMESTAMP(ts))`, `ts` TIMESTAMP | `range_unix_timestamp` | any | `FLOOR(UNIX_TIMESTAMP(ts))` is read the same way |
+| `RANGE COLUMNS(dt)`, DATE or DATETIME | `range_columns` | any | |
+| `RANGE (YEAR(dt))` | `range_year` | years only | `'1 year'`, `'2 year'` |
+| `RANGE COLUMNS(id)`, integer | `range_columns` | the id step, e.g. `'1000000'` | pass the column as `id` |
+| `RANGE (TO_SECONDS(dt))` | `range_to_seconds` | any | |
+
+The method is chosen by the layout; you only pass the column, the interval and the
+options. A layout that does not fit is refused, and nothing is registered. The messages,
+and what to do:
+
+- `table must be partitioned by RANGE COLUMNS(<col>) or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(<col>)), found <method>`:
+  the expression is something else, such as `RANGE (id)`, `RANGE (MONTH(dt))`,
+  `RANGE (TO_DAYS(dt) DIV 7)`, `HASH` or `KEY`. Rebuild with `RANGE COLUMNS` (a blocking
+  `ALTER TABLE ... PARTITION BY`, the same as path A), or copy into a new table (path B).
+- `a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid`:
+  the column is a TIMESTAMP, an integer or a text column.
+- `a UNIX_TIMESTAMP layout needs a TIMESTAMP column, <col> is <type>`: the column is a
+  DATETIME. Use `RANGE COLUMNS(dt)` or `TO_DAYS`.
+- `a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(<col>)), found <method>`: rebuild as above.
+- `interval <interval> does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval`
+- `interval <interval> does not fit a YEAR layout: its bounds are whole years; use an interval of years, e.g. '1 year'`
+- `option start_partition cannot be used on a table that is already partitioned`: leave
+  `start_partition` out, the first partition stays as it is.
+- `sub_partition options are for a new layout; an adopted table keeps the subpartitioning it has`
+- `subpartitioning <method> is not supported; HASH and KEY are`
+- `a LIST COLUMNS(<col>) table: use option list (id column, one id per partition) to adopt it`
+  and `a LIST COLUMNS layout is adopted only when every partition holds exactly one
+  integer value, VALUES IN (id)`: a hand-rolled `LIST` with several values per partition is
+  not adopted; rebuild it or use `RANGE COLUMNS` on the id.
+- `last partition must be pmax (MAXVALUE), after another one; with no pmax partition use option pmax false`
+  and `option pmax false: the table has a MAXVALUE partition; drop it first or leave pmax at its default`:
+  see the MAXVALUE section below.
+
+### Names stay as they are
+
+The old partitions keep `p_2026_11`, `p20261110` or whatever they are called. New ones
+get mysql_partman's names (`p20261110`, `p202611`, see the reference). That is cosmetic:
+maintenance reads the bounds from the data dictionary and never parses a name, so a
+table with mixed names works. Retention, `show_partitions` and `partition_gap_fill` go by
+bounds as well.
+
+If you want the new names to match the old ones, the option `datetime_string` (0.7.0)
+sets the date part of the names of the partitions created from then on, for example
+`'%Y_%m'` on a month interval gives `p2026_11`. It renames nothing that exists. See
+`datetime_string` in the [reference](mysql_partman.md#create_partition) for the allowed
+tokens.
+### Gaps and overlaps
+
+A RANGE table cannot overlap or have holes between partitions. What hand-rolled jobs do
+produce is one partition that spans several intervals: the job skipped a few days (or the
+event was disabled for a week) and the next run created a single wide partition, or the
+catch-all was reorganized into one big piece. Adoption leaves those as they are.
+`CALL partman.partition_gap_fill('app.events', 1)` lists the `REORGANIZE PARTITION`
+statements that split every such partition into interval-sized pieces; run it with 0
+(dry run off) in a quiet window. See [partition_gap_fill](mysql_partman.md#partition_gap_fill)
+for what it refuses (a partition with more than `pmax_repair_max_rows` rows, for example).
+
+### MAXVALUE partition
+
+Hand-rolled tables often end in `pmax VALUES LESS THAN MAXVALUE` (or `p_future`). With
+the default (`pmax` true) adoption needs the last partition to be named `pmax`, with
+`MAXVALUE` as its bound, and at least one partition before it. It keeps that partition
+and puts every new partition in front of it with `REORGANIZE PARTITION`, as it does for
+a table it created. If the catch-all has another name, or the table has none, the
+messages above say so: `last partition must be pmax (MAXVALUE), after another one; ...`.
+Then either rename it with `ALTER TABLE ... REORGANIZE PARTITION`, or, for a table
+without a catch-all, adopt with `"pmax": false`, and keep maintenance running ahead of the
+data, because an insert past the last partition fails. The reverse also fails:
+`"pmax": false` on a table with a MAXVALUE partition says to drop it or leave `pmax` at its
+default. Rows that sit in `pmax` are covered by [Rows waiting in pmax](#rows-waiting-in-pmax);
+`CALL partman.check_default(0)` counts them.
+
+### Cut-over steps
+
+1. Disable the old event, so that two jobs do not manage the table. Keep it defined:
+   `ALTER EVENT app.ev_partitions DISABLE;`
+2. Adopt the table with the method that matches its layout, the interval of the old job
+   and the options you took from the inventory:
+
+   ```sql
+   CALL partman.create_partition('app.events', 'created_at', '1 day',
+        '{"premake": 7, "retention": "90 day", "retention_keep_table": false}');
+   ```
+
+   `retention_keep_table` is 1 unless you set it: with `retention` set and no `false`,
+   expired partitions are exchanged into standalone tables, not dropped.
+   Adoption calls maintenance once, so the partitions ahead are created at once.
+3. Check the result:
+
+   ```sql
+   CALL partman.show_partitions('app.events', 'ASC');
+   SELECT table_name, partitions, premade, premake, pmax_rows_estimate, last_status
+     FROM partman.status WHERE table_name = 'events';
+   ```
+
+4. Run maintenance once by hand, a dry run first:
+
+   ```sql
+   CALL partman.run_maintenance_table('app.events', NULL, TRUE);
+   CALL partman.run_maintenance_table('app.events', NULL, FALSE);
+   ```
+
+5. After a few days, when `status` shows `premade` at `premake` and `last_status` is
+   `ok`, drop the old event and procedure: `DROP EVENT app.ev_partitions;`
+   `DROP PROCEDURE app.sp_partitions;`.
+
+To go back, re-enable the old event (`ALTER EVENT app.ev_partitions ENABLE;`) and stop
+managing the table with `CALL partman.config_cleanup('app.events')`, which deletes the
+`part_config` row and leaves the table, its partitions and its data as they are (see
+[Going back](#going-back)). Do this before the old job runs again, so that the two never
+manage the table together.
 
 ## Going back
 

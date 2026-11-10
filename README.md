@@ -75,9 +75,9 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 | argument | values |
 |---|---|
 | `table` | `'schema.table'`, always schema-qualified |
-| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, and a `BINARY(16)` column with the `uuid` option holds UUIDv7 (`create_partition` only) |
+| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for second, minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, and a `BINARY(16)` column with the `uuid` option holds UUIDv7 (`create_partition` only) |
 | `type` | `'time'` or `'id'` |
-| `interval` | `'<n> <unit>'` with unit `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Minute and hour intervals need a `DATETIME` column and must divide 1440 minutes evenly (`'10 minute'`, `'6 hour'`; not `'7 minute'`) |
+| `interval` | `'<n> <unit>'` with unit `second`, `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Second, minute and hour intervals need a `DATETIME` column and must divide one day evenly (`'30 second'`, `'10 minute'`, `'6 hour'`; not `'7 minute'`); a 1 second interval is 86400 partitions a day, so it needs a short `retention`, and the `max_partitions_per_run` guard stops catch-up after a gap |
 | `premake` | partitions kept ahead of the current one; `NULL` means the setting `default_premake` (4) |
 
 The table must be either:
@@ -216,7 +216,7 @@ replicated from the primary are disabled, so only the primary runs them.
 ### Retention
 
 ```sql
--- drop partitions whose whole range is older than 90 days
+-- expire partitions whose whole range is older than 90 days (archived by default: retention_keep_table = 1)
 UPDATE partman.part_config SET retention = '90 day' WHERE table_schema = 'app' AND table_name = 'events';
 
 -- keep the data: EXCHANGE each expired partition into its own table, then drop the empty partition
@@ -344,13 +344,19 @@ The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
 
 ## Documentation
 
+- [docs/quickstart.md](docs/quickstart.md): install to first managed table in a few minutes.
 - [docs/mysql_partman.md](docs/mysql_partman.md): reference for every object.
 - [docs/mysql_partman_howto.md](docs/mysql_partman_howto.md): worked examples.
+- [docs/cookbook.md](docs/cookbook.md): operational recipes (change interval, restore an archived partition, pause, failover, uninstall).
+- [docs/upgrading.md](docs/upgrading.md): upgrading with `bin/upgrade.sh`.
+- [docs/release.md](docs/release.md): release checklist and `bin/release-check.sh`.
+- [Coming from pg_partman](docs/pg_partman_comparison.md) and the [parity table](docs/parity.md).
 - [docs/migrate_to_partman.md](docs/migrate_to_partman.md): partitioning a table that already has data, and the way back.
 - [docs/architecture.md](docs/architecture.md): how the pieces fit and which DDL runs.
 - [docs/best_practices.md](docs/best_practices.md): MySQL partitioning practices behind the design.
 - [docs/monitoring.md](docs/monitoring.md): views, queries and alerts.
 - [docs/replication.md](docs/replication.md): replicas, failover and Group Replication.
+- [docs/concurrency.md](docs/concurrency.md): locks, metadata locks, online schema change tools and backups.
 - [docs/managed_services.md](docs/managed_services.md): RDS, Aurora, Cloud SQL and Azure.
 - [docs/faq.md](docs/faq.md): short answers.
 - [docs/scope.md](docs/scope.md): what is in, what is out, and the roadmap.

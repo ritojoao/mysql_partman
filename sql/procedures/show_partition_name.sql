@@ -9,7 +9,7 @@ DELIMITER $$
 -- last bound belongs to an existing partition (the first one has no lower bound: NULL). A value in the
 -- range of pmax gets the next partition on the grid that continues from the last bound, the one
 -- create_partition_time and create_partition_id would create; partition_exists is then 0.
-CREATE PROCEDURE show_partition_name(IN p_table VARCHAR(130), IN p_value VARCHAR(64))
+CREATE PROCEDURE show_partition_name(IN p_table VARCHAR(261), IN p_value VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_ptype, v_unit VARCHAR(8);
@@ -20,7 +20,7 @@ BEGIN
   DECLARE v_exists TINYINT DEFAULT 0;
   DECLARE v_n, v_k, v_i, v_i_last, v_i_lo BIGINT;
   DECLARE v_t, v_t_last, v_t_lo, v_t_hi DATETIME;
-  DECLARE v_fmt VARCHAR(32);
+  DECLARE v_fmt, v_dts VARCHAR(32);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -31,7 +31,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  SELECT partition_type, partition_interval, control_type INTO v_ptype, v_interval, v_ctype
+  SELECT partition_type, partition_interval, control_type, datetime_string INTO v_ptype, v_interval, v_ctype, v_dts
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fmt = IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s');
@@ -69,7 +69,7 @@ BEGIN
           v_k = _time_steps(v_t_last, v_t, v_n, v_unit),
           v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit),
           v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit),
-          v_name = _time_name(v_t_lo, v_unit),
+          v_name = _time_name(v_t_lo, v_unit, v_dts),
           v_lo = DATE_FORMAT(v_t_lo, v_fmt),
           v_hi = DATE_FORMAT(v_t_hi, v_fmt);
       IF v_t_lo IS NULL OR v_t_hi IS NULL THEN

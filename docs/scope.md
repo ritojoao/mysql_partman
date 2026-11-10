@@ -74,7 +74,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | text/uuid control with encoder/decoder (UUIDv7) | `BINARY(16)` UUIDv7, option `uuid`: bounds are the smallest UUID of the boundary instant; no encoder/decoder, CHAR(36) refused | done (0.5.0, experimental) |
 | list partitioning for id interval 1 | `LIST COLUMNS` (option `list`), one partition per id, no catch-all | done (0.5.0) |
 | numeric control (experimental) | not allowed by RANGE COLUMNS | n/a |
-| intervals from 1 second up | minute, hour, day, week, month, year multiples | done (0.3.0) |
+| intervals from 1 second up | second, minute, hour, day, week, month, year multiples; sub-day intervals must divide one day | done (minute and up 0.3.0, second 0.7.0) |
 | `p_date_trunc_interval` | `date_trunc_interval` option | done (0.3.0) |
 | `p_start_partition` | `start_partition` option | done (0.3.0) |
 | `p_default_table` | `pmax` is created by default; option `pmax false` for a strict layout with no catch-all, grown with `ADD PARTITION` | done (0.5.0) |
@@ -126,6 +126,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | pg_partman | mysql_partman | Status |
 |---|---|---|
 | `partition_data_time`, `partition_data_id`, `partition_data_proc` with `p_source_table` | `partition_data_proc(table, source_table, options)`: batched copy/move by primary key from a plain table into the managed one | done (0.6.0) |
+| `p_order` of `partition_data_proc` | `order` option (`ASC` default, `DESC`): pages the source by primary key, highest keys first with `DESC`; not for the pmax drain | done (0.7.0) |
 | moving rows out of the default | `partition_data_proc` with no source: creates the missing partitions under `pmax`'s rows, in slices of `batch_size` rows | done (0.6.0) |
 | `partition_data_async` | not needed: the source-table path never hides rows | n/a |
 | offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | done (0.6.0) |

@@ -12,8 +12,10 @@ DELIMITER $$
 --   p_keep_index  0 = drop the secondary indexes of archive tables
 --   p_i_max       id tables: MAX(control column), NULL when the table is empty (nothing expires then)
 --   p_failed      OUT: 1 when a statement failed (it is in part_log)
--- The caller sets lock_wait_timeout and a group_concat_max_len big enough for a list of partition names, and,
--- for a TIMESTAMP table, the time zone of the table (_tz_enter).
+-- The caller sets lock_wait_timeout and, for a TIMESTAMP table, the time zone of the table (_tz_enter).
+-- Partition names are never split on a separator: a name may hold a comma (a backtick-quoted name on an adopted
+-- table). v_dropq is the ready quoted list for DROP PARTITION; v_drop is a list of HEX(name) for the archive
+-- loop, decoded one by one (HEX has no comma). group_concat_max_len is raised here so no list is cut.
 CREATE PROCEDURE _retention_apply(IN p_id INT UNSIGNED, IN p_retention VARCHAR(32), IN p_keep TINYINT,
                                   IN p_rschema VARCHAR(64), IN p_keep_index TINYINT, IN p_i_max BIGINT,
                                   IN p_dry_run BOOL, OUT p_failed BOOL)
@@ -26,7 +28,7 @@ BEGIN
   DECLARE v_retention VARCHAR(32);
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
   DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
-  DECLARE v_fq, v_afq, v_sql, v_drop, v_idx, v_msg TEXT;
+  DECLARE v_fq, v_afq, v_sql, v_drop, v_dropq, v_idx, v_msg TEXT;
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
@@ -38,6 +40,9 @@ BEGIN
       v_retention = p_retention, v_keep = p_keep, v_rschema = p_rschema,
       v_keepidx = p_keep_index, v_i_max = p_i_max;
 
+  IF @@SESSION.group_concat_max_len < 16777216 THEN
+    SET SESSION group_concat_max_len = 16777216;
+  END IF;
   CALL _parse_interval(v_ptype, v_retention, v_rn, v_runit);
   -- one row per partition: with subpartitions information_schema has one per subpartition
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
@@ -47,27 +52,31 @@ BEGIN
   SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
     SET v_t_cut = _time_add(_time_now(v_pm), -v_rn, v_runit);
-    SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
+    SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
+           GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
+      INTO v_drop, v_dropq
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                      AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                      -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                AND PARTITION_ORDINAL_POSITION <= v_last
-                              THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END <= v_t_cut);
+                              THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END <= v_t_cut;
   ELSEIF v_i_max IS NOT NULL THEN
     SET v_i_cut = v_i_max - v_rn;
-    SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
+    SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
+           GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
+      INTO v_drop, v_dropq
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                      AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                AND PARTITION_ORDINAL_POSITION <= v_last
-                              THEN CAST(PARTITION_DESCRIPTION AS SIGNED) + IF(v_pm = 'list_columns', 1, 0) END <= v_i_cut);
+                              THEN CAST(PARTITION_DESCRIPTION AS SIGNED) + IF(v_pm = 'list_columns', 1, 0) END <= v_i_cut;
   END IF;
 
   IF v_drop IS NOT NULL AND NOT v_keep THEN
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(REPLACE(v_drop, '`', '``'), ',', '`, `'), '`');
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', v_dropq);
     CALL _exec(p_id, 'retention', v_sql, p_dry_run, v_ok, v_msg);
     IF NOT v_ok THEN
       SET v_failed = TRUE;
@@ -115,7 +124,7 @@ BEGIN
     ELSE
       SET v_aschema = COALESCE(v_rschema, v_schema);
       archive: WHILE v_drop <> '' DO
-        SET v_part = SUBSTRING_INDEX(v_drop, ',', 1);
+        SET v_part = CONVERT(UNHEX(SUBSTRING_INDEX(v_drop, ',', 1)) USING utf8mb4);
         SET v_drop = IF(LOCATE(',', v_drop) > 0, SUBSTRING(v_drop, LOCATE(',', v_drop) + 1), '');
         -- <table>_<partition>; when longer than 64: <table prefix>_<8 hex of SHA2(schema.table, 256)>_<partition>
         SET v_archive = CONCAT(v_table, '_', v_part);

@@ -137,7 +137,7 @@ File names mirror pg_partman where the case is the same.
 | `test-time-daily.sql` | `test-time-daily.sql` | M1 |
 | `test-time-weekly.sql` | `test-time-weekly.sql` | M1 |
 | `test-time-monthly.sql`, `-quarterly`, `-yearly` | `test-time-monthly.sql`, `test-time-quarterly.sql`, `test-time-yearly.sql` | M1 |
-| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql` (no seconds interval) | M2 |
+| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql`, `test-interval-second.sql` (`10 second` and `1 second`: name format with seconds, grid, premake, maintenance with a moved clock, `max_partitions_per_run` guard, retention, routing of rows, `show_partition_name`, gap fill, adoption, dump, refusals) | M2, done (0.7.0) |
 | `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql`, `test-interval-100-years.sql` (36: `100 years`, names and bounds centuries ahead, premake from the calendar year, bounds up to year 9900, refusal past the `DATETIME` range with the exact message, interval grammar) | M2 |
 | `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | M2 |
 | `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | M2 |
@@ -147,7 +147,7 @@ File names mirror pg_partman where the case is the same.
 | `test-id-list-*.sql` | `test-id-list.sql` (54 assertions: `LIST COLUMNS` per id, `ADD PARTITION ... VALUES IN`, premake from the highest id, retention by drop and exchange with value + 1, dry run, show_*, views, create/drop by id, gap fill, dump, check_default, adoption, refusals) | M4, done (4.5) |
 | `test-subpart-*.sql`, `test-data-directory.sql` | `test-subpart-hash.sql` (57: HASH on a time table, premake, rows per subpartition, views, retention, manual create and drop, keep_table refusals, dump, `partition_data_proc`, `undo_partition_proc`), `test-subpart-key.sql` (19), `test-subpart-adopt.sql` (16), `test-subpart-id.sql` (14), `test-data-directory.sql` (`partition_data_directory`: validation, recording, the removed `partition_tablespace` refused, an unusable directory refused with nothing created, dump; it does not need `innodb_directories`) | M6 |
 | `test-id-gap-fill.sql`, `test-time-gap-fill.sql` | same names | M3, done |
-| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql` | M4 |
+| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql`, `test-uuid-variants.sql`, `test-text-time.sql` | M4 |
 | `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
 | `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | M3, done |
 | `test-*-undo*.sql` | `test-undo-partition-time.sql` (52), `test-undo-partition-id.sql` (23): `undo_partition` and `undo_partition_proc` | M5, done |
@@ -164,6 +164,7 @@ File names mirror pg_partman where the case is the same.
 | `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |
 | `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
 | resume after interruption | `test-partition-data-resume.sql` (38) | M5, done |
+| `p_order` ASC / DESC | `test-partition-data-order.sql` (`order` option: rows moved after a limited number of batches in ASC and DESC, resume in both orders, a different order on resume refused, bad value refused, DESC refused for the pmax drain) | M5, done (0.7.0) |
 
 ### Background worker (pg_partman `test/test_bgw`)
 
@@ -208,6 +209,16 @@ File names mirror pg_partman where the case is the same.
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
 | `test-generated-column.sql` (38) | control column is a `STORED` generated column (`DATE` from a `DATETIME`, `INT` from an expression): create_parent, premake, rows per partition, retention by drop and by exchange; nullable and outside-the-primary-key refusals | gap vs pg_partman |
 | `test-mixed-case-names.sql` (23) | backtick-quoted schema, table and column names with mixed case, a space or a dash: part_config as typed, partitions, premake, retention by exchange (archive name with a space) and drop, exact quoted statements in `part_log` | gap vs pg_partman |
+| `test-partition-name-comma.sql` (11) | a partition named `p20261109,p20261110` on an adopted table: retention drops (and archives) exactly that partition, the real `p20261109` and `p20261110` after it stay; the dry-run statement quotes one name | 0.7.0 |
+| `shell/test-view-privileges.sh` (18) | an account with `SELECT` on `partitions` and `status` only: it reads both, sees the name of managed tables but no partitions (control: with `SELECT` on the table they show), cannot read `part_config` or `part_log`, cannot call `create_parent`, `run_maintenance` or `drop_partition_time`; account removed | 0.7.0 |
+| `test-datetime-string.sql` (15) | `datetime_string`: day, month and hour names, default unchanged, five refusals, maintenance, `show_partition_name`, dump, `part_config` | 0.7.0 |
+| `test-odd-identifiers.sql` (96) | hostile but legal identifiers (quote, backslash, `LIKE` wildcards, reserved words, 64 characters, digit and `$`, accents, space, dots, backticks, a colliding pair) through `create_partition`, `run_maintenance`, retention, the `status` view and `undo_partition` | 0.7.0 |
+| `test-split-name.sql` (50) | `_split_name`: plain, quoted and mixed forms, dots and doubled backticks inside quoted names, refusals, parameter lengths | 0.7.0 |
+| `test-subpart-text-uuid.sql` (28) | HASH subpartitions on the text, UUID v7 and v1 binary, and UUID v7 text layouts: creation, subpartition count per partition, premake, retention | 0.7.0 |
+| `shell/test-upgrade-functional.sh` (126) | managed tables still work after the update chain from fixtures 0.2.0 to 0.6.0: config rows, premake, retention, views, `part_log`, row counts | 0.7.0 |
+| `test-text-time.sql` (17) | `text_format`: bounds of the four formats, maintenance, retention, refusals, dump, adoption check | 0.7.0 |
+| `test-server-flavor.sql` (5) | `_server_flavor`, `_server_version`, `information_schema_stats_expiry` left unchanged by `run_maintenance` | 0.7.0 |
+| `shell/test-upgrade-script.sh` (15) | `bin/upgrade.sh`: `--dry-run` order and no change, real upgrade 0.5.0 to current, "already at", exit 2 when not installed | 0.7.0 |
 | `test-innodb-name.sql` (9) | `_innodb_name`: a name in InnoDB's filename encoding (plain, case kept, space `@0020`, dash `@002d`, `$ . #`, a BMP character `@20ac`; NULL for accented letters and characters outside the BMP), used by the instant-column check of retention | gap vs pg_partman |
 | `test-no-default-schema.sql` (19) | the API called from a default schema that is neither `partman` nor the table's: everything works with qualified names, nothing is created in the schema the session sits in | gap vs pg_partman |
 | `test-tap.sql` | the TAP library itself | M1 |
@@ -220,6 +231,11 @@ File names mirror pg_partman where the case is the same.
 | `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | M4, done (4.4) |
 | `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | M4, done (4.6) |
 | `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | M4, done (4.6) |
+| `test-uuid-variants.sql` (17) | uuid v1 swapped `BINARY(16)` and v7 text: bounds, rows by time, maintenance, refusals, dump, UTC clock | 0.7.0 |
+| `test-dry-run-commands.sql` (18) | `_shell_quote`, `_gh_ost_cmd`, `_pt_osc_cmd`: quoting of names and clauses with quotes, spaces, backslashes, backticks and newlines; no pt-osc line for a name with a comma | 0.7.0 |
+| `shell/test-dry-run-commands.sh` (14) | the printed command lines parse back in a real shell to the original arguments | 0.7.0 |
+| `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
+| `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |

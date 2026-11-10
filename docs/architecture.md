@@ -130,7 +130,7 @@ Partition names are derived from the **lower bound** of the partition:
 | year multiples | `pYYYY` | `p2026` |
 | month multiples | `pYYYYMM` | `p202611` |
 | day and week multiples | `pYYYYMMDD` | `p20261110` |
-| hour and minute multiples | `pYYYYMMDD_HHMISS` | `p20261110_130000` |
+| hour, minute and second multiples | `pYYYYMMDD_HHMISS` | `p20261110_130000` |
 | id | `p<lower bound>` | `p3000000` |
 | catch-all | `pmax` | |
 
@@ -152,7 +152,7 @@ internal helpers `_bound_to_time` / `_time_to_bound` convert in both directions 
 method, so the planner works in DATETIME (or BIGINT for id) regardless of method.
 
 Time boundaries are truncated like pg_partman does: year multiples to the year,
-month multiples to the month, week to Monday, day to midnight, hour and minute to
+month multiples to the month, week to Monday, day to midnight, hour, minute and second to
 the multiple of the interval since midnight, unless `date_trunc_interval` says
 otherwise. TIMESTAMP tables store UTC instants, so their math runs in the zone saved in
 `part_config.time_zone`: `_maintain_one` switches the session to it and back.
@@ -311,6 +311,13 @@ Callers need only `EXECUTE` on the routines they use. The views `partitions` and
 read `information_schema` as the caller, and MySQL shows the
 partitions of a table only to an account with a privilege on it. A caller without one
 sees no `partitions` rows, and `status` shows `partitions` and `premade` as 0.
+
+The views are `SQL SECURITY DEFINER`, so `status` reads `part_config` and `part_log` for any account that may select
+from it. That account learns the schema and name of every managed table, its last maintenance run and its error
+and alert counts, even with no privilege on the table. It does not learn partition names, bounds or row estimates
+(those come from `information_schema`, filtered by the caller). The views are left as they are: grant `SELECT`
+on `partitions` and `status` to operators only, not to application accounts. A caller with only these grants
+cannot call any routine (`tests/shell/test-view-privileges.sh`).
 
 ## Compatibility
 

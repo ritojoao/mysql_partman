@@ -18,7 +18,7 @@ DELIMITER $$
 --                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
 -- Raises an error when the table is not managed or has no partitions.
-CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(130))
+CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_col VARCHAR(64);
@@ -67,7 +67,7 @@ BEGIN
                         ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
-  SELECT JSON_MERGE_PATCH(CAST('{}' AS JSON), JSON_OBJECT(
+  SELECT JSON_MERGE_PATCH('{}', JSON_OBJECT(
            'premake', GREATEST(premake, 1),
            'automatic_maintenance', automatic_maintenance,
            'infinite_time_partitions', infinite_time_partitions,
@@ -75,14 +75,16 @@ BEGIN
            'retention_keep_index', retention_keep_index,
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'date_trunc_interval', date_trunc_interval,
-           'epoch', IF(epoch = 'none', NULL, epoch),
-           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, CAST('false' AS JSON)),
-           'list', IF(partition_method = 'list_columns', CAST('true' AS JSON), NULL),
-           'uuid', IF(partition_method = 'range_columns_uuid7', 'v7', NULL),
+           'epoch', IF(epoch = 'none' OR epoch LIKE 'text\_%', NULL, epoch),
+           'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
+           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, JSON_EXTRACT('false', '$')),
+           'list', IF(partition_method = 'list_columns', JSON_EXTRACT('true', '$'), NULL),
+           'uuid', CASE partition_method WHEN 'range_columns_uuid7' THEN 'v7' WHEN 'range_columns_uuid7_text' THEN 'v7' WHEN 'range_columns_uuid1' THEN 'v1' END,
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,
-           'partition_data_directory', partition_data_directory)),
+           'partition_data_directory', partition_data_directory,
+           'datetime_string', datetime_string)),
          CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,
                 ', lock_wait_timeout = ', lock_wait_timeout,
@@ -94,7 +96,8 @@ BEGIN
                 ' WHERE table_schema = ', QUOTE(table_schema), ' AND table_name = ', QUOTE(table_name), ';')
     INTO v_opts, v_upd
     FROM part_config WHERE id = v_id;
-  SET v_call = CONCAT('CALL partman.create_partition(', QUOTE(CONCAT(v_schema, '.', v_table)), ', ',
+  SET v_call = CONCAT('CALL partman.create_partition(', QUOTE(IF(LOCATE('.', v_schema) = 0 AND LOCATE('`', v_schema) = 0 AND LOCATE('.', v_table) = 0 AND LOCATE('`', v_table) = 0,
+                           CONCAT(v_schema, '.', v_table), CONCAT(_qi(v_schema), '.', _qi(v_table)))), ', ',
                       QUOTE(v_col), ', ', QUOTE(v_interval), ', ', QUOTE(CAST(v_opts AS CHAR)), ');');
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;

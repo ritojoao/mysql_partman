@@ -6,6 +6,7 @@ DELIMITER $$
 -- time zone otherwise (maintenance sets the table's time zone first).
 CREATE FUNCTION _time_now(p_method VARCHAR(32)) RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
-RETURN IF(p_method IN ('range_int_epoch', 'range_columns_uuid7'), UTC_TIMESTAMP(), NOW())$$
+RETURN IF(p_method IN ('range_int_epoch', 'range_columns_uuid7', 'range_columns_uuid1', 'range_columns_uuid7_text'),
+          UTC_TIMESTAMP(), NOW())$$
 
 DELIMITER ;

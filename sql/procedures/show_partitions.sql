@@ -10,7 +10,7 @@ DELIMITER $$
 -- first partition has no lower bound and pmax no upper bound (NULL). table_rows and the sizes are statistics.
 -- is_current: the partition that holds the current time (time) or the highest id (id; the first partition when empty).
 --   p_order  'ASC' (default) or 'DESC', by position
-CREATE PROCEDURE show_partitions(IN p_table VARCHAR(130), IN p_order VARCHAR(16))
+CREATE PROCEDURE show_partitions(IN p_table VARCHAR(261), IN p_order VARCHAR(16))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;

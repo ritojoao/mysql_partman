@@ -3,7 +3,7 @@ DROP PROCEDURE IF EXISTS _run_maintenance;
 DELIMITER $$
 
 -- The engine behind run_maintenance, run_maintenance_table and run_maintenance_proc.
---   p_table    'schema.table' (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
+--   p_table    'schema.table', quoted or not (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
 --   p_analyze  1/0 or NULL = follow the setting
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
@@ -12,7 +12,7 @@ DELIMITER $$
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table ends by purging part_log rows older than setting log_retention_days.
-CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL,
+CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
 proc: BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
@@ -27,10 +27,11 @@ proc: BEGIN
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE v_role VARCHAR(16) DEFAULT NULL;
   DECLARE v_skip VARCHAR(255) DEFAULT NULL;
+  DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
      WHERE (p_table IS NULL AND automatic_maintenance = 1)
-        OR CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')
+        OR (p_table IS NOT NULL AND id = v_one)
      ORDER BY maintenance_order IS NULL, maintenance_order, table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -43,8 +44,7 @@ proc: BEGIN
     RESIGNAL;
   END;
 
-  IF p_table IS NOT NULL AND NOT EXISTS (
-       SELECT 1 FROM part_config WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')) THEN
+  IF p_table IS NOT NULL AND v_one IS NULL THEN
     CALL _fail(CONCAT('not managed: ', p_table));
   END IF;
 
@@ -57,7 +57,15 @@ proc: BEGIN
       SET v_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members
                      WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1);
     END;
-    SET v_skip = _skip_reason(@@GLOBAL.read_only, @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only, v_role);
+    -- super_read_only and innodb_read_only are read dynamically, on MySQL only (MariaDB: 0)
+    SET @partman_sro = 0, @partman_iro = 0;
+    IF _server_flavor() = 'mysql' THEN
+      SET @partman_q = 'SELECT @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only INTO @partman_sro, @partman_iro';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
+    SET v_skip = _skip_reason(@@GLOBAL.read_only, @partman_sro, @partman_iro, v_role);
   END IF;
   IF v_skip IS NOT NULL THEN
     BEGIN
