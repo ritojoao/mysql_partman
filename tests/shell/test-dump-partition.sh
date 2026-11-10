@@ -12,7 +12,7 @@ ROOT="$(cd "$MPM_TESTS_DIR/.." && pwd)"
 if [[ -n "${MPM_HOST:-}" ]]; then
   DIR="$(mktemp -d)"
   cx() { bash -c "$1"; }
-  dp() { MYSQL_PWD="$PW" bash "$ROOT/bin/dump_partition.sh" --host "$MPM_HOST" --port "${MPM_PORT:-3306}" --user "${MPM_USER:-root}" "$@"; }
+  dp() { MYSQL_PWD="$PW" MYSQL="${MPM_CLIENT:-mysql}" bash "$ROOT/bin/dump_partition.sh" --host "$MPM_HOST" --port "${MPM_PORT:-3306}" --user "${MPM_USER:-root}" "$@"; }
   dp_nopw() { bash "$ROOT/bin/dump_partition.sh" "$@"; }
   CLIENT_HOST_LINES="host=$MPM_HOST
 port=${MPM_PORT:-3306}"
@@ -20,7 +20,7 @@ else
   DIR=/tmp/mpm-dump-test
   cx() { docker exec -i "$C" bash -c "$1"; }
   docker exec "$C" mkdir -p "$DIR" && docker cp "$ROOT/bin/dump_partition.sh" "$C:$DIR/dump_partition.sh"
-  dp() { docker exec -i -e MYSQL_PWD="$PW" "$C" bash "$DIR/dump_partition.sh" --user root "$@"; }
+  dp() { docker exec -i -e MYSQL_PWD="$PW" -e MYSQL="${MPM_CLIENT:-mysql}" "$C" bash "$DIR/dump_partition.sh" --user root "$@"; }
   dp_nopw() { docker exec -i "$C" bash "$DIR/dump_partition.sh" "$@"; }
   CLIENT_HOST_LINES=""
 fi
@@ -89,7 +89,7 @@ q "CREATE DATABASE t_restore"
 if [[ -n "${MPM_HOST:-}" ]]; then
   cx "gzip -dc '$OUT/$A'" | mysql_client t_restore
 else
-  docker exec -i -e MYSQL_PWD="$PW" "$C" bash -c "gzip -dc '$OUT/$A' | mysql -uroot t_restore"
+  docker exec -i -e MYSQL_PWD="$PW" "$C" bash -c "gzip -dc '$OUT/$A' | ${MPM_CLIENT:-mysql} -uroot t_restore"
 fi
 eq "the dump restores to identical rows (newline, quotes, backslash, UTF-8, NULL)" "$(fp t_restore.ev_p20261110)" "$(fp t.ev_p20261110)"
 q "DROP DATABASE t_restore"

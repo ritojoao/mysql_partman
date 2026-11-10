@@ -26,9 +26,9 @@ ACCT="'$VIEWER'@'$VIEWER_HOST'"
 mysql_as() {   # mysql_as USER PASSWORD ARGS...
   local u="$1" p="$2"; shift 2
   if [[ -n "${MPM_HOST:-}" ]]; then
-    MYSQL_PWD="$p" mysql -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"$u" "$@"
+    MYSQL_PWD="$p" "${MPM_CLIENT:-mysql}" -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"$u" "$@"
   else
-    docker exec -i -e MYSQL_PWD="$p" "$C" mysql -u"$u" "$@"
+    docker exec -i -e MYSQL_PWD="$p" "$C" "${MPM_CLIENT:-mysql}" -u"$u" "$@"
   fi
 }
 viewer() { mysql_as "$VIEWER" "$VIEWER_PW" -N -B -e "$1" 2>&1; }
