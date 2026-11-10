@@ -2,6 +2,7 @@
 # Run the test suite against each MySQL image, one container at a time.
 #   tests/run.sh                                  # mysql:8.0.39 mysql:8.4 mysql:latest
 #   MPM_IMAGES="mysql:8.4" tests/run.sh           # pick images
+#   MPM_IMAGES="mariadb:11.4" tests/run.sh        # MariaDB (client mariadb, event scheduler ON); see docs/mariadb.md
 #   MPM_TESTS="tests/test-time-*.sql" tests/run.sh  # pick SQL files (shell tests then skipped)
 #   MPM_SHELL="tests/shell/test-*.sh" ...         # pick shell tests (default: all, unless MPM_TESTS is set)
 #   MPM_TAG=ops tests/run.sh                      # container mpm-<image>-ops, so two suites can run side by side
@@ -26,9 +27,19 @@ trap cleanup EXIT
 for image in "${IMAGES[@]}"; do
   C="mpm-$(echo "$image" | tr ':./' '---')${MPM_TAG:+-$MPM_TAG}"
   docker rm -fv "$C" >/dev/null 2>&1
-  echo "== $image ($C)"
-  docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" "$image" \
-    --innodb-buffer-pool-size=64M --performance-schema=ON >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
+  # MariaDB images ship the client as `mariadb`, read MARIADB_ROOT_PASSWORD and start with the event
+  # scheduler OFF (MySQL 8 has it ON), so MariaDB gets --event-scheduler=ON.
+  case "$image" in
+    mariadb*|*/mariadb*)
+      FLAVOR=mariadb; export MPM_CLIENT=mariadb
+      ENV_ARGS=(-e MARIADB_ROOT_PASSWORD="$PW"); SRV_ARGS=(--event-scheduler=ON) ;;
+    *)
+      FLAVOR=mysql; export MPM_CLIENT=mysql
+      ENV_ARGS=(-e MYSQL_ROOT_PASSWORD="$PW"); SRV_ARGS=() ;;
+  esac
+  echo "== $image ($C) [$FLAVOR]"
+  docker run -d --name "$C" --memory 900m "${ENV_ARGS[@]}" "$image" \
+    --innodb-buffer-pool-size=64M --performance-schema=ON ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
 
   # The entrypoint runs a socket-only server first; wait for TCP on the real one.
   for _ in $(seq 1 120); do

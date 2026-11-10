@@ -18,9 +18,9 @@ WORK="$(mktemp -d)"
 mysql_as() {   # mysql_as USER PASSWORD ARGS...
   local u="$1" p="$2"; shift 2
   if [[ -n "${MPM_HOST:-}" ]]; then
-    MYSQL_PWD="$p" mysql -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"$u" "$@"
+    MYSQL_PWD="$p" "${MPM_CLIENT:-mysql}" -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"$u" "$@"
   else
-    docker exec -i -e MYSQL_PWD="$p" "$C" mysql -u"$u" "$@"   # socket: the host is then localhost
+    docker exec -i -e MYSQL_PWD="$p" "$C" "${MPM_CLIENT:-mysql}" -u"$u" "$@"   # socket: the host is then localhost
   fi
 }
 # app TIMESTAMP SQL: run SQL as the application user with the session clock fixed at TIMESTAMP.

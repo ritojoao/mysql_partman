@@ -27,7 +27,7 @@ Companion documents:
 4. **Observable.** Everything maintenance does or refuses to do is in `part_log`;
    status views are ready for exporters.
 5. **Portable.** MySQL 8.0, 8.4 LTS and the current innovation/LTS release;
-   RDS/Aurora and other managed services; MariaDB as a later, separate target.
+   RDS/Aurora and other managed services; MariaDB as a later, separate target (survey and porting plan: [mariadb.md](mariadb.md)).
 
 ## Non-goals
 
