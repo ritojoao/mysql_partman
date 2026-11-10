@@ -28,6 +28,9 @@ BEGIN
   DECLARE v_n, v_k, v_j, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
   DECLARE v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_ok, v_found BOOL;
+  DECLARE v_sn BIGINT;
+  DECLARE v_ts VARCHAR(64);
+  DECLARE v_dd VARCHAR(255);
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
@@ -47,8 +50,10 @@ BEGIN
   END IF;
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch
-    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch,
+         sub_partitions, partition_tablespace, partition_data_directory
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
+         v_sn, v_ts, v_dd
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
@@ -99,7 +104,7 @@ BEGIN
     IF v_k > v_maxrun THEN
       SET v_msg = CONCAT('partition ', v_name, ' needs ', v_k, ' pieces, more than max_partitions_per_run (',
                          v_maxrun, '); not split');
-    ELSEIF v_total + v_k - 1 > 8192 THEN
+    ELSEIF (v_total + v_k - 1) * COALESCE(v_sn, 1) > 8192 THEN
       SET v_msg = CONCAT('partition ', v_name, ' not split: the table would exceed 8192 partitions');
     ELSE
       SET v_msg = NULL;
@@ -122,11 +127,13 @@ BEGIN
           SET v_t_next = LEAST(_time_add(v_t_lo, (v_j + 1) * v_n, v_unit), v_t_hi);
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit)),
-                              ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')');
+                              ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
+                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit), v_sn, v_ts, v_dd));
         ELSE
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(CONCAT('p', v_i_lo + v_j * v_n)), ' VALUES LESS THAN (',
-                              LEAST(v_i_lo + (v_j + 1) * v_n, v_i_hi), ')');
+                              LEAST(v_i_lo + (v_j + 1) * v_n, v_i_hi), ')',
+                              _part_place(CONCAT('p', v_i_lo + v_j * v_n), v_sn, v_ts, v_dd));
         END IF;
         SET v_j = v_j + 1;
       END WHILE;

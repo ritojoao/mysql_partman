@@ -3,7 +3,7 @@
 Partition management for MySQL, in the spirit of PostgreSQL's
 [pg_partman](https://github.com/pgpartman/pg_partman).
 
-Status: version 0.6.0 (unreleased; 0.4.0 is the last release). Pure SQL (stored procedures and one EVENT), tested on
+Status: version 0.7.0 (unreleased; 0.4.0 is the last release). Pure SQL (stored procedures and one EVENT), tested on
 MySQL 8.0.39, 8.4 and the current `mysql:latest` image. Not used in production yet.
 
 ## Why
@@ -15,12 +15,14 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.6.0.sql
+mysql -u root -p < dist/mysql_partman--0.7.0.sql
 ```
+
+Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds five columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
 Upgrading from 0.5.0: apply `updates/mysql_partman--0.5.0--0.6.0.sql` first (it adds the
 `undo_in_progress`, `partition_data_in_progress` and `partition_data_position` columns to `part_config`;
-existing tables keep working unchanged), then the install file. The install file refuses to run on the 0.5.0 layout.
+existing tables keep working unchanged), then `updates/mysql_partman--0.6.0--0.7.0.sql`, then the install file. The install file refuses to run on the 0.5.0 and 0.6.0 layouts.
 
 Upgrading from 0.4.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and then `updates/mysql_partman--0.5.0--0.6.0.sql` (the first adds
 `partition_method`, `epoch`, `has_pmax` and `time_zone` to `part_config`; existing tables keep
@@ -376,7 +378,7 @@ premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
 create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
 10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, the least-privilege install and the archive dump tool, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0), `allow_copy`, `partition_data_proc`, `undo_partition` and `undo_partition_proc` (0.6.0). CI runs
+ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, the least-privilege install and the archive dump tool, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0), `allow_copy`, `partition_data_proc`, `undo_partition` and `undo_partition_proc` (0.6.0), HASH and KEY subpartitions and partition tablespaces (0.7.0). CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around

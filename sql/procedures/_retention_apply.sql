@@ -28,18 +28,21 @@ BEGIN
   DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
   DECLARE v_fq, v_afq, v_sql, v_drop, v_idx, v_msg TEXT;
   DECLARE v_t_cut DATETIME;
+  DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
 
-  SELECT table_schema, table_name, partition_type, partition_method, epoch, has_pmax
-    INTO v_schema, v_table, v_ptype, v_pm, v_epoch, v_haspmax
+  SELECT table_schema, table_name, partition_type, partition_method, epoch, has_pmax, sub_partitions
+    INTO v_schema, v_table, v_ptype, v_pm, v_epoch, v_haspmax, v_sn
     FROM part_config WHERE id = p_id;
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)),
       v_retention = p_retention, v_keep = p_keep, v_rschema = p_rschema,
       v_keepidx = p_keep_index, v_i_max = p_i_max;
 
   CALL _parse_interval(v_ptype, v_retention, v_rn, v_runit);
+  -- one row per partition: with subpartitions information_schema has one per subpartition
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
   -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
   SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
@@ -47,7 +50,7 @@ BEGIN
     SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_last
+                     AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                      -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                AND PARTITION_ORDINAL_POSITION <= v_last
@@ -57,7 +60,7 @@ BEGIN
     SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_last
+                     AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                AND PARTITION_ORDINAL_POSITION <= v_last
                               THEN CAST(PARTITION_DESCRIPTION AS SIGNED) + IF(v_pm = 'list_columns', 1, 0) END <= v_i_cut);
@@ -69,6 +72,11 @@ BEGIN
     IF NOT v_ok THEN
       SET v_failed = TRUE;
     END IF;
+  ELSEIF v_drop IS NOT NULL AND v_sn IS NOT NULL THEN
+    -- EXCHANGE PARTITION needs a partition without subpartitions: error 1734 on a subpartitioned table
+    SET v_failed = TRUE;
+    CALL _log(p_id, 'retention', 'error', NULL,
+              'retention_keep_table = 1 cannot work with subpartitions (EXCHANGE is refused); set it to 0');
   ELSEIF v_drop IS NOT NULL THEN
     -- EXCHANGE PARTITION is refused on a table with columns added or dropped INSTANT. The column
     -- TOTAL_ROW_VERSIONS exists from MySQL 8.0.29; INNODB_TABLES names partitions 'schema/table#p#name'.

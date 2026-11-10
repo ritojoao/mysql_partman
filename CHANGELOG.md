@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0
+
+Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install
+`dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
+to run twice. The new routine `_part_place` makes 61 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
+
+- Subpartitions: `create_partition` options `sub_partition_method` (`hash` or `key`), `sub_partition_expr` and
+  `sub_partitions`. Premake, retention by `DROP`, gap fill, manual create and drop, `partition_data_proc`,
+  `undo_partition`, `undo_partition_proc` and the definition dump work on them. Adoption of an already
+  subpartitioned table reads the method and count from the table; `LINEAR` variants are refused.
+- The 8192 limit counts subpartitions everywhere; `status.partitions_left` too. `partitions` and `status` show one
+  row per partition with rows and sizes summed over its subpartitions.
+- `retention_keep_table = 1` is refused on subpartitioned tables (`EXCHANGE` fails there): at registration, in
+  `drop_partition_time` and `drop_partition_id`, and as a logged retention error in maintenance.
+- `partition_tablespace` and `partition_data_directory` options: `TABLESPACE` and `DATA DIRECTORY` on new partitions.
+- `part_config` gets `sub_partition_method`, `sub_partition_expr`, `sub_partitions`, `partition_tablespace`,
+  `partition_data_directory`.
+- New tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-adopt`, `test-subpart-id`, `test-tablespace`;
+  `tests/shell/test-upgrade.sh` covers 0.6.0 to 0.7.0.
+
 ## 0.6.0
 
 Table change: apply `updates/mysql_partman--0.5.0--0.6.0.sql` to a 0.5.0 install, then install

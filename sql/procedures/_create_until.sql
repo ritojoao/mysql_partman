@@ -28,6 +28,9 @@ proc: BEGIN
   DECLARE v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_ok BOOL;
   DECLARE v_haspmax TINYINT;
+  DECLARE v_sn BIGINT;
+  DECLARE v_ts VARCHAR(64);
+  DECLARE v_dd VARCHAR(255);
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -38,8 +41,10 @@ proc: BEGIN
 
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax
-    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax,
+         sub_partitions, partition_tablespace, partition_data_directory
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
+         v_sn, v_ts, v_dd
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -81,8 +86,8 @@ proc: BEGIN
   IF v_k > v_maxrun AND NOT p_bulk THEN
     CALL _fail(CONCAT(v_k, ' partitions needed, more than max_partitions_per_run (', v_maxrun, '); nothing created'));
   END IF;
-  IF v_nparts + v_k > 8192 THEN
-    CALL _fail(CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, '); nothing created'));
+  IF (v_nparts + v_k) * COALESCE(v_sn, 1) > 8192 THEN
+    CALL _fail(CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, IF(v_sn IS NULL, '', CONCAT(', ', v_sn, ' subpartitions each')), '); nothing created'));
   END IF;
 
   -- Splitting pmax copies its rows: refuse when there are more than maintenance would repair.
@@ -107,12 +112,14 @@ proc: BEGIN
         SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
             v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
-                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), '), ');
+                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
-                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
-                               CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
+                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
+                               CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
+                            _part_place(CONCAT('p', v_i_lo), v_sn, v_ts, v_dd), ', ');
       END IF;
       SET v_j = v_j + 1;
     END WHILE;
@@ -120,7 +127,7 @@ proc: BEGIN
 
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                         'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd), ')');
     ELSE
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
     END IF;

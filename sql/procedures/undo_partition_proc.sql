@@ -130,7 +130,8 @@ BEGIN
   IF NOT v_empty THEN
     parts: LOOP
       SET v_part = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
-                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = v_ord);
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = v_ord
+                       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
       IF v_part IS NULL THEN
         LEAVE parts;
       END IF;
@@ -158,7 +159,8 @@ BEGIN
       END LOOP moves;
       -- the partition is empty: drop it, except the last one (a table cannot have none) or when kept
       IF NOT v_keep AND (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                          WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL) > 1 THEN
+                          WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                            AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)) > 1 THEN
         CALL _exec(v_id, 'undo', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part)), FALSE, v_ok, v_msg);
         IF NOT v_ok THEN
           CALL _fail(v_msg);

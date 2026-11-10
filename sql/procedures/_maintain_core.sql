@@ -33,15 +33,20 @@ proc: BEGIN
   DECLARE v_too_many, v_ok, v_blocked, v_created, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
   DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
+  DECLARE v_sn BIGINT;
+  DECLARE v_ts VARCHAR(64);
+  DECLARE v_dd VARCHAR(255);
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
-         pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax
+         pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax,
+         sub_partitions, partition_tablespace, partition_data_directory
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
          v_offset, v_infinite, v_anp,
-         v_pmax_limit, v_trx, v_keepidx, v_haspmax
+         v_pmax_limit, v_trx, v_keepidx, v_haspmax,
+         v_sn, v_ts, v_dd
     FROM part_config WHERE id = p_id;
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
@@ -51,16 +56,18 @@ proc: BEGIN
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
 
   -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE); without pmax (has_pmax = 0): ..., <last>
+  -- With subpartitions information_schema has one row per subpartition: the filter keeps one row per partition.
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
   SET v_last_name = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                       ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1);
   SET v_last_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                       ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1);
   SET v_prev_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                       ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1 OFFSET 1);
   IF NOT v_haspmax THEN
     -- the last partition holds the highest bound; a LIST layout is read by value, not by position
@@ -68,7 +75,8 @@ proc: BEGIN
                          (SELECT CAST(MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                                THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS CHAR)
                             FROM information_schema.PARTITIONS
-                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL),
+                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                             AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)),
                          v_last_desc);
   END IF;
   IF (v_haspmax AND (v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE'))
@@ -168,7 +176,8 @@ proc: BEGIN
         LEAVE grow;
       END IF;
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
-                          _time_to_bound(_time_add(v_t_last, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), '), ');
+                          _time_to_bound(_time_add(v_t_last, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), ')',
+                          _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
@@ -191,8 +200,9 @@ proc: BEGIN
         LEAVE grow;
       END IF;
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
-                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
-                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
+                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
+                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
+                          _part_place(CONCAT('p', v_i_lo), v_sn, v_ts, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
   END IF;
@@ -203,13 +213,14 @@ proc: BEGIN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('more than max_partitions_per_run (', v_maxrun, ') partitions needed; nothing created. ',
                      'Check pmax for bad rows or raise the limit.'));
-  ELSEIF v_nparts + v_k > 8192 THEN
+  ELSEIF (v_nparts + v_k) * COALESCE(v_sn, 1) > 8192 THEN
     CALL _log(p_id, 'premake', 'alert', NULL,
-              CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, '); nothing created'));
+              CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, IF(v_sn IS NULL, '', CONCAT(', ', v_sn, ' subpartitions each')),
+                     '); nothing created'));
   ELSEIF v_k > 0 THEN
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                         'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd), ')');
     ELSE
       -- no pmax: the new partitions are appended (v_list ends with ', ')
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
@@ -244,7 +255,7 @@ proc: BEGIN
     IF v_cur > 1 THEN
       SET v_aname = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
                       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                        AND PARTITION_ORDINAL_POSITION = v_cur - 1);
+                        AND PARTITION_ORDINAL_POSITION = v_cur - 1 AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
     END IF;
     IF v_aname IS NOT NULL THEN
       CALL _exec(p_id, 'analyze', CONCAT('ALTER TABLE ', v_fq, ' ANALYZE PARTITION ', _qi(v_aname)),

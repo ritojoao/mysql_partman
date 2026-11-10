@@ -20,6 +20,7 @@ BEGIN
   DECLARE v_keep, v_keepidx TINYINT;
   DECLARE v_lwt INT UNSIGNED;
   DECLARE v_n, v_i_max, v_base BIGINT;
+  DECLARE v_sn BIGINT;
   DECLARE v_failed BOOL DEFAULT FALSE;
   DECLARE v_msg TEXT;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -40,8 +41,8 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SELECT table_schema, table_name, control_column, partition_type, retention, retention_keep_table,
-         retention_keep_index, retention_schema, lock_wait_timeout
-    INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt
+         retention_keep_index, retention_schema, lock_wait_timeout, sub_partitions
+    INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt, v_sn
     FROM part_config WHERE id = v_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use drop_partition_', v_ptype));
@@ -53,6 +54,9 @@ BEGIN
   CALL _parse_interval(v_ptype, v_retention, v_n, v_unit);
   SET v_keep = COALESCE(p_keep_table, v_keep),
       v_rschema = COALESCE(NULLIF(p_retention_schema, ''), v_cschema);
+  IF v_keep = 1 AND v_sn IS NOT NULL THEN
+    CALL _fail('p_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; pass 0');
+  END IF;
   IF v_keep = 1 AND v_rschema IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = v_rschema) THEN
     CALL _fail(CONCAT('schema does not exist: ', v_rschema));
