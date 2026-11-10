@@ -10,7 +10,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 read -r -a IMAGES <<< "${MPM_IMAGES:-mysql:8.0.39 mysql:8.4 mysql:latest}"
 export PW=mpm-test
 TOTAL_FAIL=0

@@ -25,7 +25,8 @@ jobs:
       - name: shellcheck
         run: |
           shopt -s nullglob
-          shellcheck -S warning build.sh tests/*.sh tests/shell/*.sh bin/*.sh
+          # SC2034 (unused variable) is off: the tests set variables that the sourced tests/lib.sh reads.
+          shellcheck -S warning -e SC2034 build.sh tests/*.sh tests/shell/*.sh bin/*.sh
 
   test:
     needs: static

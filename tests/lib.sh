@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Helpers for tests/run.sh, tests/run-local.sh and tests/shell/test-*.sh.
 # Expects $PW, and either $C (container name: docker exec) or $MPM_HOST, $MPM_PORT, $MPM_USER
 # (an existing server reached with the local mysql client; set by run-local.sh).

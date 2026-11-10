@@ -6,7 +6,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 export MPM_HOST=127.0.0.1 MPM_PORT=3306 MPM_USER=root PW=""
 usage() { echo "usage: tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]" >&2; exit 2; }
 while getopts "h:P:u:p:" opt; do
