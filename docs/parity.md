@@ -46,7 +46,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `calculate_time_partition_info` | internal `_time_*` helpers | done |
 | `check_control_type` | `control_type` column and the type checks in `create_partition` | done |
 | `check_name_length` | archive names cut to 64 characters with an 8-hex hash | done |
-| `partman_safe_obj_name` | `_qi` quoting and `'schema.table'` parsing | partial: tests for odd identifiers exist (`test-odd-identifiers`, `test-mixed-case-names`); a dot or a backtick in a name is a known limitation and is refused (0.7.0 notes) |
+| `partman_safe_obj_name` | `_qi` quoting and the `_split_name` parser for `'schema.table'` | done: quoted names may hold dots and backticks (`test-split-name`, `test-odd-identifiers`, `test-mixed-case-names`) |
 | `util_uuid7_time` | option `uuid: "v7"` on `BINARY(16)` or text, and `"v1"` on `BINARY(16)` | done (0.7.0 for text v7 and v1); the `BINARY(16)` v7 is experimental |
 | `check_subpart_sameconfig`, `apply_cluster`, `apply_privileges`, `autovacuum_off`, `autovacuum_reset`, `inherit_parent_properties`, `inherit_replica_identity`, `inherit_template_properties` | none | not planned: one subpartition definition per table, InnoDB is clustered, no autovacuum, partitions share definition and privileges, no replica identity or template |
 
@@ -110,7 +110,7 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 | seconds interval (`test_manual/test-time-30sec`) | `test-interval-second` | none |
 | id | `test-id-10`, `-1000000`, `-bigint`, `-offset`, `-gap-fill`, `-list`, `-retention` | none |
 | epoch | `test-time-epoch-seconds/milliseconds/microseconds/nanoseconds`, `test-adopt-epoch` | none |
-| uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-datetime-string` | no subpartitions on text or uuid columns |
+| uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-datetime-string`, `test-subpart-text-uuid` | only HASH subpartitions are covered on text and uuid columns |
 | sub-partition | `test-subpart-hash`, `-key`, `-adopt`, `-id` | time-in-time and time-in-id: not planned |
 | undo | `test-undo-partition-time`, `test-undo-partition-id` | none |
 | procedures | `test-partition-data-source-time/id`, `-pmax`, `-resume`, `-order`, `test-run-maintenance-proc` | async: not planned |
