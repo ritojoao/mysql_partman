@@ -4,7 +4,8 @@
 #   MPM_IMAGES="mysql:8.4" tests/run.sh           # pick images
 #   MPM_TESTS="tests/test-time-*.sql" tests/run.sh  # pick SQL files (shell tests then skipped)
 #   MPM_SHELL="tests/shell/test-*.sh" ...         # pick shell tests (default: all, unless MPM_TESTS is set)
-# Containers are named mpm-<image> and removed at the end. See docs/testing.md.
+#   MPM_TAG=ops tests/run.sh                      # container mpm-<image>-ops, so two suites can run side by side
+# Containers are named mpm-<image>[-<tag>] and removed at the end. See docs/testing.md.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,7 +24,7 @@ cleanup() { if [[ -n "${C:-}" ]]; then docker rm -fv "$C" >/dev/null 2>&1; fi; r
 trap cleanup EXIT
 
 for image in "${IMAGES[@]}"; do
-  C="mpm-$(echo "$image" | tr ':./' '---')"
+  C="mpm-$(echo "$image" | tr ':./' '---')${MPM_TAG:+-$MPM_TAG}"
   docker rm -fv "$C" >/dev/null 2>&1
   echo "== $image ($C)"
   docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" "$image" \

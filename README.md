@@ -39,6 +39,10 @@ Remove everything with `DROP DATABASE partman;`.
 
 The routines run as their definer (the user that installed them), so that user
 needs `ALTER`, `CREATE`, `DROP` and `SELECT` on the managed tables.
+To keep root out of it, `bin/create_definer.sql` creates a least-privilege owner account
+(no `SUPER`, `FILE` or `GRANT OPTION`) and `./build.sh --definer 'partman_owner@localhost'`
+builds the install file for it; callers then need only `EXECUTE ON partman.*`.
+See [Scripts in the reference](docs/mysql_partman.md#scripts).
 
 ## Usage
 
@@ -220,6 +224,11 @@ partition also has rows is never overwritten: retention logs an error for that p
 goes on. Tables with columns added by `ALGORITHM=INSTANT` cannot use `EXCHANGE`: retention logs
 an `alert` and is skipped (premake continues) until the table is rebuilt.
 
+`bin/dump_partition.sh SCHEMA.TABLE` dumps one archive table with `mysqldump`, writes a SHA-256
+file, verifies the dump (checksum, row count against the table) and, with `--drop`, drops the table
+only after the verification passed. It refuses tables that are still partitioned or managed, never
+takes a password on the command line, and has `--dry-run`. See [Scripts in the reference](docs/mysql_partman.md#scripts).
+
 ### Settings
 
 All per table, in `partman.part_config`:
@@ -300,7 +309,7 @@ The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
 ## Tests
 
 The suite needs Docker and starts one container per image, one at a time
-(about 900 MB each), named `mpm-<image>`, and removes it at the end:
+(about 900 MB each), named `mpm-<image>` (`mpm-<image>-<tag>` with `MPM_TAG=<tag>`, so two suites can run side by side), and removes it at the end:
 
 ```bash
 tests/run.sh
@@ -319,7 +328,7 @@ premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
 create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
 10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0). CI runs
+ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, the least-privilege install and the archive dump tool (0.8.0), and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0). CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around
