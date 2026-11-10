@@ -11,18 +11,28 @@ Only the latest release gets fixes.
 ## What mysql_partman runs, and as whom
 
 mysql_partman is stored procedures, functions, views and one event in the `partman` schema. It runs
-`ALTER TABLE ... REORGANIZE / DROP / EXCHANGE PARTITION`, `CREATE TABLE ... LIKE`, `ANALYZE TABLE`
-and reads `information_schema` and `performance_schema`.
+`ALTER TABLE ... PARTITION BY / REORGANIZE / ADD / DROP / EXCHANGE PARTITION`, `ALTER TABLE ... ANALYZE
+PARTITION`, `ALTER TABLE ... REMOVE PARTITIONING` and `DROP INDEX` on archive tables, `CREATE TABLE ... LIKE`,
+`ANALYZE TABLE`, and `SELECT` on the managed tables (`MAX(control column)`, and a bounded `COUNT` of `pmax`).
+It reads `information_schema` and `performance_schema`, and writes `partman.part_log`.
 
-- Routines are `SQL SECURITY DEFINER`: they run with the privileges of the account that installed
-  them, whoever calls them. Install with a dedicated account (`./build.sh --definer 'partman@localhost'`)
-  that has only what maintenance needs, not with `root`.
+- The functions, procedures and views carry no `SQL SECURITY` clause, so MySQL gives them the default,
+  `SQL SECURITY DEFINER`: they run with the privileges of the definer, whoever calls them. The event
+  runs as its definer too. Without `--definer` the definer is the account that ran the install file;
+  `./build.sh --definer 'partman@localhost'` writes that account into every routine, event and view
+  instead (`dist/` is built without it). Use a dedicated account that has only what maintenance needs
+  (see [Privileges](docs/architecture.md#privileges)), not `root`.
+- `--definer` naming another account than the one that runs the install file needs `SET_USER_ID`
+  (or `SUPER`) for that account. Without it, install as the definer itself.
 - Anyone with `EXECUTE` on a `partman` procedure acts with the definer's privileges on every table the
   definer can alter. Grant `EXECUTE` on `partman` only to administrators.
 - Anyone who can write `partman.part_config` decides which tables are maintained and which partitions
   are dropped by retention. Treat `INSERT`/`UPDATE` on it as the right to drop data.
 - `retention_keep_table = 0` drops partitions for good. The default is 1 (archive by `EXCHANGE`).
-- Nothing needs `SUPER`, `SYSTEM_VARIABLES_ADMIN` or `SET GLOBAL`.
+- Nothing in the code needs `SUPER`, `SYSTEM_VARIABLES_ADMIN` or `SET GLOBAL`. The functions declare
+  `DETERMINISTIC`, `NO SQL` or `READS SQL DATA`, so creating them works with the binary log on and
+  `log_bin_trust_function_creators = 0`.
+- A locked definer account still runs its routines and events; dropping it breaks them.
 
 ## Identifiers and dynamic SQL
 

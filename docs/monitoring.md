@@ -8,12 +8,14 @@ tables. Row counts are the estimates of `information_schema`.
 
 | failure | effect | signal |
 |---|---|---|
-| maintenance stopped (event scheduler off, event disabled, account locked) | no new partitions; rows start landing in `pmax` | `seconds_since_last_run` grows |
+| maintenance stopped (event scheduler off, event disabled, definer account dropped or without privileges, server read only) | no new partitions; rows start landing in `pmax` | `seconds_since_last_run` grows |
 | maintenance runs and fails | same, for one table | `last_status = 'error'`, `errors_24h > 0` |
 | premake too small for the insert rate | rows in `pmax` before the next run | `premade < premake`, `pmax_rows_estimate > 0` |
 | rows in `pmax` | next split copies them; above `pmax_repair_max_rows` it is refused | `pmax_rows_estimate > 0`, `alerts_24h > 0` |
-| retention blocked (instant columns, archive conflict, long transaction) | table grows | `alerts_24h > 0`, oldest partition older than the retention |
-| partition count near the limit | `ALTER TABLE` fails at 8192 | `partitions_left` small |
+| retention blocked by instant columns | table grows | `alerts_24h > 0`, oldest partition older than the retention |
+| retention blocked by an archive table that already holds rows, or a failed `EXCHANGE` or `DROP` | table grows | `errors_24h > 0`, `maintenance_last_run` is `NULL` |
+| a transaction older than `long_trx_threshold` holds a metadata lock on the table | the whole table is skipped (no premake, no retention); the run goes on with the next table | a `skipped` row in `part_log`; `seconds_since_last_run` grows; not counted in `errors_24h` or `alerts_24h` |
+| partition count near the limit | maintenance refuses to create partitions that would pass 8192 and logs an alert | `partitions_left` small, `alerts_24h > 0` |
 
 ## Queries
 
@@ -52,6 +54,19 @@ SELECT l.logged_at, c.table_schema, c.table_name, l.action, l.status, l.message
  WHERE l.status IN ('error', 'alert') AND l.logged_at > NOW() - INTERVAL 1 DAY
  ORDER BY l.logged_at DESC;
 ```
+
+Tables skipped, or runs skipped, in the last day (`skipped`: read-only server or a long transaction;
+`skip`: another run held the lock). A read-only skip is logged without a table, so `config_id` is `NULL`:
+
+```sql
+SELECT l.logged_at, l.table_schema, l.table_name, l.status, l.message
+  FROM partman.part_log AS l
+ WHERE l.status IN ('skip', 'skipped') AND l.logged_at > NOW() - INTERVAL 1 DAY
+ ORDER BY l.logged_at DESC;
+```
+
+`status.last_status` ranks `ok`, `dry_run`, `skip`, `retry`, `alert`, `error`. It does not know `skipped`:
+a table whose latest run only logged `skipped` shows `last_status = NULL`. Use the query above for those.
 
 Size per partition:
 
