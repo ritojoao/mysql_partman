@@ -46,6 +46,11 @@ BEGIN
   DECLARE v_start_t, v_t_first, v_t_ref, v_t_target DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_sm VARCHAR(8);
+  DECLARE v_sx, v_dd VARCHAR(255);
+  DECLARE v_ts VARCHAR(64);
+  DECLARE v_sn BIGINT;
+  DECLARE v_kt_set TINYINT DEFAULT 0;
 
   SET @partman_run_id = NULL;
   IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
@@ -161,7 +166,8 @@ BEGIN
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
       IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
-                           'retention_schema', 'maintenance_order') THEN
+                           'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
+                           'partition_tablespace', 'partition_data_directory') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
@@ -298,6 +304,68 @@ BEGIN
     END IF;
   END IF;
 
+  -- Options sub_partition_method, sub_partition_expr, sub_partitions: SUBPARTITION BY HASH(expr) | KEY(columns)
+  -- SUBPARTITIONS n. All three or none. Not for a table that is already partitioned (checked below).
+  IF p_options IS NOT NULL AND (JSON_CONTAINS_PATH(p_options, 'one', '$.sub_partition_method')
+                             OR JSON_CONTAINS_PATH(p_options, 'one', '$.sub_partition_expr')
+                             OR JSON_CONTAINS_PATH(p_options, 'one', '$.sub_partitions')) THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.sub_partition_method'), v_jt = JSON_TYPE(v_val);
+    IF v_jt IS NULL OR v_jt <> 'STRING' OR LOWER(JSON_UNQUOTE(v_val)) NOT IN ('hash', 'key') THEN
+      CALL _fail('option sub_partition_method must be "hash" or "key" (the only subpartitioning MySQL has)');
+    END IF;
+    SET v_sm = LOWER(JSON_UNQUOTE(v_val));
+    SET v_val = JSON_EXTRACT(p_options, '$.sub_partition_expr'), v_jt = JSON_TYPE(v_val);
+    IF v_jt IS NULL OR v_jt <> 'STRING' OR CHAR_LENGTH(TRIM(JSON_UNQUOTE(v_val))) NOT BETWEEN 1 AND 255 THEN
+      CALL _fail('option sub_partition_expr must be a string: an expression for hash, column names for key');
+    END IF;
+    SET v_sx = TRIM(JSON_UNQUOTE(v_val));
+    SET v_val = JSON_EXTRACT(p_options, '$.sub_partitions'), v_jt = JSON_TYPE(v_val);
+    IF v_jt IS NULL OR v_jt <> 'INTEGER' OR CAST(v_val AS SIGNED) NOT BETWEEN 1 AND 1024 THEN
+      CALL _fail('option sub_partitions must be an integer from 1 to 1024');
+    END IF;
+    SET v_sn = CAST(v_val AS SIGNED);
+    IF v_sm = 'hash' THEN
+      IF v_sx NOT REGEXP '^[A-Za-z0-9_ (),+*/%.`-]+$' THEN
+        CALL _fail('option sub_partition_expr: only column names, numbers, operators and functions are accepted');
+      END IF;
+    ELSE
+      -- a list of columns: each must exist, and is quoted
+      SET v_list = '', v_i = 1;
+      WHILE v_i <= CHAR_LENGTH(v_sx) - CHAR_LENGTH(REPLACE(v_sx, ',', '')) + 1 DO
+        SET v_key = TRIM(BOTH '`' FROM TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(v_sx, ',', v_i), ',', -1)));
+        IF NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = v_key) THEN
+          CALL _fail(CONCAT('option sub_partition_expr: column not found: ', LEFT(v_key, 40)));
+        END IF;
+        SET v_list = CONCAT(v_list, IF(v_i > 1, ', ', ''), _qi(v_key)), v_i = v_i + 1;
+      END WHILE;
+      SET v_sx = v_list, v_list = '';
+    END IF;
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.partition_tablespace') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.partition_tablespace'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) BETWEEN 1 AND 64 THEN
+      SET v_ts = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option partition_tablespace must be a tablespace name of 1 to 64 characters, or null');
+    END IF;
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.partition_data_directory') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.partition_data_directory'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) BETWEEN 1 AND 255 THEN
+      SET v_dd = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option partition_data_directory must be an absolute directory path, or null');
+    END IF;
+  END IF;
+  SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
+  IF v_sn IS NOT NULL THEN
+    IF v_kt_set AND v_keep_table = 1 THEN
+      CALL _fail('retention_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; use false');
+    END IF;
+    SET v_keep_table = 0;
+  END IF;
+
   IF EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS
               WHERE (CONSTRAINT_SCHEMA = v_schema AND TABLE_NAME = v_table)
                  OR (UNIQUE_CONSTRAINT_SCHEMA = v_schema AND REFERENCED_TABLE_NAME = v_table)) THEN
@@ -347,11 +415,13 @@ BEGIN
           v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit), COALESCE(_time_floor(v_max_t, v_n, v_unit), v_t_first)),
           v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
       WHILE _time_add(v_t_first, v_k * v_n, v_unit) < v_t_target DO
-        IF v_k >= 8191 THEN
-          CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
+        IF (v_k + 1 + v_haspmax) * COALESCE(v_sn, 1) > 8192 THEN
+          CALL _fail(IF(v_sn IS NULL, 'more than 8191 partitions would be created; use a later start_partition or a longer interval',
+                        'more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval'));
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit)),
-                            ' VALUES LESS THAN (', _time_to_bound(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), '), ');
+                            ' VALUES LESS THAN (', _time_to_bound(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), ')',
+                            _part_place(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit), v_sn, v_ts, v_dd), ', ');
         SET v_k = v_k + 1;
       END WHILE;
     ELSE
@@ -361,12 +431,14 @@ BEGIN
           v_i_ref = GREATEST(v_i_first, v_i_cur),
           v_i_target = v_i_ref + (v_premake + 1) * v_n;
       WHILE v_i_first + v_k * v_n < v_i_target DO
-        IF v_k >= 8191 THEN
-          CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
+        IF (v_k + 1 + v_haspmax) * COALESCE(v_sn, 1) > 8192 THEN
+          CALL _fail(IF(v_sn IS NULL, 'more than 8191 partitions would be created; use a later start_partition or a longer interval',
+                        'more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval'));
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_first + v_k * v_n)),
-                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_first + v_k * v_n, '), '),
-                               CONCAT(' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, '), ')));
+                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_first + v_k * v_n, ')'),
+                               CONCAT(' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, ')')),
+                            _part_place(CONCAT('p', v_i_first + v_k * v_n), v_sn, v_ts, v_dd), ', ');
         SET v_k = v_k + 1;
       END WHILE;
     END IF;
@@ -375,10 +447,13 @@ BEGIN
                              partition_method, epoch, has_pmax, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
-                             automatic_maintenance, maintenance_order)
+                             automatic_maintenance, maintenance_order,
+                             sub_partition_method, sub_partition_expr, sub_partitions,
+                             partition_tablespace, partition_data_directory)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
-            v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
+            v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
+            v_sm, v_sx, v_sn, v_ts, v_dd);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -388,8 +463,9 @@ BEGIN
                           IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')')
                  WHEN 'list_columns' THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
                  ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by, ' (',
-                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)'),
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by,
+                       IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', v_sx, ') SUBPARTITIONS ', v_sn)), ' (',
+                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd)),
                           LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
@@ -422,6 +498,28 @@ BEGIN
     IF v_has_start THEN
       CALL _fail('option start_partition cannot be used on a table that is already partitioned');
     END IF;
+    IF v_sn IS NOT NULL THEN
+      CALL _fail('sub_partition options are for a new layout; an adopted table keeps the subpartitioning it has');
+    END IF;
+    -- Subpartitions of an adopted table are read, not chosen: HASH or KEY (not LINEAR), the same count everywhere.
+    SELECT MAX(SUBPARTITION_METHOD), MAX(SUBPARTITION_EXPRESSION) INTO v_apm, v_sx
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
+    IF v_apm IS NOT NULL THEN
+      IF v_apm NOT IN ('HASH', 'KEY') THEN
+        CALL _fail(CONCAT('subpartitioning ', LEFT(v_apm, 20), ' is not supported; HASH and KEY are'));
+      END IF;
+      SET v_sm = LOWER(v_apm);
+      SET v_sn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1);
+      IF v_kt_set AND v_keep_table = 1 THEN
+        CALL _fail('retention_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; use false');
+      END IF;
+      SET v_keep_table = 0;
+    ELSE
+      SET v_sx = NULL;
+    END IF;
+    SET v_apm = NULL;
     -- The expression, in a normal form: lower case, no backticks, no blanks.
     SET v_ne = LOWER(REPLACE(REPLACE(REPLACE(REPLACE(v_expr, '`', ''), ' ', ''), CHAR(9), ''), CHAR(10), '')),
         v_nc = LOWER(REPLACE(REPLACE(v_col, '`', ''), ' ', ''));
@@ -471,15 +569,18 @@ BEGIN
     END IF;
 
     SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
     SELECT PARTITION_NAME, PARTITION_DESCRIPTION INTO v_last_name, v_last_desc
       FROM information_schema.PARTITIONS
      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1;
     IF v_pm = 'list_columns' THEN
       -- one integer per partition
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
                        AND PARTITION_DESCRIPTION NOT REGEXP '^-?[0-9]{1,18}$');
       IF v_nparts < 1 OR v_badn > 0 THEN
         CALL _fail('a LIST COLUMNS layout is adopted only when every partition holds exactly one integer value, VALUES IN (id)');
@@ -505,10 +606,13 @@ BEGIN
                              partition_method, epoch, has_pmax, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
-                             automatic_maintenance, maintenance_order)
+                             automatic_maintenance, maintenance_order,
+                             sub_partition_method, sub_partition_expr, sub_partitions,
+                             partition_tablespace, partition_data_directory)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
-            v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
+            v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
+            v_sm, v_sx, v_sn, v_ts, v_dd);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, NULL, FALSE);

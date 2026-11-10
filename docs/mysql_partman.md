@@ -137,6 +137,8 @@ Options:
 | `list` | false | `true` (*since 0.5.0*), id columns with interval `'1'` only: `LIST COLUMNS(col)`, one partition per id value, no catch-all; see [LIST layouts](#list-layouts). Cannot be combined with `"pmax": true` |
 | `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). The only accepted value is `"v7"`; not with `epoch` or `list` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
+| `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
+| `partition_tablespace`, `partition_data_directory` | none | placement of new partitions (*since 0.7.0*); see [Tablespace and data directory](#tablespace-and-data-directory) |
 
 ### Supported control columns
 
@@ -280,18 +282,61 @@ and the manual procedures work as for `DATETIME`; `p_until` of `create_partition
 Capacity: values up to the year 2100 are 4102444800 seconds, so `INT` (signed) is too small even for
 seconds; `INT UNSIGNED` holds seconds, `BIGINT` holds every unit (nanoseconds up to the year 2262).
 
-### create_sub_parent
+### Subpartitions
 
-*Since 0.7.0.*
+*Since 0.7.0.* There is no separate procedure: `create_partition` takes three options, all or none.
 
 ```sql
-CALL partman.create_sub_parent(p_table, p_method, p_expr, p_count);
+CALL partman.create_partition('app.events', 'created_at', '1 day',
+  '{"premake": 4, "sub_partition_method": "hash", "sub_partition_expr": "id", "sub_partitions": 8}');
 ```
 
-Adds `SUBPARTITION BY HASH(expr)` or `KEY(columns)` with `p_count` subpartitions
-to a managed table. MySQL allows only these two methods and one level. On a
-non-empty table this is a blocking copy and needs `allow_copy`. The 8192 limit
-counts subpartitions, so the usable number of partitions is `8192 / p_count`.
+| option | meaning |
+|---|---|
+| `sub_partition_method` | `"hash"` or `"key"`; MySQL allows only these two, one level, and the same count in every partition. `LINEAR` variants are not supported |
+| `sub_partition_expr` | `hash`: an expression of columns, digits, `( ) , + - * / %` and spaces (`"id"`, `"id MOD 8"`). `key`: a column list (`"id"`, `"a,b"`; each column must exist) |
+| `sub_partitions` | integer 1 to 1024 |
+
+The subpartitions take MySQL's default names (`<partition>sp0`, `<partition>sp1`, ...). Everything the manager does
+to a partition it does to its subpartitions: premake (`REORGANIZE` of `pmax`, or `ADD PARTITION` without it),
+retention by `DROP`, gap fill, `create_partition_time`, `create_partition_id`, `drop_partition_time`,
+`drop_partition_id`, `partition_data_proc`, `undo_partition`, `undo_partition_proc`, the dump.
+
+- The 8192 limit counts subpartitions: `(partitions) * sub_partitions`. `status.partitions_left` and the
+  checks in `create_partition`, maintenance, `create_partition_*` and gap fill use that count.
+- `show_partitions`, `partitions` and `status` show one row per partition. `table_rows`, `data_bytes` and
+  `index_bytes` are the sums over its subpartitions, and `status.partitions` does not count subpartitions.
+- **`retention_keep_table = 1` is refused.** `EXCHANGE PARTITION` fails on a subpartitioned partition (error 1734).
+  `create_partition` refuses an explicit `retention_keep_table: true` ("partman: retention_keep_table needs
+  EXCHANGE, which MySQL refuses on subpartitions; use false"), the default for such tables is 0,
+  `drop_partition_time` and `drop_partition_id` refuse `p_keep_table = 1`, and maintenance logs an error in
+  `part_log` (action `retention`) when the setting was changed to 1 by hand, dropping nothing. To keep old data,
+  dump it first (`bin/dump_partition.sh` works on a table, so use a plain copy) or raise `retention`.
+- **Adoption.** `create_parent` / `create_partition` on a table that is already `SUBPARTITION BY HASH|KEY`
+  reads the method, expression and count from `information_schema` and records them. The three options are
+  refused in that call (the table is the source of truth), `LINEAR` subpartitioning is refused, and so is a
+  layout where partitions have different counts.
+- `dump_partitioned_table_definition` writes `SUBPARTITION BY <method>(expr) SUBPARTITIONS n` in the
+  `partition_by` statement and no `sub_partition_*` option in the `create_partition` call; apply the first, and the
+  second adopts the table.
+- The `part_config` columns `sub_partition_method`, `sub_partition_expr` and `sub_partitions` hold the layout.
+  Do not edit them.
+
+### Tablespace and data directory
+
+*Since 0.7.0.* Two options place the partitions created from then on, by the manager or by hand with
+`create_partition_*`:
+
+| option | meaning |
+|---|---|
+| `partition_tablespace` | `TABLESPACE = <name>` on every new partition (and subpartition), `pmax` included; the tablespace must exist |
+| `partition_data_directory` | `DATA DIRECTORY = '<path>'` on every new partition; the path must be listed in `innodb_directories` |
+
+Partitions that exist keep their placement. With subpartitions the options are written on explicit
+`SUBPARTITION` definitions (`<partition>sp0 ... spN-1`, the default names). Both options are stored in
+`part_config` (`partition_tablespace`, `partition_data_directory`), can be changed with `UPDATE`, and the dump
+carries them in the `create_partition` options. `DATA DIRECTORY` and `TABLESPACE` cannot be combined by MySQL
+for the same partition; MySQL's error is passed through.
 
 ### create_partition_time, create_partition_id
 
@@ -715,7 +760,8 @@ One row per managed table.
 | `lock_retries` | INT | 3 | 0.1.0 | |
 | `lock_retry_sleep` | INT | 2 | 0.1.0 | seconds |
 | `long_trx_threshold` | INT | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
-| `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | | NULL | 0.7.0 | |
+| `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | VARCHAR(8), VARCHAR(255), INT UNSIGNED | NULL | 0.7.0 | subpartitioning; see [Subpartitions](#subpartitions) |
+| `partition_tablespace`, `partition_data_directory` | VARCHAR(64), VARCHAR(255) | NULL | 0.7.0 | placement of new partitions |
 | `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_position` | JSON | NULL | 0.6.0 | |

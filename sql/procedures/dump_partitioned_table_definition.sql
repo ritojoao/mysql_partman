@@ -8,9 +8,12 @@ DELIMITER $$
 --                   (TIMESTAMP, TO_DAYS, TO_SECONDS, YEAR tables: PARTITION BY RANGE (<the stored expression>) with
 --                   integer bounds; LIST tables: PARTITION BY LIST COLUMNS(`col`) (PARTITION `p5` VALUES IN (5), ...))
 --                   with the bounds as stored; append it to the CREATE TABLE or run it after ALTER TABLE <t>
+--                   (a subpartitioned table: ... SUBPARTITION BY HASH(expr) SUBPARTITIONS n (...); the subpartitions
+--                   take their default names, and TABLESPACE and DATA DIRECTORY of single partitions are not part of it)
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
 --                   the options that are not the default (premake at least 1, as create_partition requires);
---                   no start_partition: run it on a table already carrying the PARTITION BY clause
+--                   no start_partition: run it on a table already carrying the PARTITION BY clause (the subpartitioning
+--                   is read from the table, so it has no option here; partition_tablespace and partition_data_directory do)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
 --                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
@@ -23,6 +26,9 @@ BEGIN
   DECLARE v_pm VARCHAR(32);
   DECLARE v_expr TEXT;
   DECLARE v_in TINYINT;
+  DECLARE v_sm VARCHAR(8);
+  DECLARE v_sx VARCHAR(255);
+  DECLARE v_sn BIGINT;
   DECLARE v_clause, v_call, v_upd LONGTEXT;
   DECLARE v_opts JSON;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -30,8 +36,9 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  SELECT table_schema, table_name, control_column, partition_interval, partition_method
-    INTO v_schema, v_table, v_col, v_interval, v_pm FROM part_config WHERE id = v_id;
+  SELECT table_schema, table_name, control_column, partition_interval, partition_method,
+         sub_partition_method, sub_partition_expr, sub_partitions
+    INTO v_schema, v_table, v_col, v_interval, v_pm, v_sm, v_sx, v_sn FROM part_config WHERE id = v_id;
 
   SET SESSION group_concat_max_len = 16777216;
   SET v_in = v_pm = 'list_columns';
@@ -39,7 +46,8 @@ BEGIN
                                              PARTITION_DESCRIPTION, ')')
                                       ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
                     FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
   SET SESSION group_concat_max_len = v_old_gcml;
   IF v_clause IS NULL THEN
     CALL _fail(CONCAT('table has no partitions: ', p_table));
@@ -55,6 +63,7 @@ BEGIN
                                THEN CONCAT('RANGE (', v_expr, ')')
                              WHEN v_in THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
                              ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END,
+                        IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', v_sx, ') SUBPARTITIONS ', v_sn)),
                         ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
@@ -72,7 +81,9 @@ BEGIN
            'uuid', IF(partition_method = 'range_columns_uuid7', 'v7', NULL),
            'retention', retention,
            'retention_schema', retention_schema,
-           'maintenance_order', maintenance_order)),
+           'maintenance_order', maintenance_order,
+           'partition_tablespace', partition_tablespace,
+           'partition_data_directory', partition_data_directory)),
          CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,
                 ', lock_wait_timeout = ', lock_wait_timeout,

@@ -53,7 +53,7 @@ Companion documents:
 | Functions can run dynamic SQL | Stored functions cannot `PREPARE` | Anything that reads a user table or runs DDL is a PROCEDURE; "return values" are result sets or OUT parameters |
 | pg_jobmon | Nothing equivalent | `part_log` and status views are built in |
 | Constraint exclusion on extra columns (`constraint_cols`, `optimize_constraint`) | Pruning only uses the partition key | Not applicable |
-| Sub-partitioning of any type, any depth | One level; subpartitions only HASH or KEY | `create_sub_parent` adds HASH/KEY subpartitions |
+| Sub-partitioning of any type, any depth | One level; subpartitions only HASH or KEY | `create_partition` options `sub_partition_*` (0.7.0) |
 | pgTAP | myTAP is dormant and cannot check RANGE COLUMNS | Small vendored TAP library in `tests/tap` plus a docker matrix |
 
 ## Parity matrix
@@ -80,7 +80,8 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `p_template_table`, property inheritance | partitions share the table definition | n/a |
 | `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
 | `create_partition_time`, `create_partition_id` | same names; create every partition up to the one holding `p_until`, by splitting `pmax` (`ADD PARTITION` without `pmax`) | done (0.4.0; no-`pmax` and LIST in 0.5.0) |
-| `create_sub_partition` / `create_sub_parent` | `create_sub_parent(table, method, expr, count)`: HASH/KEY only | M6 |
+| `create_sub_partition` / `create_sub_parent` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` (HASH/KEY only), adoption of subpartitioned tables; `retention_keep_table` refused | done (0.7.0) |
+| per-partition tablespace | `partition_tablespace` and `partition_data_directory` options | done (0.7.0) |
 | name length limit handling | partition names are short by construction; archive table names are cut to 64 as `<table prefix>_<8 hex SHA-256>_<partition>` | done (0.3.0) |
 | adopt an existing partitioned table | supported when the layout is compatible, including legacy `TO_DAYS`, `TO_SECONDS`, `YEAR` and `UNIX_TIMESTAMP` layouts, epoch, UUIDv7 and one-id `LIST COLUMNS` | done (0.5.0) |
 
@@ -226,7 +227,7 @@ spirit command lines, `max_lag` (replica lag pause; `sleep` is the substitute).
 
 ### M6 — 0.7.0 Sub-partitioning and partition options
 
-`create_sub_parent` (HASH/KEY), adoption of subpartitioned layouts, 8192 limit
+Done. `sub_partition_*` options (HASH/KEY), adoption of subpartitioned layouts, 8192 limit
 accounting with subpartitions, per-partition `TABLESPACE` / `DATA DIRECTORY`.
 
 ### M7 — 0.8.0 Operations

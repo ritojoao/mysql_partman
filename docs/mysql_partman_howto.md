@@ -363,6 +363,25 @@ If the server does not render `BINARY` bounds the way the code
 expects, `create_partition` undoes its change and raises `partman: uuid7 control columns are not supported on this
 server version`. Use it on tables you can rebuild; the layout may change before 1.0.
 
+## Subpartitions
+
+*0.7.0.* Many hot partitions on one table, or one huge partition per day: split each into HASH or KEY
+subpartitions so a partition is several files and insert contention drops.
+
+```sql
+CREATE TABLE app.events (id BIGINT NOT NULL, created_at DATETIME NOT NULL, payload JSON,
+                         PRIMARY KEY (id, created_at));
+CALL partman.create_partition('app.events', 'created_at', '1 day',
+  '{"premake": 4, "retention": "90 day", "sub_partition_method": "hash", "sub_partition_expr": "id", "sub_partitions": 8}');
+```
+
+The control column and the subpartition expression columns must be in every unique key, as MySQL requires.
+Retention is a `DROP` (no archive table: `EXCHANGE` is refused on subpartitions, so `retention_keep_table` stays 0).
+Count the limit in subpartitions: 8192 / 8 leaves 1024 partitions, about 2.8 years of daily ones.
+To take over a table that already has `SUBPARTITION BY HASH|KEY`, call `create_parent` as for any adoption; the
+method and count are read from the table. To place new partitions in a tablespace, add
+`"partition_tablespace": "fast_ts"` to the options.
+
 ## Backfilling old data
 
 *0.4.0.* Create the partitions first so the load does not go to the first

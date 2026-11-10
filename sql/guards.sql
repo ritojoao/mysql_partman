@@ -29,6 +29,14 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: part_config has an older layout; apply updates/mysql_partman--0.5.0--0.6.0.sql first';
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config'
+                        AND COLUMN_NAME = 'sub_partition_method') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first';
+  END IF;
 END$$
 
 DELIMITER ;

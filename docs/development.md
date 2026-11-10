@@ -115,8 +115,8 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 
 | # | task |
 |---|---|
-| 6.1 | `sub_partition_*` columns; `create_sub_parent`; adoption of subpartitioned layouts; 8192 accounting. Tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-limit`. |
-| 6.2 | Per-partition `TABLESPACE` / `DATA DIRECTORY` options for new partitions. Test. Docs, CHANGELOG, 0.7.0. |
+| 6.1 | `sub_partition_*` columns and `create_partition` options; adoption of subpartitioned layouts; 8192 accounting. Tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-adopt`, `test-subpart-id`. Done. |
+| 6.2 | Per-partition `TABLESPACE` / `DATA DIRECTORY` options for new partitions. `test-tablespace`. Docs, CHANGELOG, 0.7.0. Done. |
 
 ### M7 — 0.8.0 Operations
 

@@ -61,12 +61,13 @@ BEGIN
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t, x.nrows, x.dbytes, x.ibytes
       FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
-                   PARTITION_DESCRIPTION = 'MAXVALUE' AS is_pmax,
-                   CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                        THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END AS upper_t,
-                   TABLE_ROWS AS nrows, DATA_LENGTH AS dbytes, INDEX_LENGTH AS ibytes
+                   MAX(PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
+                   MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                            THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END) AS upper_t,
+                   SUM(TABLE_ROWS) AS nrows, SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
               FROM information_schema.PARTITIONS
-             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL) AS x;
+             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+             GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME) AS x;
     UPDATE _partition_bounds
        SET lower_text = DATE_FORMAT(lower_t, v_fmt), upper_text = DATE_FORMAT(upper_t, v_fmt),
            is_current = (lower_t IS NULL OR lower_t <= v_now) AND (upper_t IS NULL OR v_now < upper_t);
@@ -75,12 +76,13 @@ BEGIN
     SELECT x.pos, x.name, x.is_pmax, IF(v_pm = 'list_columns', x.upper_i, LAG(x.upper_i) OVER (ORDER BY x.pos)),
            IF(v_pm = 'list_columns', x.upper_i + 1, x.upper_i), x.nrows, x.dbytes, x.ibytes
       FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
-                   PARTITION_DESCRIPTION = 'MAXVALUE' AS is_pmax,
-                   CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                        THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END AS upper_i,
-                   TABLE_ROWS AS nrows, DATA_LENGTH AS dbytes, INDEX_LENGTH AS ibytes
+                   MAX(PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
+                   MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                            THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS upper_i,
+                   SUM(TABLE_ROWS) AS nrows, SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
               FROM information_schema.PARTITIONS
-             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL) AS x;
+             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+             GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME) AS x;
     UPDATE _partition_bounds SET lower_text = CAST(lower_i AS CHAR), upper_text = CAST(upper_i AS CHAR);
 
     SET v_cur = NULL, v_pos = (SELECT MAX(pos) FROM _partition_bounds);
