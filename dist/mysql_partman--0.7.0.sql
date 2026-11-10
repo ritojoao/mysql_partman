@@ -1260,7 +1260,9 @@ BEGIN
       IF CHAR_LENGTH(v_dts) NOT BETWEEN 2 AND 32 THEN
         CALL _fail('option datetime_string must have 2 to 32 characters');
       END IF;
-      IF NOT (v_dts REGEXP BINARY '^(%[YmdHis]|_)+$') THEN
+      -- Case-sensitive: %M, %D, %h and %S are different MySQL tokens. A _bin collation is the portable way
+      -- (REGEXP BINARY fails with ERROR 3995 on MySQL 8).
+      IF NOT (CONVERT(v_dts USING utf8mb4) COLLATE utf8mb4_bin REGEXP '^(%[YmdHis]|_)+$') THEN
         CALL _fail('option datetime_string may only use %Y %m %d %H %i %s and _');
       END IF;
       IF LOCATE('%Y', v_dts) = 0 THEN
