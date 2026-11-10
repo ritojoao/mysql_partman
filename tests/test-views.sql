@@ -1,5 +1,5 @@
 -- views partman.partitions and partman.status
-CALL tap.plan(26);
+CALL tap.plan(28);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 SET SESSION information_schema_stats_expiry = 0;
@@ -70,6 +70,14 @@ INSERT INTO partman.part_log (config_id, table_schema, table_name, action, statu
 CALL tap.query_is('SELECT CONCAT(last_status, '' '', errors_24h) FROM partman.status WHERE table_name = ''o''', 'error 1', 'errors counted, worst status wins');
 CALL tap.set_now('2026-11-14 12:10:00');
 CALL tap.query_is('SELECT CONCAT(errors_24h, '' '', alerts_24h) FROM partman.status WHERE table_name = ''events''', '0 0', 'log rows older than 24 hours are not counted');
+
+-- a run that only skipped the table (long transaction, unfinished copy): last_status is skipped, not NULL
+INSERT INTO partman.part_log (config_id, table_schema, table_name, action, status, message, run_id)
+  SELECT id, table_schema, table_name, 'maintenance', 'skipped', 'test', 1000 FROM partman.part_config WHERE table_name = 'o';
+CALL tap.query_is('SELECT last_status FROM partman.status WHERE table_name = ''o''', 'skipped', 'a run that only logged skipped');
+INSERT INTO partman.part_log (config_id, table_schema, table_name, action, status, message, run_id)
+  SELECT id, table_schema, table_name, 'maintenance', 'ok', 'test', 1000 FROM partman.part_config WHERE table_name = 'o';
+CALL tap.query_is('SELECT last_status FROM partman.status WHERE table_name = ''o''', 'skipped', 'skipped ranks above ok');
 
 -- views follow part_config
 CALL partman.config_cleanup('t.o');

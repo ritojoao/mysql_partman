@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# drop_partition_* and partition_gap_fill take GET_LOCK('partman.maintenance') like scheduled maintenance:
+# while another session holds it they wait for lock_wait_timeout and raise an error, changing nothing; a dry run
+# takes no lock; the lock is released afterwards.
+# Usage: test-manual-lock.sh <container>   (PW in the environment)
+C="${1:?usage: test-manual-lock.sh <container>}"
+source "$(dirname "$0")/../lib.sh"
+
+tap_plan 18
+q "CREATE TABLE t.mlk (id INT NOT NULL PRIMARY KEY)"
+q "CREATE TABLE t.mgf (id INT NOT NULL PRIMARY KEY)"
+do_sql "create_parent mlk" "CALL partman.create_parent('t.mlk', 'id', 'id', '10', 1)"
+do_sql "create_parent mgf" "CALL partman.create_parent('t.mgf', 'id', 'id', '10', 1)"
+q "UPDATE partman.part_config SET premake = 3, lock_wait_timeout = 1 WHERE table_name IN ('mlk', 'mgf')"
+do_sql "run_maintenance" "CALL partman.run_maintenance()"
+q "INSERT INTO t.mlk VALUES (35)"
+q "ALTER TABLE t.mgf REORGANIZE PARTITION p10, p20 INTO (PARTITION p10 VALUES LESS THAN (30))"
+eq "layouts" "$(parts t mlk) $(parts t mgf)" "p0,p10,p20,p30,pmax p0,p10,p30,pmax"
+
+# Session A plays a maintenance run that is in progress.
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(9); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+holder=$!
+sleep 2
+eq "session A holds the lock" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
+
+out=$(q "CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, FALSE)" 2>&1); rc=$?
+if (( rc != 0 )) && grep -q "partman: .*holds the lock" <<< "$out"; then pass "drop_partition_id refused while the lock is held"
+else fail "drop_partition_id refused while the lock is held" "exit $rc" "$out"; fi
+eq "nothing dropped" "$(parts t mlk)" "p0,p10,p20,p30,pmax"
+out=$(q "CALL partman.partition_gap_fill('t.mgf', 0)" 2>&1); rc=$?
+if (( rc != 0 )) && grep -q "partman: .*holds the lock" <<< "$out"; then pass "partition_gap_fill refused while the lock is held"
+else fail "partition_gap_fill refused while the lock is held" "exit $rc" "$out"; fi
+eq "nothing split" "$(parts t mgf)" "p0,p10,p30,pmax"
+eq "the refused calls logged no statement" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE action IN ('retention', 'gap_fill')")" "0"
+eq "the lock is still session A's" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
+
+# a dry run changes nothing and needs no lock
+eq "dry run drop_partition_id while the lock is held" "$(q "SET @partman_quiet = 0; CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, TRUE)" | grep -c 'DROP PARTITION')" "1"
+eq "dry run gap fill while the lock is held" "$(q "SET @partman_quiet = 0; CALL partman.partition_gap_fill('t.mgf', 1)" | grep -c 'REORGANIZE PARTITION')" "1"
+
+wait "$holder"
+eq "the lock is free" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "1"
+# one session: the calls return, and the lock is not left behind
+eq "drop_partition_id, then the lock is free in the same session" \
+   "$(q "CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, FALSE); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
+eq "expired partitions dropped" "$(parts t mlk)" "p20,p30,pmax"
+eq "partition_gap_fill, then the lock is free in the same session" \
+   "$(q "CALL partman.partition_gap_fill('t.mgf', 0); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
+eq "wide partition split" "$(parts t mgf)" "p0,p10,p20,p30,pmax"
+tap_finish

@@ -196,17 +196,15 @@ SELECT table_schema, table_name, maintenance_last_run, seconds_since_last_run
 SELECT name, value FROM partman.part_settings WHERE name = 'skip_read_only';
 ```
 
-What the code tests is exactly `@@GLOBAL.read_only = 1 OR @@GLOBAL.super_read_only = 1`. It does not look at
-`innodb_read_only`.
+What the code tests is `@@GLOBAL.read_only = 1 OR @@GLOBAL.super_read_only = 1 OR @@GLOBAL.innodb_read_only = 1`.
 
 On an Aurora reader, `innodb_read_only` is 1 *(provider)*. Whether `read_only` is also 1 is not recorded in
 this project yet; step 9 of the checklist reads all three variables on a reader. The two cases:
 
 - `read_only = 1` on the reader: the run logs one `skipped` row if it can (the insert is allowed to fail
   silently), changes nothing and returns. This is the wanted behaviour.
-- `read_only = 0` and `innodb_read_only = 1`: the guard does not engage. The run tries to write
-  `part_log`, fails, and the `CALL` raises an error. Nothing is changed in user tables. Do not schedule
-  maintenance on readers. If a cron host may be pointed at a reader by mistake, test first:
+- `read_only = 0` and `innodb_read_only = 1`: the guard engages too (since 0.6.0; this path is not tested
+  against a real reader). Do not schedule maintenance on readers anyway. If a cron host may be pointed at a reader by mistake, test first:
 
   ```bash
   ro=$(mysql -N -e "SELECT @@GLOBAL.read_only OR @@GLOBAL.super_read_only OR @@GLOBAL.innodb_read_only")

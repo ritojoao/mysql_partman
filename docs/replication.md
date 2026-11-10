@@ -175,8 +175,10 @@ looks at the server where it runs, not at the replicas.
 
   The simplest setup is an external scheduler that connects through MySQL Router's read-write port. Then no
   event has to be enabled anywhere, and the call goes to the primary of the moment.
-- The code does not look at the group. The only check is `read_only` / `super_read_only`. A planned
-  group-aware check is in [scope.md](scope.md).
+- Since 0.6.0 the run also reads this server's `MEMBER_ROLE` in `performance_schema.replication_group_members`
+  and, while `skip_read_only` is `on`, skips with a `skipped` row when it is not `PRIMARY`. With no row (not a
+  member), an empty table or no privilege on it, nothing changes. The decision is covered by a test; the read
+  of the table on a live cluster is not tested. In multi-primary mode every member is PRIMARY: schedule one.
 
 To find out from SQL whether this member is the primary (single-primary mode):
 

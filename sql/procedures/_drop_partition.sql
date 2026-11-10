@@ -5,7 +5,10 @@ DELIMITER $$
 -- Behind drop_partition_time and drop_partition_id: apply retention once, with the given values, the
 -- way maintenance does (same code, _retention_apply). part_config is not changed. A NULL argument
 -- means the configured value. Raises an error when no retention is configured or given, or when a
--- statement fails (it is in part_log). Result set and partman.partman_result, one row per statement:
+-- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
+-- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
+-- the same partitions at once; a dry run changes nothing and takes no lock. lock_wait_timeout and
+-- group_concat_max_len are restored also when a statement fails. Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(130), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
                                  IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
@@ -22,8 +25,13 @@ BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
+  DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    SET SESSION group_concat_max_len = v_old_gcml, SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
   END;
@@ -51,6 +59,12 @@ BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
+  IF NOT p_dry_run THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual drop holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+  END IF;
   IF v_ptype = 'id' THEN
     SET @partman_rows = NULL;
     SET @partman_q = CONCAT('SELECT MAX(', _qi(v_col), ') INTO @partman_rows FROM ',
@@ -70,6 +84,10 @@ BEGIN
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
+  END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (

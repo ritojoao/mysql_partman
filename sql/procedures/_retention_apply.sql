@@ -64,7 +64,7 @@ BEGIN
   END IF;
 
   IF v_drop IS NOT NULL AND NOT v_keep THEN
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(v_drop, ',', '`, `'), '`');
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(REPLACE(v_drop, '`', '``'), ',', '`, `'), '`');
     CALL _exec(p_id, 'retention', v_sql, p_dry_run, v_ok, v_msg);
     IF NOT v_ok THEN
       SET v_failed = TRUE;

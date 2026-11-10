@@ -102,7 +102,7 @@ The table must be empty and unpartitioned, or already partitioned in a layout
 mysql_partman understands (it is then adopted unchanged). Validation done before
 any DDL:
 
-- the control column exists, is `NOT NULL`, and has a supported type;
+- the control column exists, is `NOT NULL`, and has a supported type; (a nullable column is refused: NULL rows would sit in the lowest partition and retention would remove them);
 - every PRIMARY and UNIQUE key includes the control column;
 - the table has no foreign keys in either direction;
 - the table is InnoDB and has no FULLTEXT or SPATIAL index;
@@ -325,8 +325,9 @@ CALL partman.run_maintenance();
 
 Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
 Never raises: failures are logged per table, `maintenance_last_run` becomes NULL for that table, and the run continues. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables. Returns
-immediately when the server is read-only (`read_only` or `super_read_only`) and the setting `skip_read_only`
-is `on`, logging one `skipped` row, or when another run is in progress (`skip`). A table is skipped, with a
+immediately when the server is read-only (`read_only`, `super_read_only` or `innodb_read_only`, as on an Aurora
+reader), or is a Group Replication member whose role in `performance_schema.replication_group_members` is not
+`PRIMARY` (nothing is decided when that table is empty or unreadable), and the setting `skip_read_only` is `on`, logging one `skipped` row, or when another run is in progress (`skip`). A table is skipped, with a
 `skipped` row naming the session id and its age, while a transaction older than `long_trx_threshold`
 seconds holds a metadata lock on it (needs `performance_schema`; any failure of the check is silent
 and the table is maintained). At the end it deletes `part_log` rows older than `log_retention_days`
@@ -427,7 +428,7 @@ table is clean. A table without a `pmax` partition, or one that no longer exists
 reported. The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
 
 ### partition_gap_fill
-
+*Since 0.4.0.* A real run (not a dry run) holds the advisory lock `partman.maintenance`, like scheduled maintenance: while another session holds it the call waits up to the table's `lock_wait_timeout` and then raises an error.
 *Since 0.4.0.*
 
 ```sql
@@ -643,7 +644,7 @@ the target is not checked: rows already there with the same key fail the batch.
 Log action `undo`.
 
 ### drop_partition_time, drop_partition_id
-
+*Since 0.4.0.* A real run (not a dry run) holds the advisory lock `partman.maintenance`, like scheduled maintenance: while another session holds it the call waits up to the table's `lock_wait_timeout` and then raises an error.
 *Since 0.4.0.*
 
 ```sql
@@ -733,7 +734,7 @@ applies to partitions created from then on. Do not change `control_column`,
 |---|---|---|
 | `maintenance_wait` | `0` | seconds between tables |
 | `analyze` | `off` | analyze the partition that just stopped being current |
-| `skip_read_only` | `on` | do nothing on read-only servers |
+| `skip_read_only` | `on` | do nothing on read-only servers and on Group Replication members that are not PRIMARY |
 | `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
 | `default_premake` | `4` | |
 
@@ -745,7 +746,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | `run_id` | groups the rows of one call (0.3.0) |
 | `config_id`, `table_schema`, `table_name` | NULL for run-level rows |
 | `action` | `create_parent`, `create_partition`, `premake`, `retention`, `check_pmax`, `maintenance`, `analyze`, `gap_fill`, `config_cleanup`, `partition_data`, `undo` |
-| `status` | `ok`, `dry_run`, `retry`, `error`, `alert`, `skip` |
+| `status` | `ok`, `dry_run`, `retry`, `error`, `alert`, `skip`, `skipped` |
 | `statement` | SQL run or planned |
 | `message` | error text, counts, reason |
 
@@ -777,7 +778,7 @@ One row per managed table, made for monitoring and exporters:
 | `newest_partition` | the last partition before `pmax` |
 | `maintenance_last_run` | |
 | `seconds_since_last_run` | |
-| `last_status` | worst status logged for the table in its latest maintenance run, ranked `ok`, `dry_run`, `skip`, `retry`, `alert`, `error`; NULL when nothing was logged |
+| `last_status` | worst status logged for the table in its latest maintenance run, ranked `ok`, `dry_run`, `skip`, `skipped`, `retry`, `alert`, `error`; NULL when nothing was logged |
 | `errors_24h`, `alerts_24h` | `part_log` rows with that status in the last 24 hours, manual calls included |
 | `partitions_left` | distance to the 8192 limit |
 

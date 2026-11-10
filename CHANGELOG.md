@@ -41,6 +41,12 @@ to run twice.
   `test-undo-partition-time` (52), `test-undo-partition-id` (23), `shell/test-concurrent-data.sh` (9);
   `shell/test-upgrade.sh` now 95 assertions with the 0.5.0 to 0.6.0 steps and a 0.5.0 fixture.
   `test-create-partition-options` no longer expects `allow_copy` to be rejected.
+- Review fixes: `create_parent` and `create_partition` refuse a nullable control column (`partman: <column> is nullable; the control column must be NOT NULL`); NULL rows would sit in the lowest partition and retention would remove them.
+- Review fixes: `drop_partition_time`, `drop_partition_id` and `partition_gap_fill` (not dry runs) hold `GET_LOCK('partman.maintenance')` like scheduled maintenance, wait up to the table's `lock_wait_timeout`, then raise an error.
+- Review fixes: `lock_wait_timeout` and `group_concat_max_len` are restored when maintenance, adoption, a manual drop or gap fill fails; `run_maintenance` releases its lock and clears the run id on any error.
+- Review fixes: `status.last_status` ranks `skipped` (between `skip` and `retry`); `part_log.status` comment and reference list it (comment changed by `updates/mysql_partman--0.5.0--0.6.0.sql`).
+- Review fixes: retention quotes a backtick in a partition name when dropping; `build.sh --definer` refuses characters that break sed or the SQL.
+- Maintenance also skips (one `skipped` row) when `@@innodb_read_only = 1` (Aurora readers) or when this server is a Group Replication member that is not PRIMARY (`_skip_reason`; the live Group Replication read is untested). Tests `test-skip-reason`, `test-session-restore`, `test-retention-odd-names`, `shell/test-manual-lock.sh`, `shell/test-build-definer.sh`.
 
 ## 0.5.0
 

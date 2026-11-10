@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS part_log (
   table_schema VARCHAR(64)  NULL,
   table_name   VARCHAR(64)  NULL,
   action       VARCHAR(32)  NOT NULL COMMENT 'create_parent, premake, retention, check_pmax, maintenance',
-  status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip',
+  status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip, skipped',
   statement    TEXT         NULL,
   message      TEXT         NULL,
   run_id       BIGINT UNSIGNED NULL COMMENT 'maintenance run that wrote the row',
@@ -195,6 +195,29 @@ DELIMITER $$
 CREATE FUNCTION _setting(p_name VARCHAR(64)) RETURNS VARCHAR(255)
   READS SQL DATA
 RETURN (SELECT value FROM part_settings WHERE name = p_name)$$
+
+DELIMITER ;
+DROP FUNCTION IF EXISTS _skip_reason;
+
+DELIMITER $$
+
+-- Why scheduled maintenance must not run on this server, or NULL when it may. The caller reads the inputs;
+-- the decision is here so that a test can cover it without a read-only server or a Group Replication cluster.
+--   p_read_only, p_super_read_only, p_innodb_read_only   @@GLOBAL values (innodb_read_only is 1 on an Aurora reader)
+--   p_gr_role   MEMBER_ROLE of this server in performance_schema.replication_group_members; NULL when the table
+--               has no row for it, is empty or cannot be read (not a group member: no decision from the group).
+--               Any role but PRIMARY, an empty one (member still joining or recovering) included, skips.
+CREATE FUNCTION _skip_reason(p_read_only TINYINT, p_super_read_only TINYINT, p_innodb_read_only TINYINT,
+                             p_gr_role VARCHAR(16)) RETURNS VARCHAR(255)
+  DETERMINISTIC NO SQL
+RETURN CASE
+         WHEN COALESCE(p_read_only, 0) = 1 OR COALESCE(p_super_read_only, 0) = 1 OR COALESCE(p_innodb_read_only, 0) = 1
+           THEN 'server is read only (setting skip_read_only is on); nothing done'
+         WHEN p_gr_role IS NOT NULL AND UPPER(p_gr_role) <> 'PRIMARY'
+           THEN CONCAT('Group Replication member is not PRIMARY (role ', IF(p_gr_role = '', 'none', LOWER(p_gr_role)),
+                       '; setting skip_read_only is on); nothing done')
+         ELSE NULL
+       END$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _time_add;
@@ -631,6 +654,13 @@ BEGIN
   DECLARE v_start_t, v_t_first, v_t_ref, v_t_target DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_nullable VARCHAR(3);
+  -- a failure must not leave the caller's session with the values maintenance sets
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+    RESIGNAL;
+  END;
 
   SET @partman_run_id = NULL;
   IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
@@ -649,11 +679,15 @@ BEGIN
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
     CALL _fail(CONCAT('already managed: ', p_table));
   END IF;
-  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE) INTO v_col, v_ctype, v_coltype
+  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE), MAX(IS_NULLABLE) INTO v_col, v_ctype, v_coltype, v_nullable
     FROM information_schema.COLUMNS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column;
   IF v_col IS NULL THEN
     CALL _fail(CONCAT('column not found: ', p_column));
+  END IF;
+  -- NULL sorts below every bound: such rows land in the lowest partition and retention would remove them
+  IF v_nullable = 'YES' THEN
+    CALL _fail(CONCAT(LEFT(p_column, 40), ' is nullable; the control column must be NOT NULL'));
   END IF;
 
   -- Option epoch: an integer column that holds a Unix time. It decides the type, so it is read first.
@@ -1249,7 +1283,10 @@ DELIMITER $$
 -- Behind drop_partition_time and drop_partition_id: apply retention once, with the given values, the
 -- way maintenance does (same code, _retention_apply). part_config is not changed. A NULL argument
 -- means the configured value. Raises an error when no retention is configured or given, or when a
--- statement fails (it is in part_log). Result set and partman.partman_result, one row per statement:
+-- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
+-- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
+-- the same partitions at once; a dry run changes nothing and takes no lock. lock_wait_timeout and
+-- group_concat_max_len are restored also when a statement fails. Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(130), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
                                  IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
@@ -1266,8 +1303,13 @@ BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
+  DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    SET SESSION group_concat_max_len = v_old_gcml, SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
   END;
@@ -1295,6 +1337,12 @@ BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
+  IF NOT p_dry_run THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual drop holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+  END IF;
   IF v_ptype = 'id' THEN
     SET @partman_rows = NULL;
     SET @partman_q = CONCAT('SELECT MAX(', _qi(v_col), ') INTO @partman_rows FROM ',
@@ -1314,6 +1362,10 @@ BEGIN
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
+  END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
@@ -1740,8 +1792,8 @@ DROP PROCEDURE IF EXISTS _maintain_one;
 DELIMITER $$
 
 -- Premake, pmax check, retention and analyze for one managed table: _maintain_core, run in the time zone
--- of the table (part_config.time_zone, TIMESTAMP tables). The session time zone is restored afterwards,
--- also when the table fails.
+-- of the table (part_config.time_zone, TIMESTAMP tables). The session time zone, lock_wait_timeout and
+-- group_concat_max_len (set by _maintain_core) are restored afterwards, also when the table fails.
 -- A table with partition_data_in_progress or undo_in_progress set (partition_data_proc or
 -- undo_partition_proc has not finished) is skipped: log row 'skipped', maintenance_last_run untouched.
 --   p_analyze  1/0 or NULL = follow analyze_new_partition, then the setting
@@ -1749,8 +1801,11 @@ CREATE PROCEDURE _maintain_one(IN p_id INT UNSIGNED, IN p_analyze TINYINT, IN p_
 BEGIN
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_pd, v_undo TINYINT DEFAULT 0;
+  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
   END;
@@ -1763,6 +1818,7 @@ BEGIN
   ELSE
     CALL _tz_enter(p_id);
     CALL _maintain_core(p_id, p_analyze, p_dry_run);
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
     CALL _tz_leave(v_old_tz);
   END IF;
 END$$
@@ -2033,7 +2089,7 @@ BEGIN
   END IF;
 
   IF v_drop IS NOT NULL AND NOT v_keep THEN
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(v_drop, ',', '`, `'), '`');
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(REPLACE(v_drop, '`', '``'), ',', '`, `'), '`');
     CALL _exec(p_id, 'retention', v_sql, p_dry_run, v_ok, v_msg);
     IF NOT v_ok THEN
       SET v_failed = TRUE;
@@ -2170,7 +2226,9 @@ DELIMITER $$
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
--- Returns at once, logging one 'skipped' row, while the server is read only and setting skip_read_only is on.
+-- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
+-- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
+-- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table ends by purging part_log rows older than setting log_retention_days.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
@@ -2184,12 +2242,24 @@ proc: BEGIN
   DECLARE v_days BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_role VARCHAR(16) DEFAULT NULL;
+  DECLARE v_skip VARCHAR(255) DEFAULT NULL;
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
      WHERE (p_table IS NULL AND automatic_maintenance = 1)
         OR CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')
      ORDER BY maintenance_order IS NULL, maintenance_order, table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+    SET @partman_run_id = NULL;
+    RESIGNAL;
+  END;
 
   IF p_table IS NOT NULL AND NOT EXISTS (
        SELECT 1 FROM part_config WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')) THEN
@@ -2197,11 +2267,21 @@ proc: BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
-  IF COALESCE(_setting('skip_read_only'), 'on') = 'on' AND (@@GLOBAL.read_only = 1 OR @@GLOBAL.super_read_only = 1) THEN
+  IF COALESCE(_setting('skip_read_only'), 'on') = 'on' THEN
+    BEGIN
+      -- Group Replication: this server's role in the group. No row (not a member), an empty table or no
+      -- privilege on it: no decision from the group, the run goes on as on a server without it.
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_role = NULL;
+      SET v_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members
+                     WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1);
+    END;
+    SET v_skip = _skip_reason(@@GLOBAL.read_only, @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only, v_role);
+  END IF;
+  IF v_skip IS NOT NULL THEN
     BEGIN
       -- super_read_only refuses even this INSERT; then there is nothing to do but return
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
-      CALL _log(NULL, 'maintenance', 'skipped', NULL, 'server is read only (setting skip_read_only is on); nothing done');
+      CALL _log(NULL, 'maintenance', 'skipped', NULL, v_skip);
     END;
     IF v_dry THEN
       SELECT action, statement, message FROM part_log WHERE FALSE;
@@ -2212,6 +2292,7 @@ proc: BEGIN
   IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
   ELSE
+    SET v_locked = TRUE;
     -- Under the lock, so two runs never share an id.
     SET v_run = (SELECT COALESCE(MAX(run_id), 0) + 1 FROM part_log);
     SET @partman_run_id = v_run;
@@ -2254,6 +2335,7 @@ proc: BEGIN
       END;
     END IF;
     DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
     SET @partman_run_id = NULL;
   END IF;
 
@@ -2900,6 +2982,8 @@ DELIMITER $$
 -- name of another partition. Pieces start at the lower bound and step by the interval; the last
 -- one ends at the old upper bound. Logged as gap_fill. Result set and partman.partman_result, one row
 -- per statement or refusal: action, statement, message (statement is NULL on a refusal).
+-- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
+-- lock_wait_timeout, then raising an error); a dry run takes no lock.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
 CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(130), IN p_dry_run BOOL)
 BEGIN
@@ -2919,8 +3003,13 @@ BEGIN
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
+  DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    SET SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
   END;
@@ -2935,6 +3024,13 @@ BEGIN
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+
+  IF NOT v_dry THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+  END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
@@ -3031,6 +3127,9 @@ BEGIN
   END WHILE;
 
   CALL _tz_leave(v_old_tz);
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+  END IF;
   IF v_dry THEN
     CALL _emit_result(NULL);
   END IF;
@@ -3611,7 +3710,8 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 --                           after now (UTC for epoch tables). Id: after the last partition that holds rows (estimates).
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
---   last_status             worst status logged for the table in its latest maintenance run (NULL: none)
+--   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
+--                           ok, dry_run, skip, skipped, retry, alert, error
 --   errors_24h, alerts_24h  part_log rows with that status in the last 24 hours (manual calls included)
 --   partitions_left         distance to the 8192 limit
 CREATE OR REPLACE VIEW status AS
@@ -3625,8 +3725,8 @@ SELECT c.table_schema, c.table_name,
        a.newest AS newest_partition,
        c.maintenance_last_run,
        TIMESTAMPDIFF(SECOND, c.maintenance_last_run, NOW()) AS seconds_since_last_run,
-       (SELECT ELT(MAX(FIELD(l.status, 'ok', 'dry_run', 'skip', 'retry', 'alert', 'error')),
-                   'ok', 'dry_run', 'skip', 'retry', 'alert', 'error')
+       (SELECT ELT(MAX(FIELD(l.status, 'ok', 'dry_run', 'skip', 'skipped', 'retry', 'alert', 'error')),
+                   'ok', 'dry_run', 'skip', 'skipped', 'retry', 'alert', 'error')
           FROM part_log AS l
          WHERE l.config_id = c.id
            AND l.run_id = (SELECT MAX(l2.run_id) FROM part_log AS l2 WHERE l2.config_id = c.id)) AS last_status,

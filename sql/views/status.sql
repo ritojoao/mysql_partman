@@ -5,7 +5,8 @@
 --                           after now (UTC for epoch tables). Id: after the last partition that holds rows (estimates).
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
---   last_status             worst status logged for the table in its latest maintenance run (NULL: none)
+--   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
+--                           ok, dry_run, skip, skipped, retry, alert, error
 --   errors_24h, alerts_24h  part_log rows with that status in the last 24 hours (manual calls included)
 --   partitions_left         distance to the 8192 limit
 CREATE OR REPLACE VIEW status AS
@@ -19,8 +20,8 @@ SELECT c.table_schema, c.table_name,
        a.newest AS newest_partition,
        c.maintenance_last_run,
        TIMESTAMPDIFF(SECOND, c.maintenance_last_run, NOW()) AS seconds_since_last_run,
-       (SELECT ELT(MAX(FIELD(l.status, 'ok', 'dry_run', 'skip', 'retry', 'alert', 'error')),
-                   'ok', 'dry_run', 'skip', 'retry', 'alert', 'error')
+       (SELECT ELT(MAX(FIELD(l.status, 'ok', 'dry_run', 'skip', 'skipped', 'retry', 'alert', 'error')),
+                   'ok', 'dry_run', 'skip', 'skipped', 'retry', 'alert', 'error')
           FROM part_log AS l
          WHERE l.config_id = c.id
            AND l.run_id = (SELECT MAX(l2.run_id) FROM part_log AS l2 WHERE l2.config_id = c.id)) AS last_status,

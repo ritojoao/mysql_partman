@@ -10,6 +10,8 @@ DELIMITER $$
 -- name of another partition. Pieces start at the lower bound and step by the interval; the last
 -- one ends at the old upper bound. Logged as gap_fill. Result set and partman.partman_result, one row
 -- per statement or refusal: action, statement, message (statement is NULL on a refusal).
+-- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
+-- lock_wait_timeout, then raising an error); a dry run takes no lock.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
 CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(130), IN p_dry_run BOOL)
 BEGIN
@@ -29,8 +31,13 @@ BEGIN
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
+  DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    SET SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
   END;
@@ -45,6 +52,13 @@ BEGIN
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+
+  IF NOT v_dry THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+  END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
@@ -141,6 +155,9 @@ BEGIN
   END WHILE;
 
   CALL _tz_leave(v_old_tz);
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+  END IF;
   IF v_dry THEN
     CALL _emit_result(NULL);
   END IF;

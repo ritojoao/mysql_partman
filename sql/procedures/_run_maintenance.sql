@@ -8,7 +8,9 @@ DELIMITER $$
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
--- Returns at once, logging one 'skipped' row, while the server is read only and setting skip_read_only is on.
+-- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
+-- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
+-- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table ends by purging part_log rows older than setting log_retention_days.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
@@ -22,12 +24,24 @@ proc: BEGIN
   DECLARE v_days BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_role VARCHAR(16) DEFAULT NULL;
+  DECLARE v_skip VARCHAR(255) DEFAULT NULL;
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
      WHERE (p_table IS NULL AND automatic_maintenance = 1)
         OR CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')
      ORDER BY maintenance_order IS NULL, maintenance_order, table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+    SET @partman_run_id = NULL;
+    RESIGNAL;
+  END;
 
   IF p_table IS NOT NULL AND NOT EXISTS (
        SELECT 1 FROM part_config WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')) THEN
@@ -35,11 +49,21 @@ proc: BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
-  IF COALESCE(_setting('skip_read_only'), 'on') = 'on' AND (@@GLOBAL.read_only = 1 OR @@GLOBAL.super_read_only = 1) THEN
+  IF COALESCE(_setting('skip_read_only'), 'on') = 'on' THEN
+    BEGIN
+      -- Group Replication: this server's role in the group. No row (not a member), an empty table or no
+      -- privilege on it: no decision from the group, the run goes on as on a server without it.
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_role = NULL;
+      SET v_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members
+                     WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1);
+    END;
+    SET v_skip = _skip_reason(@@GLOBAL.read_only, @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only, v_role);
+  END IF;
+  IF v_skip IS NOT NULL THEN
     BEGIN
       -- super_read_only refuses even this INSERT; then there is nothing to do but return
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
-      CALL _log(NULL, 'maintenance', 'skipped', NULL, 'server is read only (setting skip_read_only is on); nothing done');
+      CALL _log(NULL, 'maintenance', 'skipped', NULL, v_skip);
     END;
     IF v_dry THEN
       SELECT action, statement, message FROM part_log WHERE FALSE;
@@ -50,6 +74,7 @@ proc: BEGIN
   IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
   ELSE
+    SET v_locked = TRUE;
     -- Under the lock, so two runs never share an id.
     SET v_run = (SELECT COALESCE(MAX(run_id), 0) + 1 FROM part_log);
     SET @partman_run_id = v_run;
@@ -92,6 +117,7 @@ proc: BEGIN
       END;
     END IF;
     DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
     SET @partman_run_id = NULL;
   END IF;
 

@@ -1,5 +1,5 @@
 -- create_parent rejects what it cannot manage
-CALL tap.plan(12);
+CALL tap.plan(17);
 
 CREATE TABLE t.full (id INT PRIMARY KEY);
 INSERT INTO t.full VALUES (1);
@@ -31,5 +31,20 @@ CREATE TABLE t.managed (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMAR
 CALL partman.create_parent('t.managed', 'created_at', 'time', '1 day', 1);
 CALL tap.throws_ok('CALL partman.create_parent(''t.managed'', ''created_at'', ''time'', ''1 day'', 1)', 'already managed', 'already managed');
 CALL tap.throws_ok('CALL partman.run_maintenance_table(''t.nope'', NULL, FALSE)', 'not managed', 'maintenance on unknown table');
+
+-- a nullable control column: NULL rows would sit in the lowest partition and retention would remove them
+CREATE TABLE t.nullable (id INT NOT NULL PRIMARY KEY, created_at DATETIME NULL, KEY ix_c (created_at));
+CALL tap.throws_ok('CALL partman.create_parent(''t.nullable'', ''created_at'', ''time'', ''1 day'', 1)',
+                   'must be NOT NULL', 'nullable control column');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name = ''nullable''', '0', 'no config left behind by the nullable column');
+CALL tap.query_is('SELECT COALESCE(MAX(PARTITION_NAME), ''none'') FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''nullable''', 'none', 'and the table was not partitioned');
+CREATE TABLE t.nullable_id (id INT NULL, v INT NOT NULL);
+CALL tap.throws_ok('CALL partman.create_partition(''t.nullable_id'', ''id'', ''10'', NULL)', 'must be NOT NULL', 'nullable id column');
+-- already partitioned with a nullable column (no unique key, so MySQL allows it): adoption is refused too
+CREATE TABLE t.nullable_part (id INT NOT NULL, created_at DATETIME NULL)
+  PARTITION BY RANGE COLUMNS (created_at) (PARTITION p20261110 VALUES LESS THAN ('2026-11-11 00:00:00'),
+                                           PARTITION pmax VALUES LESS THAN (MAXVALUE));
+CALL tap.throws_ok('CALL partman.create_parent(''t.nullable_part'', ''created_at'', ''time'', ''1 day'', 1)',
+                   'must be NOT NULL', 'nullable control column of a partitioned table');
 
 CALL tap.finish();

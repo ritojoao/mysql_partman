@@ -12,6 +12,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The account goes into sed and into generated SQL between backticks: letters, digits and _ . % -
+# in the user, the same and : in the host (IPv6). Anything else would break one or the other.
+if [[ -n "$DEFINER" ]] && ! [[ "$DEFINER" =~ ^[A-Za-z0-9_.%-]+@[A-Za-z0-9_.%:-]+$ ]]; then
+  echo "build.sh: --definer must be user@host, with only letters, digits and _ . % - (host also :): $DEFINER" >&2
+  exit 2
+fi
+
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 OUT="$ROOT/dist/mysql_partman--$VERSION.sql"
 mkdir -p "$ROOT/dist"

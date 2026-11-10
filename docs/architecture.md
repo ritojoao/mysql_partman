@@ -174,7 +174,7 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
 
 `run_maintenance()`:
 
-1. Return immediately if the server is `read_only` or `super_read_only` and
+1. Return immediately if the server is `read_only`, `super_read_only` or `innodb_read_only`, or a Group Replication member that is not PRIMARY, and
    `skip_read_only` is on (one `skipped` row), or if another run holds
    `GET_LOCK('partman.maintenance')` (one `skip` row).
 2. For each `part_config` row with `automatic_maintenance = 1`, ordered by

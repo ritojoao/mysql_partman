@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS part_log (
   table_schema VARCHAR(64)  NULL,
   table_name   VARCHAR(64)  NULL,
   action       VARCHAR(32)  NOT NULL COMMENT 'create_parent, premake, retention, check_pmax, maintenance',
-  status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip',
+  status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip, skipped',
   statement    TEXT         NULL,
   message      TEXT         NULL,
   run_id       BIGINT UNSIGNED NULL COMMENT 'maintenance run that wrote the row',

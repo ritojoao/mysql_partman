@@ -46,6 +46,13 @@ BEGIN
   DECLARE v_start_t, v_t_first, v_t_ref, v_t_target DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_nullable VARCHAR(3);
+  -- a failure must not leave the caller's session with the values maintenance sets
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+    RESIGNAL;
+  END;
 
   SET @partman_run_id = NULL;
   IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
@@ -64,11 +71,15 @@ BEGIN
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
     CALL _fail(CONCAT('already managed: ', p_table));
   END IF;
-  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE) INTO v_col, v_ctype, v_coltype
+  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE), MAX(IS_NULLABLE) INTO v_col, v_ctype, v_coltype, v_nullable
     FROM information_schema.COLUMNS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column;
   IF v_col IS NULL THEN
     CALL _fail(CONCAT('column not found: ', p_column));
+  END IF;
+  -- NULL sorts below every bound: such rows land in the lowest partition and retention would remove them
+  IF v_nullable = 'YES' THEN
+    CALL _fail(CONCAT(LEFT(p_column, 40), ' is nullable; the control column must be NOT NULL'));
   END IF;
 
   -- Option epoch: an integer column that holds a Unix time. It decides the type, so it is read first.
