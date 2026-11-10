@@ -103,7 +103,7 @@ CALL tap.partitions_are('t', 'gs', 'pold,p20261110_130000,p20261110_130010,p2026
 CALL tap.partition_bound_is('t', 'gs', 'p20261110_130020', '''2026-11-10 13:00:30''', 'last piece ends at the old bound');
 
 -- helpers
-CALL tap.query_is('SELECT partman._time_name(''2026-11-10 13:27:45'', ''SECOND'')', 'p20261110_132745', '_time_name: seconds in the name');
+CALL tap.query_is('SELECT partman._time_name(''2026-11-10 13:27:45'', ''SECOND'', NULL)', 'p20261110_132745', '_time_name: seconds in the name');
 CALL tap.query_is('SELECT partman._time_floor(''2026-11-10 13:27:59'', 45, ''SECOND'')', '2026-11-10 13:27:45', '_time_floor: 45 second grid since midnight');
 CALL tap.query_is('SELECT partman._time_steps(''2026-11-10 13:00:00'', ''2026-11-10 13:00:59'', 10, ''SECOND'')', '5', '_time_steps: whole 10 second slots');
 CALL tap.query_is('SELECT partman._time_add(''2026-11-10 23:59:59'', 1, ''SECOND'')', '2026-11-11 00:00:00', '_time_add: across midnight');

@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS part_config (
   sub_partition_expr       VARCHAR(255) NULL COMMENT 'expression for hash, column list for key',
   sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
   partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
+  datetime_string          VARCHAR(32)  NULL COMMENT 'DATE_FORMAT pattern for time partition names; NULL = default per interval',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_table (table_schema, table_name)
 ) ENGINE = InnoDB;

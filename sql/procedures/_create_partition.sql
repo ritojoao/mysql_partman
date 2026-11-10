@@ -49,6 +49,7 @@ BEGIN
   DECLARE v_nullable VARCHAR(3);
   DECLARE v_sm VARCHAR(8);
   DECLARE v_sx, v_dd VARCHAR(255);
+  DECLARE v_dts VARCHAR(32);
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
@@ -182,7 +183,7 @@ BEGIN
       IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
-                           'partition_data_directory') THEN
+                           'partition_data_directory', 'datetime_string') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
@@ -365,6 +366,37 @@ BEGIN
       CALL _fail('option partition_data_directory must be an absolute directory path, or null');
     END IF;
   END IF;
+
+  -- Option datetime_string: DATE_FORMAT pattern for the date part of time partition names. Only names change.
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.datetime_string') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.datetime_string'), v_jt = JSON_TYPE(v_val);
+    IF v_jt <> 'NULL' THEN
+      IF v_type <> 'time' THEN
+        CALL _fail('option datetime_string needs time partitioning');
+      END IF;
+      IF v_jt <> 'STRING' THEN
+        CALL _fail('option datetime_string must be a string');
+      END IF;
+      SET v_dts = JSON_UNQUOTE(v_val);
+      IF CHAR_LENGTH(v_dts) NOT BETWEEN 2 AND 32 THEN
+        CALL _fail('option datetime_string must have 2 to 32 characters');
+      END IF;
+      IF NOT (v_dts REGEXP BINARY '^(%[YmdHis]|_)+$') THEN
+        CALL _fail('option datetime_string may only use %Y %m %d %H %i %s and _');
+      END IF;
+      IF LOCATE('%Y', v_dts) = 0 THEN
+        CALL _fail('option datetime_string must include %Y');
+      END IF;
+      -- at least as fine as the interval unit, or two partitions would get the same name
+      IF (v_unit IN ('QUARTER', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND') AND LOCATE('%m', v_dts) = 0)
+         OR (v_unit IN ('WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND') AND LOCATE('%d', v_dts) = 0)
+         OR (v_unit IN ('HOUR', 'MINUTE', 'SECOND') AND LOCATE('%H', v_dts) = 0)
+         OR (v_unit IN ('MINUTE', 'SECOND') AND LOCATE('%i', v_dts) = 0)
+         OR (v_unit = 'SECOND' AND LOCATE('%s', v_dts) = 0) THEN
+        CALL _fail('option datetime_string is coarser than the interval: names would repeat');
+      END IF;
+    END IF;
+  END IF;
   SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
   IF v_sn IS NOT NULL THEN
     IF v_kt_set AND v_keep_table = 1 THEN
@@ -435,9 +467,9 @@ BEGIN
         IF v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)),
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
                             ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
@@ -465,11 +497,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory)
+                             partition_data_directory, datetime_string)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd);
+            v_sm, v_sx, v_sn, v_dd, v_dts);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -626,11 +658,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory)
+                             partition_data_directory, datetime_string)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd);
+            v_sm, v_sx, v_sn, v_dd, v_dts);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, NULL, FALSE);

@@ -36,17 +36,18 @@ proc: BEGIN
   DECLARE v_sn BIGINT;
 
   DECLARE v_dd VARCHAR(255);
+  DECLARE v_dts VARCHAR(32);
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
          pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax,
-         sub_partitions, partition_data_directory
+         sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
          v_offset, v_infinite, v_anp,
          v_pmax_limit, v_trx, v_keepidx, v_haspmax,
-         v_sn, v_dd
+         v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
@@ -183,9 +184,9 @@ proc: BEGIN
       IF v_t_hi IS NULL THEN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                           _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                          _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
+                          _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
   ELSE

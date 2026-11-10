@@ -147,6 +147,19 @@ Options:
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
+| `datetime_string` | none | pattern for the date part of time partition names (*since 0.7.0*); see below |
+
+`datetime_string` sets the date part of the names of time partitions, as pg_partman's column of the same name does.
+The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
+
+- Allowed tokens: `%Y`, `%m`, `%d`, `%H`, `%i`, `%s` and the literal `_` (2 to 32 characters, case-sensitive). `%Y` is required.
+- It must be at least as fine as the interval, so no two partitions share a name: YEAR needs `%Y`; QUARTER and MONTH need
+  `%m`; WEEK and DAY need `%m` and `%d`; HOUR adds `%H`; MINUTE adds `%i`; SECOND adds `%s`. `%Y%m` with a week interval is refused.
+- Example: `'%Y_%m_%d'` on a day interval gives `p2026_11_10`.
+- Only for time partitioning. Without it the names are `p20261110` (day, week, quarter), `p202611` (month), `p2026` (year),
+  `p20261110_130000` (hour, minute, second).
+- It applies only to partitions created from now on, by the manager or by maintenance. Existing partitions keep their names,
+  and adopting an already partitioned table renames nothing. The value is stored in `part_config.datetime_string`.
 
 ### Supported control columns
 
@@ -779,6 +792,7 @@ One row per managed table.
 | `long_trx_threshold` | INT | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | VARCHAR(8), VARCHAR(255), INT UNSIGNED | NULL | 0.7.0 | subpartitioning; see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | VARCHAR(255) | NULL | 0.7.0 | `DATA DIRECTORY` of new partitions |
+| `datetime_string` | VARCHAR(32) | NULL | 0.7.0 | `DATE_FORMAT` pattern for time partition names; NULL = default per interval |
 | `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_position` | JSON | NULL | 0.6.0 | |
