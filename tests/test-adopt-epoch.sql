@@ -104,7 +104,7 @@ CALL partman.create_partition('t.mic', 'ts', '1 day', '{"epoch": "microseconds",
 CALL tap.partition_bound_is('t', 'mic', 'p20261111', '1794441600000000', 'microseconds: bound');
 
 -- ---- rejections ----------------------------------------------------------------------------------
-CREATE TABLE t.r1 (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, c DATETIME, PRIMARY KEY (id, ts))
+CREATE TABLE t.r1 (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, c DATETIME NOT NULL, PRIMARY KEY (id, ts))
   PARTITION BY RANGE COLUMNS (ts) (PARTITION p1 VALUES LESS THAN (1794355200000), PARTITION pmax VALUES LESS THAN (MAXVALUE));
 CALL tap.throws_ok('CALL partman.create_partition(''t.r1'', ''ts'', ''1 day'', ''{"epoch": "milliseconds", "premake": 1, "pmax": false}'')',
                    '^partman: option pmax false: the table has a MAXVALUE partition', 'pmax false on a layout with pmax');

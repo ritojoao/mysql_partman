@@ -10,8 +10,8 @@ CALL tap.matches(partman._skip_reason(0, 1, 0, NULL), '^server is read only', 's
 CALL tap.matches(partman._skip_reason(0, 0, 1, NULL), '^server is read only', 'innodb_read_only skips (Aurora reader)');
 CALL tap.is(partman._skip_reason(0, 0, 0, 'PRIMARY'), NULL, 'Group Replication PRIMARY runs');
 CALL tap.is(partman._skip_reason(0, 0, 0, 'primary'), NULL, 'the role is not case sensitive');
-CALL tap.matches(partman._skip_reason(0, 0, 0, 'SECONDARY'), '^Group Replication member is not PRIMARY \(role secondary', 'Group Replication SECONDARY skips');
-CALL tap.matches(partman._skip_reason(0, 0, 0, ''), 'not PRIMARY \(role none', 'a member without a role (joining, recovering) skips');
+CALL tap.matches(partman._skip_reason(0, 0, 0, 'SECONDARY'), '^Group Replication member is not PRIMARY \\(role secondary', 'Group Replication SECONDARY skips');
+CALL tap.matches(partman._skip_reason(0, 0, 0, ''), 'not PRIMARY \\(role none', 'a member without a role (joining, recovering) skips');
 CALL tap.matches(partman._skip_reason(1, 0, 0, 'PRIMARY'), '^server is read only', 'read only wins on a PRIMARY');
 CALL tap.matches(partman._skip_reason(0, 0, 1, 'SECONDARY'), '^server is read only', 'read only is reported first');
 CALL tap.ok(CHAR_LENGTH(partman._skip_reason(0, 0, 0, 'SECONDARY')) < 128, 'the message fits a log column');
