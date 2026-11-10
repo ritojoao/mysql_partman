@@ -14,7 +14,7 @@ q "BEGIN; SELECT COUNT(*) FROM t.locked; DO SLEEP(10); COMMIT;" >/dev/null 2>&1 
 holder=$!
 sleep 2
 t0=$SECONDS
-do_sql "maintenance while locked" "CALL partman.run_maintenance_table('t.locked', FALSE)"
+do_sql "maintenance while locked" "CALL partman.run_maintenance_table('t.locked', NULL, FALSE)"
 took=$((SECONDS - t0))
 eq "two retries logged" "$(logs locked retry)" "2"
 eq "then an error" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE table_name = 'locked'
@@ -23,6 +23,6 @@ if (( took >= 3 && took <= 8 )); then pass "gave up in ${took}s"; else fail "gav
 eq "layout unchanged" "$(parts t locked)" "p0,p10,pmax"
 
 wait "$holder"
-do_sql "maintenance after the lock is gone" "CALL partman.run_maintenance_table('t.locked', FALSE)"
+do_sql "maintenance after the lock is gone" "CALL partman.run_maintenance_table('t.locked', NULL, FALSE)"
 eq "layout applied" "$(parts t locked)" "p0,p10,p20,p30,pmax"
 tap_finish

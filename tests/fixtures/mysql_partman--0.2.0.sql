@@ -559,7 +559,7 @@ DELIMITER $$
 
 CREATE PROCEDURE run_maintenance()
 BEGIN
-  CALL run_maintenance_table(NULL, FALSE);
+  CALL run_maintenance_table(NULL, NULL, FALSE);
 END$$
 
 DELIMITER ;

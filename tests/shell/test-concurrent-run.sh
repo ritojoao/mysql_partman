@@ -19,7 +19,7 @@ eq "session A holds the lock" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")
 do_sql "run_maintenance while the lock is held" "CALL partman.run_maintenance()"
 eq "skip logged" "$(skips)" "1"
 eq "layout unchanged" "$(parts t conc)" "p0,p10,pmax"
-do_sql "run_maintenance_table while the lock is held" "CALL partman.run_maintenance_table('t.conc', FALSE)"
+do_sql "run_maintenance_table while the lock is held" "CALL partman.run_maintenance_table('t.conc', NULL, FALSE)"
 eq "layout still unchanged" "$(parts t conc)" "p0,p10,pmax"
 eq "second skip logged" "$(skips)" "2"
 

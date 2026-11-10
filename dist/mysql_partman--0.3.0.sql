@@ -78,11 +78,11 @@ CREATE TABLE IF NOT EXISTS part_settings (
 ) ENGINE = InnoDB;
 
 INSERT IGNORE INTO part_settings (name, value, description) VALUES
-  ('maintenance_wait',   '0',   'seconds to wait for the maintenance lock; 0 = skip the run if it is held'),
+  ('maintenance_wait',   '0',   'seconds to sleep between tables during run_maintenance'),
   ('analyze',            'off', 'on = ANALYZE TABLE after maintenance changes a table'),
   ('skip_read_only',     'on',  'on = maintenance does nothing while the server is read only'),
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
-  ('default_premake',    '4',   'premake used by create_parent when p_premake is NULL');
+  ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given');
 
 DROP FUNCTION IF EXISTS _qi;
 
@@ -167,6 +167,23 @@ RETURN CONCAT('p', DATE_FORMAT(p_lower, CASE p_unit
 END))$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _time_trunc;
+
+DELIMITER $$
+
+-- Start of the calendar day, week (Monday), month, quarter or year that contains p_ts.
+-- Used by date_trunc_interval to align the first boundary of a new table.
+CREATE FUNCTION _time_trunc(p_ts DATETIME, p_unit VARCHAR(8)) RETURNS DATETIME
+  DETERMINISTIC NO SQL
+RETURN CASE p_unit
+  WHEN 'DAY'     THEN CAST(DATE(p_ts) AS DATETIME)
+  WHEN 'WEEK'    THEN CAST(DATE(p_ts) - INTERVAL WEEKDAY(p_ts) DAY AS DATETIME)
+  WHEN 'MONTH'   THEN CAST(DATE_FORMAT(p_ts, '%Y-%m-01') AS DATETIME)
+  WHEN 'QUARTER' THEN CAST(CONCAT(YEAR(p_ts), '-', LPAD(QUARTER(p_ts) * 3 - 2, 2, '0'), '-01') AS DATETIME)
+  WHEN 'YEAR'    THEN CAST(DATE_FORMAT(p_ts, '%Y-01-01') AS DATETIME)
+END$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS version;
 
 DELIMITER $$
@@ -175,6 +192,322 @@ DELIMITER $$
 CREATE FUNCTION version() RETURNS VARCHAR(16)
   DETERMINISTIC NO SQL
 RETURN '0.3.0'$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _create_partition;
+
+DELIMITER $$
+
+-- The logic behind create_partition and create_parent.
+--   p_type         NULL = derive from the control column; 'time' or 'id' = must match it (create_parent)
+--   p_min_premake  smallest accepted premake option (1 for create_partition, 0 for create_parent)
+CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
+                                   IN p_interval VARCHAR(32), IN p_options JSON, IN p_min_premake INT)
+BEGIN
+  DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
+  DECLARE v_ctype VARCHAR(16);
+  DECLARE v_type VARCHAR(8);
+  DECLARE v_unit, v_runit VARCHAR(8);
+  DECLARE v_norm, v_retention VARCHAR(32);
+  DECLARE v_expr, v_last_desc, v_fq, v_list, v_sql, v_msg, v_txt TEXT;
+  DECLARE v_keys, v_val JSON;
+  DECLARE v_key VARCHAR(64);
+  DECLARE v_jt VARCHAR(16);
+  DECLARE v_premake INT DEFAULT COALESCE(CAST(_setting('default_premake') AS UNSIGNED), 4);
+  DECLARE v_n, v_rn, v_k, v_i, v_nk, v_nparts, v_offset, v_start_i, v_order BIGINT;
+  DECLARE v_i_first, v_i_cur, v_i_ref, v_i_target BIGINT;
+  DECLARE v_id INT UNSIGNED;
+  DECLARE v_ok, v_has_start BOOL DEFAULT FALSE;
+  DECLARE v_auto, v_infinite, v_keep_table, v_keep_index TINYINT;
+  DECLARE v_start_t, v_t_first, v_t_ref, v_t_target DATETIME;
+  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+
+  SET @partman_run_id = NULL;
+  IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
+    CALL _fail('table must be schema-qualified, e.g. app.events');
+  END IF;
+  SET v_schema = REPLACE(SUBSTRING_INDEX(p_table, '.', 1), '`', ''),
+      v_table = REPLACE(SUBSTRING(p_table, LOCATE('.', p_table) + 1), '`', '');
+  IF p_type IS NOT NULL AND p_type NOT IN ('time', 'id') THEN
+    CALL _fail('type must be ''time'' or ''id''');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
+                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE = 'BASE TABLE') THEN
+    CALL _fail(CONCAT('table not found: ', p_table));
+  END IF;
+  IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
+    CALL _fail(CONCAT('already managed: ', p_table));
+  END IF;
+  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE) INTO v_col, v_ctype
+    FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column;
+  IF v_col IS NULL THEN
+    CALL _fail(CONCAT('column not found: ', p_column));
+  END IF;
+
+  -- The partition type follows from the column type.
+  IF v_ctype IN ('date', 'datetime') THEN
+    SET v_type = 'time';
+  ELSEIF v_ctype IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
+    SET v_type = 'id';
+  END IF;
+  IF p_type = 'time' AND NOT (v_type <=> 'time') THEN
+    CALL _fail('time partitioning needs a DATE or DATETIME column (RANGE COLUMNS does not accept TIMESTAMP)');
+  END IF;
+  IF p_type = 'id' AND NOT (v_type <=> 'id') THEN
+    CALL _fail('id partitioning needs an integer column');
+  END IF;
+  IF v_type IS NULL THEN
+    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE or DATETIME column, or an integer column'));
+  END IF;
+
+  CALL _parse_interval(v_type, p_interval, v_n, v_unit);
+  SET v_norm = IF(v_type = 'time', CONCAT(v_n, ' ', LOWER(v_unit)), p_interval);
+  IF v_type = 'time' AND v_unit IN ('MINUTE', 'HOUR') THEN
+    IF v_ctype = 'date' THEN
+      CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
+    END IF;
+    IF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
+      CALL _fail(CONCAT('interval ', v_norm, ' must divide 1440 minutes (one day) evenly'));
+    END IF;
+  END IF;
+
+  -- Options: key names first, then each value.
+  IF p_options IS NOT NULL THEN
+    IF JSON_TYPE(p_options) <> 'OBJECT' THEN
+      CALL _fail('options must be a JSON object');
+    END IF;
+    SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
+    WHILE v_i < v_nk DO
+      SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
+      IF v_key COLLATE utf8mb4_bin IN ('epoch', 'pmax', 'allow_copy') THEN
+        CALL _fail(CONCAT('option ', v_key, ' is not available in this version'));
+      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+                           'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
+                           'retention_schema', 'maintenance_order') THEN
+        CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
+      END IF;
+      SET v_i = v_i + 1;
+    END WHILE;
+  END IF;
+
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.premake') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.premake');
+    IF JSON_TYPE(v_val) <> 'INTEGER' OR CAST(v_val AS SIGNED) < p_min_premake OR CAST(v_val AS SIGNED) > 8000 THEN
+      CALL _fail(CONCAT('option premake must be an integer between ', p_min_premake, ' and 8000'));
+    END IF;
+    SET v_premake = CAST(v_val AS SIGNED);
+  END IF;
+  IF v_premake < p_min_premake THEN
+    SET v_premake = p_min_premake;
+  END IF;
+
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.start_partition') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.start_partition'), v_jt = JSON_TYPE(v_val);
+    IF v_type = 'time' THEN
+      SET v_txt = IF(v_jt = 'STRING', JSON_UNQUOTE(v_val), NULL);
+      IF v_txt IS NULL OR v_txt NOT REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}:[0-9]{2})?$' THEN
+        CALL _fail('option start_partition must be a date or datetime string, e.g. ''2026-11-01 00:00:00''');
+      END IF;
+      BEGIN
+        -- Strict mode raises on a day that does not exist, 2026-02-30.
+        DECLARE EXIT HANDLER FOR SQLEXCEPTION
+          CALL _fail('option start_partition is not a valid date between 1970-01-01 and 2999-12-31');
+        SET v_start_t = CAST(v_txt AS DATETIME);
+      END;
+      IF v_start_t IS NULL OR v_start_t < '1970-01-01 00:00:00' OR v_start_t > '2999-12-31 23:59:59' THEN
+        CALL _fail('option start_partition is not a valid date between 1970-01-01 and 2999-12-31');
+      END IF;
+    ELSE
+      IF v_jt <> 'INTEGER' THEN
+        CALL _fail('option start_partition must be an integer for id partitioning');
+      END IF;
+      SET v_start_i = CAST(v_val AS SIGNED);
+    END IF;
+    SET v_has_start = TRUE;
+  END IF;
+
+  SET v_offset = 0;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.offset_id') THEN
+    IF v_type <> 'id' THEN
+      CALL _fail('option offset_id is only for id partitioning');
+    END IF;
+    SET v_val = JSON_EXTRACT(p_options, '$.offset_id');
+    IF JSON_TYPE(v_val) <> 'INTEGER' OR CAST(v_val AS SIGNED) < 0 OR CAST(v_val AS SIGNED) >= v_n THEN
+      CALL _fail(CONCAT('option offset_id must be an integer from 0 to ', v_n - 1, ' (less than the interval)'));
+    END IF;
+    SET v_offset = CAST(v_val AS SIGNED);
+  END IF;
+
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.date_trunc_interval') THEN
+    IF v_type <> 'time' THEN
+      CALL _fail('option date_trunc_interval is only for time partitioning');
+    END IF;
+    SET v_val = JSON_EXTRACT(p_options, '$.date_trunc_interval');
+    SET v_trunc = IF(JSON_TYPE(v_val) = 'STRING', LOWER(LEFT(JSON_UNQUOTE(v_val), 16)), NULL);
+    IF v_trunc IS NULL OR v_trunc NOT IN ('day', 'week', 'month', 'quarter', 'year') THEN
+      CALL _fail('option date_trunc_interval must be one of day, week, month, quarter, year');
+    END IF;
+    SET v_trunc = UPPER(v_trunc);
+    -- The rank of a unit is its position in this list.
+    IF LOCATE(v_trunc, 'MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') < LOCATE(v_unit, 'MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') THEN
+      CALL _fail(CONCAT('option date_trunc_interval ', LOWER(v_trunc), ' is finer than the interval unit ', LOWER(v_unit)));
+    END IF;
+  END IF;
+
+  CALL _option_bool(p_options, 'automatic_maintenance', 1, TRUE, v_auto);
+  CALL _option_bool(p_options, 'infinite_time_partitions', 1, FALSE, v_infinite);
+  CALL _option_bool(p_options, 'retention_keep_table', 1, FALSE, v_keep_table);
+  CALL _option_bool(p_options, 'retention_keep_index', 1, FALSE, v_keep_index);
+
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.retention'), v_jt = JSON_TYPE(v_val);
+    IF v_jt <> 'NULL' THEN
+      IF v_type = 'time' THEN
+        IF v_jt <> 'STRING' THEN
+          CALL _fail('option retention must be an interval string, e.g. ''90 day''');
+        END IF;
+        BEGIN
+          DECLARE EXIT HANDLER FOR SQLSTATE '45000'
+          BEGIN
+            GET DIAGNOSTICS CONDITION 1 v_msg = MESSAGE_TEXT;
+            CALL _fail(CONCAT('option retention: ', REPLACE(v_msg, 'partman: ', '')));
+          END;
+          CALL _parse_interval('time', JSON_UNQUOTE(v_val), v_rn, v_runit);
+        END;
+        SET v_retention = CONCAT(v_rn, ' ', LOWER(v_runit));
+      ELSE
+        IF v_jt NOT IN ('INTEGER', 'STRING') OR JSON_UNQUOTE(v_val) NOT REGEXP '^[1-9][0-9]{0,17}$' THEN
+          CALL _fail('option retention must be a positive integer for id partitioning');
+        END IF;
+        SET v_retention = JSON_UNQUOTE(v_val);
+      END IF;
+    END IF;
+  END IF;
+
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_schema') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.retention_schema'), v_jt = JSON_TYPE(v_val);
+    IF v_jt <> 'NULL' THEN
+      IF v_jt <> 'STRING' OR CHAR_LENGTH(JSON_UNQUOTE(v_val)) NOT BETWEEN 1 AND 64 THEN
+        CALL _fail('option retention_schema must be a schema name of 1 to 64 characters');
+      END IF;
+      SET v_rschema = JSON_UNQUOTE(v_val);
+      IF NOT EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = v_rschema) THEN
+        CALL _fail(CONCAT('option retention_schema: schema not found: ', v_rschema));
+      END IF;
+    END IF;
+  END IF;
+
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.maintenance_order') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.maintenance_order'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'INTEGER' AND CAST(v_val AS SIGNED) BETWEEN -2147483648 AND 2147483647 THEN
+      SET v_order = CAST(v_val AS SIGNED);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option maintenance_order must be a 32-bit integer or null');
+    END IF;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS
+              WHERE (CONSTRAINT_SCHEMA = v_schema AND TABLE_NAME = v_table)
+                 OR (UNIQUE_CONSTRAINT_SCHEMA = v_schema AND REFERENCED_TABLE_NAME = v_table)) THEN
+    CALL _fail('partitioned tables cannot have foreign keys, and this table has or is referenced by one');
+  END IF;
+
+  SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+  SELECT MAX(PARTITION_METHOD), MAX(PARTITION_EXPRESSION) INTO v_method, v_expr
+    FROM information_schema.PARTITIONS
+   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
+
+  IF v_method IS NULL THEN
+    -- Unpartitioned: must be empty, so PARTITION BY copies nothing.
+    SET @partman_rows = NULL;
+    SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq, ' LIMIT 1) AS t');
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    IF @partman_rows > 0 THEN
+      CALL _fail('table is not empty; partitioning existing data is not supported yet');
+    END IF;
+
+    -- First boundary, then everything up to the target maintenance would use: premake periods past the
+    -- one holding NOW() (time) or id 0 (id), or past the first partition when that is later.
+    SET v_k = 0, v_list = '';
+    IF v_type = 'time' THEN
+      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, NOW()), v_trunc),
+                                              _time_floor(COALESCE(v_start_t, NOW()), v_n, v_unit)),
+          v_t_ref = GREATEST(v_t_first, _time_floor(NOW(), v_n, v_unit)),
+          v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
+      WHILE _time_add(v_t_first, v_k * v_n, v_unit) < v_t_target DO
+        IF v_k >= 8191 THEN
+          CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
+        END IF;
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit)),
+                            ' VALUES LESS THAN (', _time_literal(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_ctype), '), ');
+        SET v_k = v_k + 1;
+      END WHILE;
+    ELSE
+      SET v_i_first = IF(v_has_start, v_offset + FLOOR((v_start_i - v_offset) / v_n) * v_n, v_offset),
+          v_i_cur = v_offset + FLOOR((0 - v_offset) / v_n) * v_n,
+          v_i_ref = GREATEST(v_i_first, v_i_cur),
+          v_i_target = v_i_ref + (v_premake + 1) * v_n;
+      WHILE v_i_first + v_k * v_n < v_i_target DO
+        IF v_k >= 8191 THEN
+          CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
+        END IF;
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_first + v_k * v_n)),
+                            ' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, '), ');
+        SET v_k = v_k + 1;
+      END WHILE;
+    END IF;
+
+    INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
+                             partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
+                             retention, retention_keep_table, retention_keep_index, retention_schema,
+                             automatic_maintenance, maintenance_order)
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
+            v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
+    SET v_id = LAST_INSERT_ID();
+    SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY RANGE COLUMNS(', _qi(v_col), ') (', v_list,
+                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    IF NOT v_ok THEN
+      DELETE FROM part_config WHERE id = v_id;
+      CALL _fail(v_msg);
+    END IF;
+  ELSE
+    -- Already partitioned: adopt it if the layout is the one maintenance expects.
+    IF v_has_start THEN
+      CALL _fail('option start_partition cannot be used on a table that is already partitioned');
+    END IF;
+    IF v_method <> 'RANGE COLUMNS' OR REPLACE(v_expr, '`', '') <> v_col THEN
+      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, '), found ', v_method, '(', v_expr, ')'));
+    END IF;
+    SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+    SELECT PARTITION_NAME, PARTITION_DESCRIPTION INTO v_last_name, v_last_desc
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+     ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1;
+    IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
+      CALL _fail('last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+    END IF;
+
+    INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
+                             partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
+                             retention, retention_keep_table, retention_keep_index, retention_schema,
+                             automatic_maintenance, maintenance_order)
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
+            v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
+    SET v_id = LAST_INSERT_ID();
+    CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
+    CALL _maintain_one(v_id, NULL, FALSE);
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+  END IF;
+END$$
 
 DELIMITER ;
 DROP PROCEDURE IF EXISTS _exec;
@@ -243,8 +576,9 @@ DELIMITER $$
 CREATE PROCEDURE _log(IN p_id INT UNSIGNED, IN p_action VARCHAR(32), IN p_status VARCHAR(16),
                       IN p_stmt TEXT, IN p_msg TEXT)
 BEGIN
-  INSERT INTO part_log (config_id, table_schema, table_name, action, status, statement, message)
-  SELECT p_id, c.table_schema, c.table_name, p_action, p_status, p_stmt, p_msg
+  -- @partman_run_id is set by _run_maintenance for the length of one call, NULL otherwise.
+  INSERT INTO part_log (config_id, table_schema, table_name, action, status, statement, message, run_id)
+  SELECT p_id, c.table_schema, c.table_name, p_action, p_status, p_stmt, p_msg, @partman_run_id
     FROM (SELECT 1) AS one
     LEFT JOIN part_config AS c ON c.id = p_id;
 END$$
@@ -255,26 +589,33 @@ DROP PROCEDURE IF EXISTS _maintain_one;
 DELIMITER $$
 
 -- Premake, pmax check and retention for one managed table.
-CREATE PROCEDURE _maintain_one(IN p_id INT UNSIGNED, IN p_dry_run BOOL)
+-- Sets maintenance_last_run to NOW(), or to NULL when a step failed (not in a dry run).
+--   p_analyze  1/0 or NULL = follow analyze_new_partition, then the setting (ANALYZE itself is not done yet)
+CREATE PROCEDURE _maintain_one(IN p_id INT UNSIGNED, IN p_analyze TINYINT, IN p_dry_run BOOL)
 proc: BEGIN
   DECLARE v_schema, v_table, v_col, v_rschema, v_last_name, v_part, v_archive VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_ptype, v_unit, v_runit VARCHAR(8);
   DECLARE v_interval, v_retention VARCHAR(32);
   DECLARE v_premake, v_maxrun, v_lwt INT UNSIGNED;
-  DECLARE v_keep TINYINT;
-  DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows BIGINT;
+  DECLARE v_keep, v_infinite, v_anp TINYINT;
+  DECLARE v_analyze BOOL;
+  DECLARE v_failed BOOL DEFAULT FALSE;
+  DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows, v_offset BIGINT;
   DECLARE v_fq, v_afq, v_qcol, v_list, v_sql, v_msg, v_last_desc, v_prev_desc, v_drop TEXT;
   DECLARE v_pmax_max VARCHAR(64);
   DECLARE v_too_many, v_ok BOOL DEFAULT FALSE;
-  DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut DATETIME;
+  DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
-         premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout
+         premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
+         offset_id, infinite_time_partitions, analyze_new_partition
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
-         v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt
+         v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
+         v_offset, v_infinite, v_anp
     FROM part_config WHERE id = p_id;
+  SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
   SET SESSION lock_wait_timeout = v_lwt;
   SET SESSION group_concat_max_len = 1048576;
@@ -296,6 +637,9 @@ proc: BEGIN
   IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
               'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+    IF NOT p_dry_run THEN
+      UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
+    END IF;
     LEAVE proc;
   END IF;
 
@@ -316,7 +660,22 @@ proc: BEGIN
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
     SET v_t_last = CAST(TRIM(BOTH '''' FROM v_prev_desc) AS DATETIME);
-    SET v_t_target = _time_add(_time_floor(NOW(), v_n, v_unit), (v_premake + 1) * v_n, v_unit);
+    IF v_infinite THEN
+      SET v_t_ref = NOW();
+    ELSE
+      -- Premake from the newest row; an empty table gets nothing new.
+      SET @partman_max = NULL;
+      SET @partman_q = CONCAT('SELECT MAX(', v_qcol, ') INTO @partman_max FROM ', v_fq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_t_ref = CAST(@partman_max AS DATETIME);
+    END IF;
+    IF v_t_ref IS NULL THEN
+      SET v_t_target = v_t_last;
+    ELSE
+      SET v_t_target = _time_add(_time_floor(v_t_ref, v_n, v_unit), (v_premake + 1) * v_n, v_unit);
+    END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
       IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= CAST(v_pmax_max AS DATETIME))) THEN
@@ -338,7 +697,7 @@ proc: BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     SET v_i_max = @partman_max;
-    SET v_i_target = (FLOOR(COALESCE(v_i_max, 0) / v_n) + 1 + v_premake) * v_n;
+    SET v_i_target = v_offset + (FLOOR((COALESCE(v_i_max, 0) - v_offset) / v_n) + 1 + v_premake) * v_n;
     grow: LOOP
       SET v_i_lo = v_i_last + v_k * v_n;
       IF v_i_lo >= v_i_target THEN
@@ -364,6 +723,9 @@ proc: BEGIN
     SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
                        'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
     CALL _exec(p_id, 'premake', v_sql, p_dry_run, v_ok, v_msg);
+    IF NOT v_ok THEN
+      SET v_failed = TRUE;
+    END IF;
   END IF;
 
   -- Retention: expired partitions, never the last one before pmax.
@@ -395,6 +757,9 @@ proc: BEGIN
     IF v_drop IS NOT NULL AND NOT v_keep THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(v_drop, ',', '`, `'), '`');
       CALL _exec(p_id, 'retention', v_sql, p_dry_run, v_ok, v_msg);
+      IF NOT v_ok THEN
+        SET v_failed = TRUE;
+      END IF;
     ELSEIF v_drop IS NOT NULL THEN
       archive: WHILE v_drop <> '' DO
         SET v_part = SUBSTRING_INDEX(v_drop, ',', 1);
@@ -414,6 +779,7 @@ proc: BEGIN
                      p_dry_run, v_ok, v_msg);
         END IF;
         IF NOT v_ok THEN
+          SET v_failed = TRUE;
           LEAVE archive;
         END IF;
       END WHILE archive;
@@ -421,7 +787,36 @@ proc: BEGIN
   END IF;
 
   IF NOT p_dry_run THEN
-    UPDATE part_config SET maintenance_last_run = NOW() WHERE id = p_id;
+    UPDATE part_config SET maintenance_last_run = IF(v_failed, NULL, NOW()) WHERE id = p_id;
+  END IF;
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _option_bool;
+
+DELIMITER $$
+
+-- Read a boolean key of a create_partition options object into p_out (1 or 0).
+-- Missing key: p_default. Accepted: true/false and 0/1; with p_onoff also 'on'/'off'.
+CREATE PROCEDURE _option_bool(IN p_options JSON, IN p_key VARCHAR(32), IN p_default TINYINT,
+                              IN p_onoff BOOL, OUT p_out TINYINT)
+BEGIN
+  DECLARE v_val JSON;
+  DECLARE v_type VARCHAR(16);
+  DECLARE v_txt VARCHAR(16);
+
+  SET p_out = p_default;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', CONCAT('$.', p_key)) THEN
+    SET v_val = JSON_EXTRACT(p_options, CONCAT('$.', p_key)),
+        v_type = JSON_TYPE(v_val),
+        v_txt = LOWER(LEFT(JSON_UNQUOTE(v_val), 16));
+    IF v_type = 'BOOLEAN' OR (v_type = 'INTEGER' AND v_txt IN ('0', '1')) THEN
+      SET p_out = v_txt IN ('true', '1');
+    ELSEIF p_onoff AND v_type = 'STRING' AND v_txt IN ('on', 'off') THEN
+      SET p_out = v_txt = 'on';
+    ELSE
+      CALL _fail(CONCAT('option ', p_key, ' must be ', IF(p_onoff, '''on'', ''off'', true, false, 1 or 0', 'true, false, 1 or 0')));
+    END IF;
   END IF;
 END$$
 
@@ -461,149 +856,129 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS _run_maintenance;
+
+DELIMITER $$
+
+-- The engine behind run_maintenance, run_maintenance_table and run_maintenance_proc.
+--   p_table    'schema.table' (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
+--   p_analyze  1/0 or NULL = follow the setting
+--   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
+-- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
+-- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
+CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL,
+                                  IN p_wait DECIMAL(10,3))
+BEGIN
+  DECLARE v_done BOOL DEFAULT FALSE;
+  DECLARE v_first BOOL DEFAULT TRUE;
+  DECLARE v_id INT UNSIGNED;
+  DECLARE v_run BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
+  DECLARE v_wait DECIMAL(10,3) DEFAULT GREATEST(COALESCE(p_wait, CAST(_setting('maintenance_wait') AS DECIMAL(10,3)), 0), 0);
+  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE cur CURSOR FOR
+    SELECT id FROM part_config
+     WHERE (p_table IS NULL AND automatic_maintenance = 1)
+        OR CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')
+     ORDER BY maintenance_order IS NULL, maintenance_order, table_schema, table_name;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+
+  IF p_table IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM part_config WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')) THEN
+    CALL _fail(CONCAT('not managed: ', p_table));
+  END IF;
+
+  SET @partman_run_id = NULL;
+  IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
+    CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
+  ELSE
+    -- Under the lock, so two runs never share an id.
+    SET v_run = (SELECT COALESCE(MAX(run_id), 0) + 1 FROM part_log);
+    SET @partman_run_id = v_run;
+
+    OPEN cur;
+    tables: LOOP
+      FETCH cur INTO v_id;
+      IF v_done THEN
+        LEAVE tables;
+      END IF;
+      IF NOT v_first AND v_wait > 0 THEN
+        DO SLEEP(v_wait);
+      END IF;
+      SET v_first = FALSE;
+      BEGIN
+        -- One broken table must not stop the others.
+        DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        BEGIN
+          GET DIAGNOSTICS CONDITION 1 @partman_errno = MYSQL_ERRNO, @partman_msg = MESSAGE_TEXT;
+          CALL _log(v_id, 'maintenance', 'error', NULL, CONCAT('errno ', @partman_errno, ': ', @partman_msg));
+          IF NOT v_dry THEN
+            UPDATE part_config SET maintenance_last_run = NULL WHERE id = v_id;
+          END IF;
+        END;
+        CALL _maintain_one(v_id, p_analyze, v_dry);
+      END;
+    END LOOP;
+    CLOSE cur;
+
+    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+    DO RELEASE_LOCK('partman.maintenance');
+    SET @partman_run_id = NULL;
+  END IF;
+
+  IF v_dry THEN
+    SELECT action, statement, message
+      FROM part_log
+     WHERE v_run IS NOT NULL AND run_id = v_run AND status = 'dry_run'
+     ORDER BY id;
+  END IF;
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS create_parent;
 
 DELIMITER $$
 
--- Put a table under management.
+-- Put a table under management. The short form of create_partition.
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_column) with pmax VALUES LESS THAN (MAXVALUE) last
---   p_type     'time' (DATE/DATETIME column) or 'id' (integer column)
+--   p_type     'time' (DATE/DATETIME column) or 'id' (integer column); must match the column
 --   p_interval '<n> minute|hour|day|week|month|year' (or hourly, daily, weekly, monthly, quarterly,
 --              yearly), or an integer for id. Minute and hour intervals need a DATETIME column
 --              and must divide 1440 minutes evenly. Stored as '<n> <unit>'.
---   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4)
+--   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4; 0 is allowed)
 CREATE PROCEDURE create_parent(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                IN p_interval VARCHAR(32), IN p_premake INT)
 BEGIN
-  DECLARE v_schema, v_table, v_col, v_method, v_last_name VARCHAR(64);
-  DECLARE v_ctype VARCHAR(16);
-  DECLARE v_unit VARCHAR(8);
-  DECLARE v_norm VARCHAR(32);
-  DECLARE v_expr, v_last_desc, v_fq, v_list, v_sql, v_msg TEXT;
-  DECLARE v_premake INT DEFAULT COALESCE(p_premake, CAST(_setting('default_premake') AS UNSIGNED), 4);
-  DECLARE v_n, v_k, v_nparts BIGINT;
-  DECLARE v_id INT UNSIGNED;
-  DECLARE v_ok BOOL;
-  DECLARE v_start DATETIME;
-  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
-  DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
-
-  IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
-    CALL _fail('table must be schema-qualified, e.g. app.events');
-  END IF;
-  SET v_schema = REPLACE(SUBSTRING_INDEX(p_table, '.', 1), '`', ''),
-      v_table = REPLACE(SUBSTRING(p_table, LOCATE('.', p_table) + 1), '`', '');
   IF p_type IS NULL OR p_type NOT IN ('time', 'id') THEN
     CALL _fail('type must be ''time'' or ''id''');
   END IF;
-  IF v_premake < 0 THEN
+  IF p_premake < 0 THEN
     CALL _fail('premake must be >= 0');
   END IF;
-  CALL _parse_interval(p_type, p_interval, v_n, v_unit);
+  CALL _create_partition(p_table, p_column, p_type, p_interval,
+                         IF(p_premake IS NULL, JSON_OBJECT(), JSON_OBJECT('premake', p_premake)), 0);
+END$$
 
-  IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
-                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE = 'BASE TABLE') THEN
-    CALL _fail(CONCAT('table not found: ', p_table));
-  END IF;
-  IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
-    CALL _fail(CONCAT('already managed: ', p_table));
-  END IF;
-  SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE) INTO v_col, v_ctype
-    FROM information_schema.COLUMNS
-   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column;
-  IF v_col IS NULL THEN
-    CALL _fail(CONCAT('column not found: ', p_column));
-  END IF;
-  IF p_type = 'time' AND v_ctype NOT IN ('date', 'datetime') THEN
-    CALL _fail('time partitioning needs a DATE or DATETIME column (RANGE COLUMNS does not accept TIMESTAMP)');
-  END IF;
-  IF p_type = 'id' AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
-    CALL _fail('id partitioning needs an integer column');
-  END IF;
-  SET v_norm = IF(p_type = 'time', CONCAT(v_n, ' ', LOWER(v_unit)), p_interval);
-  IF p_type = 'time' AND v_unit IN ('MINUTE', 'HOUR') THEN
-    IF v_ctype = 'date' THEN
-      CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
-    END IF;
-    IF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
-      CALL _fail(CONCAT('interval ', v_norm, ' must divide 1440 minutes (one day) evenly'));
-    END IF;
-  END IF;
-  IF EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS
-              WHERE (CONSTRAINT_SCHEMA = v_schema AND TABLE_NAME = v_table)
-                 OR (UNIQUE_CONSTRAINT_SCHEMA = v_schema AND REFERENCED_TABLE_NAME = v_table)) THEN
-    CALL _fail('partitioned tables cannot have foreign keys, and this table has or is referenced by one');
-  END IF;
+DELIMITER ;
+DROP PROCEDURE IF EXISTS create_partition;
 
-  SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
-  SELECT MAX(PARTITION_METHOD), MAX(PARTITION_EXPRESSION) INTO v_method, v_expr
-    FROM information_schema.PARTITIONS
-   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
+DELIMITER $$
 
-  IF v_method IS NULL THEN
-    -- Unpartitioned: must be empty, so PARTITION BY copies nothing.
-    SET @partman_rows = NULL;
-    SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq, ' LIMIT 1) AS t');
-    PREPARE partman_q FROM @partman_q;
-    EXECUTE partman_q;
-    DEALLOCATE PREPARE partman_q;
-    IF @partman_rows > 0 THEN
-      CALL _fail('table is not empty; partitioning existing data is not supported yet');
-    END IF;
-
-    SET v_k = 0, v_list = '';
-    IF p_type = 'time' THEN
-      SET v_start = _time_floor(NOW(), v_n, v_unit);
-      WHILE v_k <= v_premake DO
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_start, v_k * v_n, v_unit), v_unit)),
-                            ' VALUES LESS THAN (', _time_literal(_time_add(v_start, (v_k + 1) * v_n, v_unit), v_ctype), '), ');
-        SET v_k = v_k + 1;
-      END WHILE;
-    ELSE
-      WHILE v_k <= v_premake DO
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_k * v_n)),
-                            ' VALUES LESS THAN (', (v_k + 1) * v_n, '), ');
-        SET v_k = v_k + 1;
-      END WHILE;
-    END IF;
-
-    INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
-                             partition_interval, premake)
-    VALUES (v_schema, v_table, v_col, v_ctype, p_type, v_norm, v_premake);
-    SET v_id = LAST_INSERT_ID();
-    SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY RANGE COLUMNS(', _qi(v_col), ') (', v_list,
-                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
-    CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
-    SET SESSION lock_wait_timeout = v_old_lwt;
-    IF NOT v_ok THEN
-      DELETE FROM part_config WHERE id = v_id;
-      CALL _fail(v_msg);
-    END IF;
-  ELSE
-    -- Already partitioned: adopt it if the layout is the one maintenance expects.
-    IF v_method <> 'RANGE COLUMNS' OR REPLACE(v_expr, '`', '') <> v_col THEN
-      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, '), found ', v_method, '(', v_expr, ')'));
-    END IF;
-    SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
-    SELECT PARTITION_NAME, PARTITION_DESCRIPTION INTO v_last_name, v_last_desc
-      FROM information_schema.PARTITIONS
-     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-     ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1;
-    IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
-      CALL _fail('last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
-    END IF;
-
-    INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
-                             partition_interval, premake)
-    VALUES (v_schema, v_table, v_col, v_ctype, p_type, v_norm, v_premake);
-    SET v_id = LAST_INSERT_ID();
-    CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
-    CALL _maintain_one(v_id, FALSE);
-    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
-  END IF;
+-- Put a table under management, with options. The partition type comes from the column:
+-- DATE and DATETIME are time, integer types are id.
+--   p_table    'schema.table', empty and unpartitioned, or already partitioned
+--              by RANGE COLUMNS(p_control) with pmax VALUES LESS THAN (MAXVALUE) last
+--   p_interval as in create_parent
+--   p_options  JSON object or NULL (defaults). Keys: premake, start_partition, offset_id,
+--              date_trunc_interval, automatic_maintenance, infinite_time_partitions, retention,
+--              retention_keep_table, retention_keep_index, retention_schema, maintenance_order.
+--              See docs/mysql_partman.md. Unknown keys and bad values raise 'partman: ' errors.
+CREATE PROCEDURE create_partition(IN p_table VARCHAR(130), IN p_control VARCHAR(64),
+                                  IN p_interval VARCHAR(32), IN p_options JSON)
+BEGIN
+  CALL _create_partition(p_table, p_control, NULL, p_interval, p_options, 1);
 END$$
 
 DELIMITER ;
@@ -611,9 +986,23 @@ DROP PROCEDURE IF EXISTS run_maintenance;
 
 DELIMITER $$
 
+-- Maintain every table with automatic_maintenance = 1, sleeping setting maintenance_wait seconds between tables.
 CREATE PROCEDURE run_maintenance()
 BEGIN
-  CALL run_maintenance_table(NULL, FALSE);
+  CALL _run_maintenance(NULL, NULL, FALSE, NULL);
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS run_maintenance_proc;
+
+DELIMITER $$
+
+-- Same work as run_maintenance(), one table at a time.
+--   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
+--   p_analyze  1/0 = override the analyze setting; NULL = use it
+CREATE PROCEDURE run_maintenance_proc(IN p_wait DECIMAL(10,3), IN p_analyze TINYINT)
+BEGIN
+  CALL _run_maintenance(NULL, p_analyze, FALSE, p_wait);
 END$$
 
 DELIMITER ;
@@ -622,50 +1011,12 @@ DROP PROCEDURE IF EXISTS run_maintenance_table;
 DELIMITER $$
 
 -- Maintain one table ('schema.table'), or every table with automatic_maintenance = 1 when p_table is NULL.
--- With p_dry_run = TRUE nothing changes; the statements are written to part_log with status dry_run.
-CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(130), IN p_dry_run BOOL)
-proc: BEGIN
-  DECLARE v_done BOOL DEFAULT FALSE;
-  DECLARE v_id INT UNSIGNED;
-  DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
-  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
-  DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
-  DECLARE cur CURSOR FOR
-    SELECT id FROM part_config
-     WHERE (p_table IS NULL AND automatic_maintenance = 1)
-        OR CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')
-     ORDER BY id;
-  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
-
-  IF p_table IS NOT NULL AND NOT EXISTS (
-       SELECT 1 FROM part_config WHERE CONCAT(table_schema, '.', table_name) = REPLACE(p_table, '`', '')) THEN
-    CALL _fail(CONCAT('not managed: ', p_table));
-  END IF;
-  IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
-    CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
-    LEAVE proc;
-  END IF;
-
-  OPEN cur;
-  tables: LOOP
-    FETCH cur INTO v_id;
-    IF v_done THEN
-      LEAVE tables;
-    END IF;
-    BEGIN
-      -- One broken table must not stop the others.
-      DECLARE EXIT HANDLER FOR SQLEXCEPTION
-      BEGIN
-        GET DIAGNOSTICS CONDITION 1 @partman_errno = MYSQL_ERRNO, @partman_msg = MESSAGE_TEXT;
-        CALL _log(v_id, 'maintenance', 'error', NULL, CONCAT('errno ', @partman_errno, ': ', @partman_msg));
-      END;
-      CALL _maintain_one(v_id, v_dry);
-    END;
-  END LOOP;
-  CLOSE cur;
-
-  SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
-  DO RELEASE_LOCK('partman.maintenance');
+--   p_analyze  1/0 = override the analyze setting; NULL = use it (accepted now, ANALYZE itself comes later)
+--   p_dry_run  1 = change nothing; the statements are written to part_log with status dry_run and
+--              returned as a result set (action, statement, message)
+CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL)
+BEGIN
+  CALL _run_maintenance(p_table, p_analyze, p_dry_run, 0);
 END$$
 
 DELIMITER ;

@@ -115,15 +115,15 @@ type unless `epoch` is given. Options:
 
 | key | default | meaning |
 |---|---|---|
-| `premake` | setting `default_premake` (4) | partitions kept ahead |
-| `start_partition` | current period / 0 | first partition's lower bound: a date/time or an integer |
-| `offset_id` | 0 | shift id boundaries, e.g. interval 1000 and offset 1 give 1, 1001, 2001 |
-| `date_trunc_interval` | derived from interval | truncate boundaries to `'week'`, `'month'`, `'quarter'`, `'year'` for intervals that do not align by themselves, e.g. `'2 week'` |
-| `epoch` | `none` | integer column holds a Unix time in `seconds`, `milliseconds`, `microseconds` or `nanoseconds`; partitioning is then by time (0.5.0) |
+| `premake` | setting `default_premake` (4) | partitions kept ahead; integer 1 to 8000 (`create_parent` also accepts 0) |
+| `start_partition` | current period / 0 | first partition: a `'YYYY-MM-DD'` or `'YYYY-MM-DD hh:mm:ss'` string (1970-01-01 to 2999-12-31) or an integer; aligned down to the grid and created through the current period + premake. Rejected for a table that is already partitioned |
+| `offset_id` | 0 | `id` only, 0 to interval - 1: boundaries on `offset + n * interval`, e.g. interval 1000 and offset 1 give 1, 1001, 2001 |
+| `date_trunc_interval` | none | `time` only: `'day'`, `'week'`, `'month'`, `'quarter'` or `'year'` (any case), not finer than the interval. Truncates the first boundary at creation, e.g. `'2 week'` with `'month'` starts on the 1st; later partitions continue from the last bound |
+| `epoch` | `none` (rejected: "not available in this version" until 0.5.0) | integer column holds a Unix time in `seconds`, `milliseconds`, `microseconds` or `nanoseconds`; partitioning is then by time (0.5.0) |
 | `infinite_time_partitions` | 1 | 1: premake from the clock. 0: premake from the newest row, as pg_partman does by default |
-| `automatic_maintenance` | 1 | 0: only `run_maintenance_table` touches it |
-| `retention`, `retention_keep_table`, `retention_keep_index`, `retention_schema` | none, 1, 1, NULL | see [Retention](#retention) |
-| `maintenance_order` | NULL | lower runs first; NULL last |
+| `automatic_maintenance` | 1 | `'on'`/`'off'`, true/false or 1/0. Off: only `run_maintenance_table` touches it |
+| `retention`, `retention_keep_table`, `retention_keep_index`, `retention_schema` | none, 1, 1, NULL | see [Retention](#retention); `retention_schema` must already exist |
+| `maintenance_order` | NULL | integer or `null`; lower runs first, NULL last, ties by schema and table name |
 | `pmax` | true | false: no catch-all partition; inserts beyond the last partition fail (0.5.0) |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 
@@ -178,7 +178,7 @@ CALL partman.run_maintenance();
 ```
 
 Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
-Never raises: failures are logged per table and the run continues. Returns
+Never raises: failures are logged per table, `maintenance_last_run` becomes NULL for that table, and the run continues. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables. Returns
 immediately when the server is read-only or when another run is in progress.
 
 ### run_maintenance_table
@@ -191,7 +191,8 @@ CALL partman.run_maintenance_table(p_table, p_analyze, p_dry_run);
 
 Maintains one table regardless of `automatic_maintenance`. With `p_dry_run = 1`
 it writes the statements it would run to `part_log` with status `dry_run`,
-returns them as a result set, and changes nothing.
+returns them as a result set (`action`, `statement`, `message`), and changes nothing,
+including `maintenance_last_run`. `p_analyze` is accepted and has no effect yet.
 
 ### run_maintenance_proc
 
@@ -201,8 +202,8 @@ returns them as a result set, and changes nothing.
 CALL partman.run_maintenance_proc(p_wait, p_analyze);
 ```
 
-Same as `run_maintenance()` with explicit seconds to wait between tables and an
-analyze override. Name kept for pg_partman familiarity.
+Same as `run_maintenance()` with explicit seconds to wait between tables (`p_wait` NULL = setting `maintenance_wait`, 0 = no pause, negative = 0) and an
+analyze override (accepted, no effect yet). Name kept for pg_partman familiarity.
 
 ### What a run does
 

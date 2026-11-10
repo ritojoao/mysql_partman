@@ -3,26 +3,33 @@ DROP PROCEDURE IF EXISTS _maintain_one;
 DELIMITER $$
 
 -- Premake, pmax check and retention for one managed table.
-CREATE PROCEDURE _maintain_one(IN p_id INT UNSIGNED, IN p_dry_run BOOL)
+-- Sets maintenance_last_run to NOW(), or to NULL when a step failed (not in a dry run).
+--   p_analyze  1/0 or NULL = follow analyze_new_partition, then the setting (ANALYZE itself is not done yet)
+CREATE PROCEDURE _maintain_one(IN p_id INT UNSIGNED, IN p_analyze TINYINT, IN p_dry_run BOOL)
 proc: BEGIN
   DECLARE v_schema, v_table, v_col, v_rschema, v_last_name, v_part, v_archive VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_ptype, v_unit, v_runit VARCHAR(8);
   DECLARE v_interval, v_retention VARCHAR(32);
   DECLARE v_premake, v_maxrun, v_lwt INT UNSIGNED;
-  DECLARE v_keep TINYINT;
-  DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows BIGINT;
+  DECLARE v_keep, v_infinite, v_anp TINYINT;
+  DECLARE v_analyze BOOL;
+  DECLARE v_failed BOOL DEFAULT FALSE;
+  DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows, v_offset BIGINT;
   DECLARE v_fq, v_afq, v_qcol, v_list, v_sql, v_msg, v_last_desc, v_prev_desc, v_drop TEXT;
   DECLARE v_pmax_max VARCHAR(64);
   DECLARE v_too_many, v_ok BOOL DEFAULT FALSE;
-  DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut DATETIME;
+  DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
-         premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout
+         premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
+         offset_id, infinite_time_partitions, analyze_new_partition
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
-         v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt
+         v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
+         v_offset, v_infinite, v_anp
     FROM part_config WHERE id = p_id;
+  SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
   SET SESSION lock_wait_timeout = v_lwt;
   SET SESSION group_concat_max_len = 1048576;
@@ -44,6 +51,9 @@ proc: BEGIN
   IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
               'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+    IF NOT p_dry_run THEN
+      UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
+    END IF;
     LEAVE proc;
   END IF;
 
@@ -64,7 +74,22 @@ proc: BEGIN
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
     SET v_t_last = CAST(TRIM(BOTH '''' FROM v_prev_desc) AS DATETIME);
-    SET v_t_target = _time_add(_time_floor(NOW(), v_n, v_unit), (v_premake + 1) * v_n, v_unit);
+    IF v_infinite THEN
+      SET v_t_ref = NOW();
+    ELSE
+      -- Premake from the newest row; an empty table gets nothing new.
+      SET @partman_max = NULL;
+      SET @partman_q = CONCAT('SELECT MAX(', v_qcol, ') INTO @partman_max FROM ', v_fq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_t_ref = CAST(@partman_max AS DATETIME);
+    END IF;
+    IF v_t_ref IS NULL THEN
+      SET v_t_target = v_t_last;
+    ELSE
+      SET v_t_target = _time_add(_time_floor(v_t_ref, v_n, v_unit), (v_premake + 1) * v_n, v_unit);
+    END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
       IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= CAST(v_pmax_max AS DATETIME))) THEN
@@ -86,7 +111,7 @@ proc: BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     SET v_i_max = @partman_max;
-    SET v_i_target = (FLOOR(COALESCE(v_i_max, 0) / v_n) + 1 + v_premake) * v_n;
+    SET v_i_target = v_offset + (FLOOR((COALESCE(v_i_max, 0) - v_offset) / v_n) + 1 + v_premake) * v_n;
     grow: LOOP
       SET v_i_lo = v_i_last + v_k * v_n;
       IF v_i_lo >= v_i_target THEN
@@ -112,6 +137,9 @@ proc: BEGIN
     SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
                        'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
     CALL _exec(p_id, 'premake', v_sql, p_dry_run, v_ok, v_msg);
+    IF NOT v_ok THEN
+      SET v_failed = TRUE;
+    END IF;
   END IF;
 
   -- Retention: expired partitions, never the last one before pmax.
@@ -143,6 +171,9 @@ proc: BEGIN
     IF v_drop IS NOT NULL AND NOT v_keep THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION `', REPLACE(v_drop, ',', '`, `'), '`');
       CALL _exec(p_id, 'retention', v_sql, p_dry_run, v_ok, v_msg);
+      IF NOT v_ok THEN
+        SET v_failed = TRUE;
+      END IF;
     ELSEIF v_drop IS NOT NULL THEN
       archive: WHILE v_drop <> '' DO
         SET v_part = SUBSTRING_INDEX(v_drop, ',', 1);
@@ -162,6 +193,7 @@ proc: BEGIN
                      p_dry_run, v_ok, v_msg);
         END IF;
         IF NOT v_ok THEN
+          SET v_failed = TRUE;
           LEAVE archive;
         END IF;
       END WHILE archive;
@@ -169,7 +201,7 @@ proc: BEGIN
   END IF;
 
   IF NOT p_dry_run THEN
-    UPDATE part_config SET maintenance_last_run = NOW() WHERE id = p_id;
+    UPDATE part_config SET maintenance_last_run = IF(v_failed, NULL, NOW()) WHERE id = p_id;
   END IF;
 END$$
 

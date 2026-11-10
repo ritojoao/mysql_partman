@@ -65,6 +65,33 @@ The table must be either:
   `PARTITION pmax VALUES LESS THAN (MAXVALUE)` last: the layout is adopted as is
   and maintenance runs once to fill in the premake.
 
+`create_partition(table, column, interval, options)` is the same call with the type
+read from the column (`DATE`/`DATETIME` is `time`, integer is `id`) and the rest in
+a JSON object. `create_parent` is a thin wrapper over it:
+
+```sql
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 7}');
+CALL partman.create_partition('app.events', 'created_at', '1 month',
+     '{"premake": 2, "start_partition": "2026-02-20", "date_trunc_interval": "month",
+       "retention": "12 month", "infinite_time_partitions": false, "maintenance_order": 10}');
+CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offset_id": 1}');
+```
+
+| option | applies to | meaning |
+|---|---|---|
+| `premake` | both | integer 1..8000 (`create_parent` also accepts 0); default is the `default_premake` setting |
+| `start_partition` | both | first partition: a date or `'YYYY-MM-DD hh:mm:ss'` string for `time`, an integer for `id`; aligned down to the grid; not accepted for an already partitioned table |
+| `offset_id` | `id` | 0 to interval - 1; boundaries fall on `offset + n * interval` |
+| `date_trunc_interval` | `time` | `day`, `week`, `month`, `quarter` or `year`, not finer than the interval; truncates the first boundary |
+| `automatic_maintenance` | both | `'on'`/`'off'` or true/false/1/0 |
+| `infinite_time_partitions` | `time` | true (default): premake from `NOW()`; false: from `MAX(column)`, and an empty table gets nothing |
+| `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
+| `maintenance_order` | both | integer or `null` |
+
+`NULL` options mean all defaults. A key that is unknown, a wrong type or an
+out-of-range value is an error that names the key; `epoch`, `pmax` and `allow_copy`
+are reserved for later versions and say so.
+
 The example above, on 2026-11-10, gives:
 
 ```
@@ -81,22 +108,30 @@ Partition names come from the lower bound: `p20261110` (day, week), `p202611`
 
 ```sql
 CALL partman.run_maintenance();                          -- every table with automatic_maintenance = 1
-CALL partman.run_maintenance_table('app.events', FALSE); -- one table
-CALL partman.run_maintenance_table('app.events', TRUE);  -- dry run
+CALL partman.run_maintenance_table('app.events', NULL, FALSE); -- one table
+CALL partman.run_maintenance_table('app.events', NULL, TRUE);  -- dry run, returns the plan
+CALL partman.run_maintenance_proc(2, NULL);              -- same as run_maintenance(), 2 s between tables
 ```
+
+`run_maintenance_table(table, analyze, dry_run)` and `run_maintenance_proc(wait, analyze)`
+accept `analyze` for the coming ANALYZE support; it has no effect yet. `run_maintenance()` and
+`run_maintenance_proc` run tables one at a time in `maintenance_order` (lowest first, `NULL`
+last, then schema and name) and pause `wait` seconds between tables (`NULL` uses the
+`maintenance_wait` setting, 0 does not pause). Every `part_log` row of one call shares a
+`run_id`; `maintenance_last_run` is `NOW()` after a successful run and `NULL` after an error.
 
 For each table, maintenance:
 
 1. Checks that `pmax` is empty. Rows there are logged as an `alert`.
 2. Adds partitions by splitting `pmax` with one `REORGANIZE PARTITION`. While `pmax`
    is empty this only touches metadata. For `time` the target is `premake` periods
-   past the one holding `NOW()`; for `id` it is `premake` intervals past the one
+   past the one holding `NOW()` (or `MAX(column)` when `infinite_time_partitions` is 0); for `id` it is `premake` intervals past the one
    holding `MAX(column)`. If `pmax` had rows, the new partitions also cover them,
    which moves those rows once.
 3. Applies retention, if set.
 
-A dry run writes every statement it would run to `part_log` with status `dry_run`
-and changes nothing. Runs are serialized with `GET_LOCK('partman.maintenance')`;
+A dry run writes every statement it would run to `part_log` with status `dry_run`,
+returns them as a result set (`action`, `statement`, `message`) and changes nothing. Runs are serialized with `GET_LOCK('partman.maintenance')`;
 a second concurrent run logs `skip` and returns. An error on one table is logged
 and the run moves on to the next.
 
@@ -144,6 +179,8 @@ All per table, in `partman.part_config`:
 | `lock_retries` | 3 | extra attempts after a lock wait timeout or deadlock |
 | `lock_retry_sleep` | 2 | seconds between attempts |
 | `automatic_maintenance` | 1 | 0 = skipped by `run_maintenance()` |
+| `infinite_time_partitions` | 1 | 0 = premake from `MAX(column)` instead of `NOW()` |
+| `maintenance_order` | `NULL` | lower runs first; `NULL` last |
 
 ### Monitoring
 

@@ -30,6 +30,6 @@ CALL tap.throws_ok('CALL partman.create_parent(''events'', ''created_at'', ''tim
 CREATE TABLE t.managed (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
 CALL partman.create_parent('t.managed', 'created_at', 'time', '1 day', 1);
 CALL tap.throws_ok('CALL partman.create_parent(''t.managed'', ''created_at'', ''time'', ''1 day'', 1)', 'already managed', 'already managed');
-CALL tap.throws_ok('CALL partman.run_maintenance_table(''t.nope'', FALSE)', 'not managed', 'maintenance on unknown table');
+CALL tap.throws_ok('CALL partman.run_maintenance_table(''t.nope'', NULL, FALSE)', 'not managed', 'maintenance on unknown table');
 
 CALL tap.finish();

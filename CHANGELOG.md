@@ -11,11 +11,27 @@ BREAKING CHANGES
 - Table changes need `updates/mysql_partman--0.2.0--0.3.0.sql`, applied before the
   new install file. The install file refuses to run on the old layout, and the
   update script refuses to run twice.
+- `run_maintenance_table(table, dry_run)` is now `run_maintenance_table(table, analyze, dry_run)`.
+  Pass `NULL` for `analyze`: `run_maintenance_table('a.b', NULL, TRUE)`.
+- `maintenance_last_run` is set to `NULL` when a table's run fails (it was left untouched).
+- `part_settings.maintenance_wait` is now the pause in seconds between tables.
 - Intervals are stored in the normalized form `'<n> <unit>'` (singular), for
   example `daily` is stored as `1 day`.
 
 NEW FEATURES
 
+- `create_partition(table, column, interval, options JSON)`: the type comes from the column
+  and the options set `premake`, `start_partition`, `offset_id`, `date_trunc_interval`,
+  `automatic_maintenance`, `infinite_time_partitions`, `retention`, `retention_keep_table`,
+  `retention_schema`, `retention_keep_index` and `maintenance_order`. Bad keys and values
+  raise `partman: ...` errors naming the key. `create_parent` is a wrapper over it.
+- `infinite_time_partitions = 0` premakes from `MAX(control)`; an empty table gets nothing.
+- `maintenance_order`: tables run lowest first, `NULL` last, then schema and name.
+- `part_log.run_id`: one id per `run_maintenance` / `run_maintenance_proc` /
+  `run_maintenance_table` call, shared by its rows.
+- `run_maintenance_proc(wait, analyze)`: the same work as `run_maintenance()` with a pause
+  between tables.
+- A dry run also returns the plan as a result set (`action`, `statement`, `message`).
 - Sub-day intervals: `minute` and `hour` (and the alias `hourly`) on DATETIME
   columns. Boundaries align to the interval since midnight (`15 minute` gives
   :00/:15/:30/:45, `6 hour` gives 00/06/12/18); intervals must divide 1440 minutes.
