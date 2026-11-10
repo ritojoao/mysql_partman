@@ -1,0 +1,84 @@
+DROP PROCEDURE IF EXISTS _drop_partition;
+
+DELIMITER $$
+
+-- Behind drop_partition_time and drop_partition_id: apply retention once, with the given values, the
+-- way maintenance does (same code, _retention_apply). part_config is not changed. A NULL argument
+-- means the configured value. Raises an error when no retention is configured or given, or when a
+-- statement fails (it is in part_log). Result set and partman.partman_result, one row per statement:
+--   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
+CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(130), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
+                                 IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
+BEGIN
+  DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
+  DECLARE v_schema, v_table, v_col, v_cschema, v_rschema VARCHAR(64);
+  DECLARE v_ptype, v_unit VARCHAR(8);
+  DECLARE v_retention VARCHAR(32);
+  DECLARE v_keep, v_keepidx TINYINT;
+  DECLARE v_lwt INT UNSIGNED;
+  DECLARE v_n, v_i_max, v_base BIGINT;
+  DECLARE v_failed BOOL DEFAULT FALSE;
+  DECLARE v_msg TEXT;
+  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+
+  IF v_id IS NULL THEN
+    CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
+  END IF;
+  SELECT table_schema, table_name, control_column, partition_type, retention, retention_keep_table,
+         retention_keep_index, retention_schema, lock_wait_timeout
+    INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt
+    FROM part_config WHERE id = v_id;
+  IF v_ptype <> p_kind THEN
+    CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use drop_partition_', v_ptype));
+  END IF;
+  SET v_retention = COALESCE(NULLIF(TRIM(p_retention), ''), NULLIF(v_retention, ''));
+  IF v_retention IS NULL THEN
+    CALL _fail('no retention: pass p_retention or configure one');
+  END IF;
+  CALL _parse_interval(v_ptype, v_retention, v_n, v_unit);
+  SET v_keep = COALESCE(p_keep_table, v_keep),
+      v_rschema = COALESCE(NULLIF(p_retention_schema, ''), v_cschema);
+  IF v_keep = 1 AND v_rschema IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = v_rschema) THEN
+    CALL _fail(CONCAT('schema does not exist: ', v_rschema));
+  END IF;
+
+  SET @partman_run_id = NULL;
+  IF v_ptype = 'id' THEN
+    SET @partman_rows = NULL;
+    SET @partman_q = CONCAT('SELECT MAX(', _qi(v_col), ') INTO @partman_rows FROM ',
+                            _qi(v_schema), '.', _qi(v_table));
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    SET v_i_max = @partman_rows;
+  END IF;
+  SET v_base = COALESCE((SELECT MAX(id) FROM part_log), 0);
+
+  SET SESSION lock_wait_timeout = v_lwt;
+  SET SESSION group_concat_max_len = 1048576;
+  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_failed);
+  SET SESSION group_concat_max_len = v_old_gcml;
+  SET SESSION lock_wait_timeout = v_old_lwt;
+
+  DROP TEMPORARY TABLE IF EXISTS partman_result;
+  CREATE TEMPORARY TABLE partman_result (
+    action    VARCHAR(32) NOT NULL,
+    statement TEXT NULL,
+    message   TEXT NULL
+  );
+  INSERT INTO partman_result
+  SELECT action, statement, message FROM part_log
+   WHERE id > v_base AND config_id = v_id AND status IN ('ok', 'dry_run') ORDER BY id;
+  SET v_msg = (SELECT message FROM part_log WHERE id > v_base AND config_id = v_id
+                  AND status IN ('error', 'alert') ORDER BY id DESC LIMIT 1);
+  IF v_failed THEN
+    CALL _fail(CONCAT('retention failed: ', COALESCE(v_msg, 'see part_log')));
+  END IF;
+  IF p_dry_run THEN
+    CALL _emit_result(NULL);
+  END IF;
+END$$
+
+DELIMITER ;

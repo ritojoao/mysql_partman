@@ -1,0 +1,102 @@
+DROP PROCEDURE IF EXISTS _create_until;
+
+DELIMITER $$
+
+-- Behind create_partition_time and create_partition_id: create every partition from the last bound up to
+-- the one that holds the value, by splitting pmax, with the rules of maintenance.
+--   p_kind  'time' (value in p_t) or 'id' (value in p_i); must match the table
+-- Does nothing when the value is below the last bound (the partition exists). Raises an error, creating
+-- nothing, when more than max_partitions_per_run partitions are needed, when the table would pass 8192
+-- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), when the
+-- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
+CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT)
+proc: BEGIN
+  DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_ctype VARCHAR(16);
+  DECLARE v_ptype, v_unit VARCHAR(8);
+  DECLARE v_interval VARCHAR(32);
+  DECLARE v_maxrun, v_lwt INT UNSIGNED;
+  DECLARE v_limit BIGINT UNSIGNED;
+  DECLARE v_n, v_k, v_j, v_nparts, v_i_last, v_i_lo BIGINT;
+  DECLARE v_pos INT;
+  DECLARE v_fq, v_list, v_sql, v_msg TEXT;
+  DECLARE v_ok BOOL;
+  DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
+  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+
+  SET @partman_run_id = NULL;
+  SELECT table_schema, table_name, control_type, partition_type, partition_interval,
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit
+    FROM part_config WHERE id = p_id;
+  IF v_ptype <> p_kind THEN
+    CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
+  END IF;
+  IF (p_kind = 'time' AND p_t IS NULL) OR (p_kind = 'id' AND p_i IS NULL) THEN
+    CALL _fail('the value to create partitions up to is required');
+  END IF;
+  CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
+  SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+
+  CALL _bounds(p_id);
+  SELECT COUNT(*), MAX(pos) INTO v_nparts, v_pos FROM _partition_bounds;
+  IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
+    CALL _fail('unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one');
+  END IF;
+  SELECT upper_t, upper_i INTO v_t_last, v_i_last FROM _partition_bounds WHERE pos = v_pos - 1;
+
+  IF p_kind = 'time' THEN
+    IF p_t < v_t_last THEN
+      LEAVE proc;
+    END IF;
+    SET v_k = _time_steps(v_t_last, p_t, v_n, v_unit) + 1;
+  ELSE
+    IF p_i < v_i_last THEN
+      LEAVE proc;
+    END IF;
+    SET v_k = (p_i - v_i_last) DIV v_n + 1;
+  END IF;
+
+  IF v_k > v_maxrun THEN
+    CALL _fail(CONCAT(v_k, ' partitions needed, more than max_partitions_per_run (', v_maxrun, '); nothing created'));
+  END IF;
+  IF v_nparts + v_k > 8192 THEN
+    CALL _fail(CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, '); nothing created'));
+  END IF;
+
+  -- Splitting pmax copies its rows: refuse when there are more than maintenance would repair.
+  SET @partman_rows = NULL;
+  SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq,
+                          ' PARTITION (pmax) LIMIT ', v_limit + 1, ') AS x');
+  PREPARE partman_q FROM @partman_q;
+  EXECUTE partman_q;
+  DEALLOCATE PREPARE partman_q;
+  IF @partman_rows > v_limit THEN
+    CALL _fail(CONCAT('pmax holds more than pmax_repair_max_rows (', v_limit, ') rows; drain it first'));
+  END IF;
+
+  SET v_j = 0, v_list = '';
+  WHILE v_j < v_k DO
+    IF p_kind = 'time' THEN
+      SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
+          v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
+                          _time_literal(v_t_hi, v_ctype), '), ');
+    ELSE
+      SET v_i_lo = v_i_last + v_j * v_n;
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)), ' VALUES LESS THAN (', v_i_lo + v_n, '), ');
+    END IF;
+    SET v_j = v_j + 1;
+  END WHILE;
+
+  SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
+                     'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+  SET SESSION lock_wait_timeout = v_lwt;
+  CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
+  SET SESSION lock_wait_timeout = v_old_lwt;
+  IF NOT v_ok THEN
+    CALL _fail(v_msg);
+  END IF;
+END$$
+
+DELIMITER ;

@@ -20,7 +20,7 @@ restore() {
 }
 trap restore EXIT
 
-tap_plan 15
+tap_plan 17
 [[ "$orig_scheduler" == "ON" ]] || q "SET GLOBAL event_scheduler = ON"
 eq "event_scheduler is ON" "$(q 'SELECT @@global.event_scheduler')" "ON"
 eq "event is installed and enabled" "$orig_status" "ENABLED"
@@ -55,6 +55,12 @@ eq "premake logged under a run id" "$(q "SELECT COUNT(*) > 0 FROM partman.part_l
                                           WHERE table_name = 'ev' AND action = 'premake' AND status = 'ok' AND run_id IS NOT NULL")" "1"
 eq "ANALYZE ran from the event" "$(q "SELECT COUNT(*) > 0 FROM partman.part_log
                                        WHERE table_name = 'ev' AND action = 'analyze' AND status = 'ok'")" "1"
+eq "ANALYZE row belongs to a maintenance run" "$(q "SELECT COUNT(*) > 0 FROM partman.part_log
+                                       WHERE table_name = 'ev' AND action = 'analyze' AND status = 'ok' AND run_id IS NOT NULL")" "1"
+yday=$(q "SELECT DATE_FORMAT(CURDATE() - INTERVAL 1 DAY, 'p%Y%m%d')")
+eq "ANALYZE statement names yesterday's partition" "$(q "SELECT COUNT(*) > 0 FROM partman.part_log
+                                       WHERE table_name = 'ev' AND action = 'analyze' AND status = 'ok'
+                                         AND statement LIKE '% ANALYZE PARTITION %$yday%'")" "1"
 eq "no error logged" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 
 restore

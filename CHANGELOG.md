@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0
+
+No table changes: install `dist/mysql_partman--0.4.0.sql` over 0.3.0.
+`updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder.
+
+- Inspection: `show_partitions(table, order)`, `show_partition_info(table, partition)`,
+  `show_partition_name(table, value)`, `check_default(exact_count)`, `check_unique(table)`
+  (informative: every PRIMARY/UNIQUE key and what partitioning means for it; nothing is scanned),
+  `run_analyze(table)` (NULL = all managed tables, logged).
+- Views `partman.partitions` and `partman.status` (monitoring and exporters).
+- Manual operations: `create_partition_time(table, until)` and `create_partition_id(table, until)`
+  (every partition up to the one holding the value, by splitting `pmax`),
+  `drop_partition_time` / `drop_partition_id(table, retention, keep_table, retention_schema, dry_run)`
+  (retention once, without touching `part_config`), `partition_gap_fill(table, dry_run)`
+  (split partitions wider than the interval), `dump_partitioned_table_definition(table)`
+  (PARTITION BY clause, `create_partition` call and `UPDATE part_config`), `config_cleanup(table)`.
+- Session table `partman.partman_result` holds the rows of these procedures; `SET @partman_quiet = 1`
+  keeps the result set from being sent.
+- Internal: retention moved from `_maintain_one` to `_retention_apply`, shared with `drop_partition_*`;
+  `build.sh` builds `sql/views/` and rewrites views for `--definer`.
+- Tests: 13 new files, `test-event-scheduler.sh` also checks that the analyze row has a run id and
+  names yesterday's partition, `test-upgrade.sh` covers 0.3.0 to 0.4.0 and the chain from 0.2.0
+  (fixtures `tests/fixtures/mysql_partman--0.2.0.sql` and `--0.3.0.sql`).
+- Docs: `docs/mysql_partman.md` now matches the behaviour (`run_analyze` takes one argument,
+  `check_unique` output, `partitions` view has no `is_current`, `status` columns, `drop_partition_*`
+  errors, `partman_result`), the parity matrix and the test inventory are updated.
+
 ## 0.3.0
 
 BREAKING CHANGES

@@ -50,6 +50,12 @@ Key properties:
 - **Results** come back as result sets, since a MySQL procedure cannot return a
   value. Procedures that are useful to compose also have OUT-parameter variants,
   named with the suffix `_out`.
+- **Session result table.** The inspection and manual-operation procedures
+  (`show_*`, `check_default`, `check_unique`, `partition_gap_fill`,
+  `dump_partitioned_table_definition`, `drop_partition_*` on a dry run, ...) also leave
+  their rows in the session temporary table `partman.partman_result`. Set
+  `SET @partman_quiet = 1` to keep the result set from being sent and read the table
+  instead, for example from another procedure or a test.
 - **Errors** in arguments raise `SQLSTATE '45000'` with a message starting with
   `partman: `.
 - Objects whose name starts with `_` are internal.
@@ -160,12 +166,19 @@ counts subpartitions, so the usable number of partitions is `8192 / p_count`.
 *Since 0.4.0.*
 
 ```sql
-CALL partman.create_partition_time(p_table, p_time);
-CALL partman.create_partition_id(p_table, p_id);
+CALL partman.create_partition_time(p_table, p_until);   -- p_until DATETIME
+CALL partman.create_partition_id(p_table, p_until);     -- p_until BIGINT
 ```
 
-Create the partition that would hold the given value if it does not exist yet,
-plus any between it and the current last partition. Used to prepare for a backfill.
+Create every partition from the last bound up to the one that holds `p_until`, by
+splitting `pmax`. Used to prepare for a backfill. Does nothing when the value is below
+the last bound (the partition exists). Same rules as maintenance: `pmax` must be empty
+or hold at most `pmax_repair_max_rows` rows (splitting copies them), and no more than
+`max_partitions_per_run` partitions are made. It raises an error and creates nothing
+when more are needed, when the table would pass 8192 partitions, when the layout is not
+`..., pmax VALUES LESS THAN (MAXVALUE)`, when the table is partitioned by the other
+kind, or when the statement fails. Logged as `create_partition`. A table that is not
+managed raises `partman: not managed: <table>`.
 
 ## Maintenance
 
@@ -254,11 +267,16 @@ online schema change tool) to clear it.
 *Since 0.4.0.*
 
 ```sql
-CALL partman.run_analyze(p_table, p_partitions);
+CALL partman.run_analyze(p_table);
 ```
 
-`ANALYZE TABLE ... ` limited to the listed partitions (`NULL`: the current and
-previous partition). `p_table` NULL runs over every managed table.
+`ANALYZE TABLE` on the whole table; `p_table` NULL runs over every managed table.
+Each statement is logged (`analyze`) with the table's `lock_wait_timeout` and retries.
+ANALYZE sends its own result set (`Table, Op, Msg_type, Msg_text`) to the caller, one per
+table. For one table, an error is raised when the statement fails or the table does not
+exist (`partman: table does not exist: s.t`). For all tables, a failure is logged with
+status `error` and the next table runs. Scheduled maintenance analyzes only the
+partition that stopped being current (see What a run does), not the whole table.
 
 ### check_default
 
@@ -269,9 +287,11 @@ CALL partman.check_default(p_exact_count);
 ```
 
 Returns one row per managed table that has rows in `pmax`:
-`table_schema, table_name, row_count`. With `p_exact_count = 0` it stops at the
-first row and reports 1, which is cheap on any size. An empty result means healthy.
-The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
+`table_schema, table_name, row_count`. With `p_exact_count` 0 or NULL it only probes
+for one row (`LIMIT 1`) and reports `row_count` 1, which is cheap on any size; with 1
+it counts the rows of `pmax` exactly (reads all of them). An empty result means every
+table is clean. A table without a `pmax` partition, or one that no longer exists, is not
+reported. The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
 
 ### partition_gap_fill
 
@@ -282,9 +302,23 @@ CALL partman.partition_gap_fill(p_table, p_dry_run);
 ```
 
 A RANGE table cannot have holes, but an adopted or hand-edited table can have a
-partition that spans several intervals. This splits such partitions to the
-configured interval. Splitting a partition with rows copies them and blocks
-writes to it; use the dry run first.
+partition that spans several intervals. This splits every such partition into
+interval-sized pieces with `REORGANIZE PARTITION`. Pieces start at the lower bound
+and step by the interval (time: calendar-aware; id: lower bound plus a multiple of
+the interval); the last one ends at the old upper bound, so it can be shorter. The
+first partition (no lower bound) and `pmax` are never split. Splitting a partition
+with rows copies them and blocks writes to it; use the dry run first.
+
+A partition is refused, left as it is, with an `alert` in `part_log` (action
+`gap_fill`) and a row in the result with `statement` NULL, when it holds more than
+`pmax_repair_max_rows` rows, needs more pieces than `max_partitions_per_run`, would
+take the table past 8192 partitions, or when a piece would take the name of another
+partition. A failing statement raises an error.
+
+Output: one row per statement or refusal, `action, statement, message`. With
+`p_dry_run` 1 the rows are the statements that would run and nothing changes. Without
+it the result set is not sent; read the rows from `partman.partman_result` (see
+Conventions). Logged as `gap_fill`, with run_id NULL.
 
 ## Inspection
 
@@ -296,9 +330,13 @@ All *since 0.4.0*.
 CALL partman.show_partitions(p_table, p_order);   -- 'ASC' or 'DESC'
 ```
 
-One row per partition: `partition_name, lower_bound, upper_bound, table_rows,
-data_bytes, index_bytes, is_current, is_catch_all`. Bounds are shown in the
-control column's terms (dates for time, integers for id) whatever the method.
+One row per partition, `pmax` included, ordered by position (`p_order` NULL is
+`'ASC'`): `position, partition_name, lower_bound, upper_bound, table_rows, data_bytes,
+index_bytes, is_current, is_pmax`. Bounds are text: dates for a time table (a date
+alone for a DATE column), integers for an id table. The first partition has no lower
+bound and `pmax` no upper bound (NULL). `table_rows` and the sizes are statistics.
+`is_current` marks the partition that holds `NOW()` (time) or the highest id (id; the
+first partition when the table is empty).
 
 ### show_partition_info
 
@@ -306,7 +344,8 @@ control column's terms (dates for time, integers for id) whatever the method.
 CALL partman.show_partition_info(p_table, p_partition);
 ```
 
-The same columns for a single partition.
+The same columns for a single partition. Raises `partman: partition not found` when
+the table has no partition of that name.
 
 ### show_partition_name
 
@@ -314,8 +353,12 @@ The same columns for a single partition.
 CALL partman.show_partition_name(p_table, p_value);
 ```
 
-For a value of the control column: `partition_name, lower_bound, upper_bound,
-partition_exists`. Works for partitions that do not exist yet.
+For a value of the control column (a date or datetime string for a time table, an
+integer for an id table): `partition_name, lower_bound, upper_bound, partition_exists`.
+A value before the last bound belongs to an existing partition. A value in the range
+of `pmax` gets the next partition on the grid that continues from the last bound, the
+one `create_partition_time` / `create_partition_id` would create, with
+`partition_exists` 0.
 
 ### dump_partitioned_table_definition
 
@@ -323,21 +366,34 @@ partition_exists`. Works for partitions that do not exist yet.
 CALL partman.dump_partitioned_table_definition(p_table);
 ```
 
-Returns SQL that recreates the management of the table elsewhere: a
-`create_partition` call with the current options and an `UPDATE part_config` for
-the remaining columns. Also returns the bare `PARTITION BY ...` clause, for use
-with `gh-ost --alter` or `pt-online-schema-change --alter`.
+Returns three rows, `kind, statement`, that recreate the partitioning and its
+management elsewhere, for example on a restored copy:
+
+| kind | statement |
+|---|---|
+| `partition_by` | the bare ``PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., PARTITION `pmax` VALUES LESS THAN (MAXVALUE))`` clause with the bounds as stored; append it to the `CREATE TABLE`, or use it with `ALTER TABLE`, `gh-ost --alter` or `pt-online-schema-change --alter` |
+| `create_partition` | `CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');` with the options that differ from the defaults (`premake` always, at least 1, as `create_partition` requires). No `start_partition`: run it on a table that already carries the `PARTITION BY` clause |
+| `update_config` | `UPDATE partman.part_config SET ... WHERE table_schema = ... AND table_name = ...;` for the columns `create_partition` has no option for: `pmax_repair_max_rows`, `max_partitions_per_run`, `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`, `long_trx_threshold`, `analyze_new_partition` |
+
+Raises `partman: not managed: <table>`, or `partman: table has no partitions: <table>`
+for a table that is not partitioned. The result is also in `partman.partman_result`.
 
 ### check_unique
 
 ```sql
-CALL partman.check_unique(p_table, p_columns);
+CALL partman.check_unique(p_table);   -- NULL = every managed table
 ```
 
-MySQL forces the control column into every unique key, so a key like
-`(id, created_at)` no longer guarantees that `id` alone is unique. This reports
-values of `p_columns` (comma separated) that appear more than once. It scans the
-table. Counterpart of pg_partman's `check_unique_constraint.py`.
+Informative; nothing is scanned. MySQL forces the control column into every unique
+key, so a key like `(id, created_at)` does not make `id` alone unique: the same value
+can appear in several partitions, or under another control value, and nothing in
+MySQL prevents it. One row per `PRIMARY` or `UNIQUE` key of the table:
+`table_schema, table_name, key_name, key_columns` (in key order, comma separated),
+`control_in_key` (1/0), `control_is_last` (1/0: the control column is the last column
+of the key) and `note`. A key that is only the control column is unique across the
+whole table. For any other key, look for duplicates yourself with a
+`GROUP BY ... HAVING COUNT(*) > 1` on the columns of the key without the control
+column. Counterpart of pg_partman's `check_unique_constraint.py`.
 
 ## Data movement
 
@@ -414,8 +470,20 @@ CALL partman.drop_partition_time(p_table, p_retention, p_keep_table, p_retention
 CALL partman.drop_partition_id(p_table, p_retention, p_keep_table, p_retention_schema, p_dry_run);
 ```
 
-Apply retention once with explicit values, without storing them in `part_config`.
-NULL arguments fall back to the stored configuration.
+Apply retention once, now, with the given values, without storing them in
+`part_config`. A NULL argument means the configured value; with no retention
+configured and none given it raises `partman: no retention: ...`. The retention rules
+are the ones maintenance uses (see Retention): time tables expire by upper bound at or
+below `NOW() - retention`, id tables by the maximum of the control column minus
+`p_retention`; the last partition before `pmax` is never removed; `p_keep_table` 1
+exchanges into archive tables in `p_retention_schema` (default: the table's schema),
+0 drops. A schema that does not exist raises `partman: schema does not exist: <name>`,
+and calling the id procedure on a time table (or the reverse) raises
+`partman: table is partitioned by time, use drop_partition_time`.
+
+`p_dry_run` 1 returns the statements (`action, statement, message`) without running
+them. A real run returns no result set; the rows are in `partman.partman_result`. Logged
+as `retention`, with run_id NULL. A failure raises `partman: retention failed: <message>`.
 
 ### config_cleanup
 
@@ -425,8 +493,10 @@ NULL arguments fall back to the stored configuration.
 CALL partman.config_cleanup(p_table);
 ```
 
-Stops managing the table: removes its `part_config` row. The table and its
-partitions are left exactly as they are. Log rows are kept.
+Stops managing the table: removes its `part_config` row. The table, its partitions
+and its data are left exactly as they are, and old `part_log` rows are kept. The call is
+logged (`config_cleanup`) before the row goes. A table that is not managed raises
+`partman: not managed: <table>`. The table can be adopted again with `create_partition`.
 
 ## Tables
 
@@ -492,7 +562,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | `id`, `logged_at` | |
 | `run_id` | groups the rows of one call (0.3.0) |
 | `config_id`, `table_schema`, `table_name` | NULL for run-level rows |
-| `action` | `create_parent`, `premake`, `retention`, `check_pmax`, `maintenance`, `analyze`, `partition_data`, `undo`, `gap_fill` |
+| `action` | `create_parent`, `create_partition`, `premake`, `retention`, `check_pmax`, `maintenance`, `analyze`, `gap_fill`, `config_cleanup`, `partition_data`, `undo` |
 | `status` | `ok`, `dry_run`, `retry`, `error`, `alert`, `skip` |
 | `statement` | SQL run or planned |
 | `message` | error text, counts, reason |
@@ -503,8 +573,12 @@ applies to partitions created from then on. Do not change `control_column`,
 
 ### partitions
 
-Every partition of every managed table with decoded bounds; what
-`show_partitions` returns, for all tables at once.
+Every partition of every managed table: `table_schema, table_name, position,
+partition_name, lower_bound, upper_bound, table_rows, data_bytes, index_bytes,
+is_pmax`. Bounds are text as MySQL stores them (no quotes); `lower_bound` is NULL for
+the first partition and `upper_bound` for `pmax`. It is `show_partitions` for all
+tables at once, without `is_current`: a view cannot read the data to find the current
+partition. Row and byte figures are `information_schema` estimates.
 
 ### status
 
@@ -513,16 +587,19 @@ One row per managed table, made for monitoring and exporters:
 | column | meaning |
 |---|---|
 | `table_schema`, `table_name` | |
-| `partitions` | count |
-| `premade` | partitions ahead of the current one |
+| `partitions` | count, `pmax` included |
+| `premade` | partitions after the current one, `pmax` not counted. Time: partitions whose lower bound is after `NOW()`. Id: partitions after the last one that holds rows (estimates) |
 | `premake` | configured value |
 | `pmax_rows_estimate` | from table statistics; use `check_default` for an exact answer |
-| `oldest_partition`, `newest_partition` | |
+| `oldest_partition` | the first partition |
+| `newest_partition` | the last partition before `pmax` |
 | `maintenance_last_run` | |
 | `seconds_since_last_run` | |
-| `last_status` | worst status logged in the last run |
-| `errors_24h`, `alerts_24h` | |
+| `last_status` | worst status logged for the table in its latest maintenance run, ranked `ok`, `dry_run`, `skip`, `retry`, `alert`, `error`; NULL when nothing was logged |
+| `errors_24h`, `alerts_24h` | `part_log` rows with that status in the last 24 hours, manual calls included |
 | `partitions_left` | distance to the 8192 limit |
+
+Nothing is scanned; the figures are estimates or counts of the moment you read.
 
 ## Scripts
 

@@ -3,7 +3,7 @@
 Partition management for MySQL, in the spirit of PostgreSQL's
 [pg_partman](https://github.com/pgpartman/pg_partman).
 
-Status: first MVP cut. Pure SQL (stored procedures and one EVENT), tested on
+Status: version 0.4.0. Pure SQL (stored procedures and one EVENT), tested on
 MySQL 8.0.39, 8.4 and the current `mysql:latest` image. Not used in production yet.
 
 ## Why
@@ -15,8 +15,11 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.3.0.sql
+mysql -u root -p < dist/mysql_partman--0.4.0.sql
 ```
+
+Upgrading from 0.3.0: no table changes; install the new file over the old one
+(`updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder).
 
 Upgrading from 0.2.0: apply `updates/mysql_partman--0.2.0--0.3.0.sql` first (it
 changes `part_config` and `part_log`), then the install file. The install file
@@ -26,7 +29,7 @@ refuses to run on the old table layout.
 that `dist/` file, which is committed.
 
 This creates the `partman` schema with `part_config`, `part_log`, `part_settings`,
-the functions and procedures, and an hourly event. Running it again keeps the tables and replaces the routines.
+the functions and procedures, two views and an hourly event. Running it again keeps the tables and replaces the routines.
 Remove everything with `DROP DATABASE partman;`.
 
 The routines run as their definer (the user that installed them), so that user
@@ -215,6 +218,37 @@ SELECT logged_at, table_schema, table_name, action, status, message
 | `skip` | another run holds the maintenance lock |
 | `skipped` | server is read-only, or a long transaction holds a metadata lock on the table |
 
+### Inspect and operate by hand
+
+Version 0.4.0 adds procedures for looking at the tables and for doing once what
+maintenance does on a schedule. Each also leaves its rows in the session table
+`partman.partman_result`; `SET @partman_quiet = 1` stops the result set from being sent.
+
+```sql
+CALL partman.show_partitions('app.events', 'DESC');     -- bounds, rows, sizes, current, pmax
+CALL partman.show_partition_info('app.events', 'p20261110');
+CALL partman.show_partition_name('app.events', '2026-12-25');  -- name it would get, exists or not
+CALL partman.check_default(1);                          -- managed tables with rows in pmax
+CALL partman.check_unique(NULL);                        -- unique keys and what partitioning means for them
+CALL partman.run_analyze('app.events');                 -- ANALYZE TABLE, logged; NULL = all tables
+CALL partman.create_partition_time('app.events', '2027-03-01 00:00:00');  -- partitions up to a date, for a backfill
+CALL partman.drop_partition_time('app.events', '90 day', 1, NULL, 1);     -- retention once, dry run
+CALL partman.partition_gap_fill('app.events', 1);       -- split partitions wider than the interval, dry run
+CALL partman.dump_partitioned_table_definition('app.events');  -- PARTITION BY clause, create_partition call, UPDATE
+CALL partman.config_cleanup('app.events');              -- stop managing; table and data stay
+```
+
+Two views for monitoring and exporters: `partman.partitions` (every partition of every
+managed table, with bounds and statistics) and `partman.status` (one row per table:
+partitions, premade versus `premake`, `pmax` rows, last run, last status, errors and
+alerts in 24 hours, distance to the 8192 limit).
+
+```sql
+SELECT table_name, premade, premake, last_status, errors_24h FROM partman.status;
+```
+
+The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
+
 ## Tests
 
 The suite needs Docker and starts one container per image, one at a time
@@ -237,7 +271,7 @@ premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
 create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
 10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns and the long-transaction pre-check. CI runs
+ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, and the inspection and manual-operation procedures and views of 0.4.0. CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around

@@ -26,12 +26,15 @@ emit() { cat "$1"; }
   for f in $(cd "$ROOT/sql/functions" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/functions/$f"; done
   for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls _*.sql 2>/dev/null | sort); do emit "$ROOT/sql/procedures/$f"; done
   for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls [!_]*.sql | sort); do emit "$ROOT/sql/procedures/$f"; done
+  for f in $(cd "$ROOT/sql/views" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/views/$f"; done
   for f in $(cd "$ROOT/sql/events" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/events/$f"; done
 } > "$OUT.tmp"
 
 if [[ -n "$DEFINER" ]]; then
   d_user="${DEFINER%@*}"; d_host="${DEFINER##*@}"
-  sed -E "s/^CREATE (FUNCTION|PROCEDURE|EVENT)/CREATE DEFINER=\`$d_user\`@\`$d_host\` \1/" "$OUT.tmp" > "$OUT.tmp2"
+  sed -E -e "s/^CREATE (FUNCTION|PROCEDURE|EVENT)/CREATE DEFINER=\`$d_user\`@\`$d_host\` \1/" \
+         -e "s/^CREATE OR REPLACE VIEW/CREATE OR REPLACE DEFINER=\`$d_user\`@\`$d_host\` SQL SECURITY DEFINER VIEW/" \
+         "$OUT.tmp" > "$OUT.tmp2"
   mv "$OUT.tmp2" "$OUT.tmp"
 fi
 

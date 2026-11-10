@@ -79,7 +79,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `p_default_table` | `pmax` is always created; `pmax` option `false` for a strict layout with no catch-all | M4 |
 | `p_template_table`, property inheritance | partitions share the table definition | n/a |
 | `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
-| `create_partition_time`, `create_partition_id` | same names; split the partition that covers the value | M3 |
+| `create_partition_time`, `create_partition_id` | same names; create every partition up to the one holding `p_until`, by splitting `pmax` | done (0.4.0) |
 | `create_sub_partition` / `create_sub_parent` | `create_sub_parent(table, method, expr, count)`: HASH/KEY only | M6 |
 | name length limit handling | partition names are short by construction; archive table names are cut to 64 as `<table prefix>_<8 hex SHA-256>_<partition>` | done (0.3.0) |
 | adopt an existing partitioned table | supported when the layout is compatible, including legacy `RANGE (TO_DAYS(col))` | done (RANGE COLUMNS) / M4 (legacy) |
@@ -99,11 +99,11 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | advisory lock against concurrent runs | `GET_LOCK` | done |
 | no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check | done (0.3.0) / M7 |
 | per-set error isolation | same | done |
-| `p_analyze`, `run_analyze` | `ANALYZE TABLE ... ANALYZE PARTITION` on the partition that stopped being current (the one before it, when new partitions were created); `run_analyze` | done (0.3.0) / M3 |
-| `check_default` | `check_default(exact_count)`: rows in `pmax` per table | M3 |
-| `partition_gap_fill` | splits partitions wider than the interval | M3 (differs) |
-| `show_partitions`, `show_partition_info`, `show_partition_name` | same names, result sets; plus view `partitions` | M3 |
-| `dump_partitioned_table_definition` | same | M3 |
+| `p_analyze`, `run_analyze` | `ANALYZE TABLE ... ANALYZE PARTITION` on the partition that stopped being current (the one before it, when new partitions were created); `run_analyze` | done (0.3.0, `run_analyze` 0.4.0) |
+| `check_default` | `check_default(exact_count)`: rows in `pmax` per table | done (0.4.0) |
+| `partition_gap_fill` | splits partitions wider than the interval | done (0.4.0, differs) |
+| `show_partitions`, `show_partition_info`, `show_partition_name` | same names, result sets; plus view `partitions` | done (0.4.0) |
+| `dump_partitioned_table_definition` | same | done (0.4.0) |
 | dry run (pg_partman has it only in `reapply_constraints_proc`) | on every maintenance and data-movement entry point | done / ongoing |
 | lock wait handling (`p_lock_wait`, `p_lock_wait_tries`) | per-table `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`; pre-check for long transactions holding metadata locks | done (0.3.0) |
 
@@ -116,7 +116,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `retention_schema` | same | done |
 | `retention_keep_index` | drop secondary indexes of the archive table when false | done (0.3.0) |
 | `retention_keep_publication`, `detach_before_drop`, `maintenance_role`, `inherit_privileges` | no equivalent mechanism | n/a |
-| `drop_partition_time`, `drop_partition_id` | same names | M3 |
+| `drop_partition_time`, `drop_partition_id` | same names | done (0.4.0) |
 | never drop the newest partition | same | done |
 
 ### Data movement
@@ -129,7 +129,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | M5 |
 | online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | M5 |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | M5 |
-| `config_cleanup` | same | M3 |
+| `config_cleanup` | same | done (0.4.0) |
 
 ### Sub-partitioning
 
@@ -142,10 +142,10 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
-| pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done (log purge 0.3.0) / M3 |
+| pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done (log purge 0.3.0, views 0.4.0) |
 | `dump_partition.py` | `bin/dump_partition.sh`: dump archive tables with a SHA-512 file, then drop | M7 |
-| `check_unique_constraint.py` | `check_unique(table, columns)` | M3 |
-| `vacuum_maintenance.py` | `run_analyze` covers the MySQL need | M3 |
+| `check_unique_constraint.py` | `check_unique(table, columns)` | done (0.4.0) |
+| `vacuum_maintenance.py` | `run_analyze` covers the MySQL need | done (0.4.0) |
 | extension packaging, `updates/*--*.sql` | generated `dist/mysql_partman--<version>.sql`, `updates/mysql_partman--<from>--<to>.sql`, `partman.version()` | M1 |
 | `partman_maintainer` role, non-superuser operation | documented least-privilege definer; RDS/Aurora install without SUPER | M7 |
 | RLS on config tables | no row-level security in MySQL | n/a |
@@ -204,7 +204,7 @@ dry run, lock wait retry, hourly event, shell test harness on three images.
   `pmax_repair_max_rows` threshold; refuse EXCHANGE on tables with instant columns.
 - ANALYZE of the newly current partition; `part_log` purge.
 
-### M3 — 0.4.0 Inspection and manual operations
+### M3 — 0.4.0 Inspection and manual operations (done)
 
 `show_partitions`, `show_partition_info`, `show_partition_name`, `check_default`,
 `create_partition_time`, `create_partition_id`, `drop_partition_time`,
