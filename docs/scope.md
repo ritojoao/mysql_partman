@@ -53,7 +53,7 @@ Companion documents:
 | Functions can run dynamic SQL | Stored functions cannot `PREPARE` | Anything that reads a user table or runs DDL is a PROCEDURE; "return values" are result sets or OUT parameters |
 | pg_jobmon | Nothing equivalent | `part_log` and status views are built in |
 | Constraint exclusion on extra columns (`constraint_cols`, `optimize_constraint`) | Pruning only uses the partition key | Not applicable |
-| Sub-partitioning of any type, any depth | One level; subpartitions only HASH or KEY | `create_sub_parent` adds HASH/KEY subpartitions |
+| Sub-partitioning of any type, any depth | One level; subpartitions only HASH or KEY | `create_sub_parent` will add HASH/KEY subpartitions (M6; not in the code yet) |
 | pgTAP | myTAP is dormant and cannot check RANGE COLUMNS | Small vendored TAP library in `tests/tap` plus a docker matrix |
 
 ## Parity matrix
@@ -143,11 +143,11 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | pg_partman | mysql_partman | Status |
 |---|---|---|
 | pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done (log purge 0.3.0, views 0.4.0) |
-| `dump_partition.py` | `bin/dump_partition.sh`: dump archive tables with a SHA-512 file, then drop | M7 |
-| `check_unique_constraint.py` | `check_unique(table, columns)` | done (0.4.0) |
+| `dump_partition.py` | `bin/dump_partition.sh`: dump archive tables with a SHA-256 file, verify, then drop only with `--drop` | done (0.6.0) |
+| `check_unique_constraint.py` | `check_unique(table)` | done (0.4.0) |
 | `vacuum_maintenance.py` | `run_analyze` covers the MySQL need | done (0.4.0) |
 | extension packaging, `updates/*--*.sql` | generated `dist/mysql_partman--<version>.sql`, `updates/mysql_partman--<from>--<to>.sql`, `partman.version()` | M1 |
-| `partman_maintainer` role, non-superuser operation | documented least-privilege definer; RDS/Aurora install without SUPER | M7 |
+| `partman_maintainer` role, non-superuser operation | `bin/create_definer.sql`, a least-privilege definer (0.6.0); install without SUPER needs `log_bin_trust_function_creators = 1` when the binary log is on; not run on real RDS/Aurora yet | done (0.6.0) / M7 (real instances) |
 | RLS on config tables | no row-level security in MySQL | n/a |
 | pgTAP suite, CI on every supported major | TAP suite in SQL, docker matrix, GitHub Actions | M1 |
 
@@ -231,9 +231,11 @@ accounting with subpartitions, per-partition `TABLESPACE` / `DATA DIRECTORY`.
 
 ### M7 — 0.8.0 Operations
 
-`bin/dump_partition.sh`, transportable-tablespace export helper, least-privilege
-install, RDS/Aurora notes and tests of a non-SUPER install, Group Replication
-primary check, exporter query examples.
+Done and already in the 0.6.0 tree: `bin/dump_partition.sh`, `bin/create_definer.sql`
+with the least-privilege install test, the RDS/Aurora notes in `managed_services.md`,
+exporter query examples in `monitoring.md`. Left: the Group Replication primary
+check, the managed-services checklist run on real instances, a transportable-tablespace
+export helper, and the 0.8.0 release.
 
 ### M8 — 0.9.0 MariaDB, then 1.0.0
 

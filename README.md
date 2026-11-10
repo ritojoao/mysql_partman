@@ -38,8 +38,13 @@ refuses to run on the old table layout.
 that `dist/` file, which is committed.
 
 This creates the `partman` schema with `part_config`, `part_log`, `part_settings`,
-the functions and procedures, two views and an hourly event. Running it again keeps the tables and replaces the routines.
-Remove everything with `DROP DATABASE partman;`.
+the functions and procedures, two views and an hourly event. Running it again keeps the tables and the event
+(it is created with `CREATE EVENT IF NOT EXISTS`) and replaces the routines and views. To change the event
+schedule use `ALTER EVENT`, see the reference. Remove everything with `DROP DATABASE partman;`.
+
+With the binary log on, MySQL lets only an account with `SUPER` create a stored function unless
+`log_bin_trust_function_creators = 1`. An installer without `SUPER` gets error 1419 otherwise. Set the variable
+before installing (on RDS and Aurora it is a parameter group setting); the install file itself runs no `SET GLOBAL`.
 
 The routines run as their definer (the user that installed them), so that user
 needs `ALTER`, `CREATE`, `DROP` and `SELECT` on the managed tables.
@@ -71,7 +76,7 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 | `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, and a `BINARY(16)` column with the `uuid` option holds UUIDv7 (`create_partition` only) |
 | `type` | `'time'` or `'id'` |
 | `interval` | `'<n> <unit>'` with unit `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Minute and hour intervals need a `DATETIME` column and must divide 1440 minutes evenly (`'10 minute'`, `'6 hour'`; not `'7 minute'`) |
-| `premake` | partitions kept ahead of the current one; `NULL` means 4 |
+| `premake` | partitions kept ahead of the current one; `NULL` means the setting `default_premake` (4) |
 
 The table must be either:
 
@@ -330,7 +335,24 @@ alerts in 24 hours, distance to the 8192 limit).
 SELECT table_name, premade, premake, last_status, errors_24h FROM partman.status;
 ```
 
+The views read `information_schema` as the caller, and MySQL shows a table's partitions only to accounts that hold
+a privilege on the table. A caller without one sees no rows in `partitions` and `status` for that table.
+
 The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
+
+## Documentation
+
+- [docs/mysql_partman.md](docs/mysql_partman.md): reference for every object.
+- [docs/mysql_partman_howto.md](docs/mysql_partman_howto.md): worked examples.
+- [docs/migrate_to_partman.md](docs/migrate_to_partman.md): partitioning a table that already has data, and the way back.
+- [docs/architecture.md](docs/architecture.md): how the pieces fit and which DDL runs.
+- [docs/best_practices.md](docs/best_practices.md): MySQL partitioning practices behind the design.
+- [docs/monitoring.md](docs/monitoring.md): views, queries and alerts.
+- [docs/replication.md](docs/replication.md): replicas, failover and Group Replication.
+- [docs/managed_services.md](docs/managed_services.md): RDS, Aurora, Cloud SQL and Azure.
+- [docs/faq.md](docs/faq.md): short answers.
+- [docs/scope.md](docs/scope.md): what is in, what is out, and the roadmap.
+- [docs/testing.md](docs/testing.md): the test suite.
 
 ## Tests
 
@@ -371,7 +393,7 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 
 - A table with rows is partitioned only on request: `allow_copy` (one blocking copy) or an empty partitioned table filled by `partition_data_proc`. See [docs/migrate_to_partman.md](docs/migrate_to_partman.md).
 - `id` maintenance reads `MAX(column)`, so the column should lead an index.
-- Checking `pmax` runs `COUNT(*)` on it, which is cheap only while it stays empty.
+- Checking `pmax` counts at most `pmax_repair_max_rows + 1` of its rows, which is cheap while it stays small.
 - `time` boundaries follow `NOW()` in the session time zone (the stored `time_zone` for a `TIMESTAMP` table, UTC for an epoch table).
 
 ## Later

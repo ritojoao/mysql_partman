@@ -29,9 +29,13 @@ It reads `information_schema` and `performance_schema`, and writes `partman.part
 - Anyone who can write `partman.part_config` decides which tables are maintained and which partitions
   are dropped by retention. Treat `INSERT`/`UPDATE` on it as the right to drop data.
 - `retention_keep_table = 0` drops partitions for good. The default is 1 (archive by `EXCHANGE`).
-- Nothing in the code needs `SUPER`, `SYSTEM_VARIABLES_ADMIN` or `SET GLOBAL`. The functions declare
-  `DETERMINISTIC`, `NO SQL` or `READS SQL DATA`, so creating them works with the binary log on and
-  `log_bin_trust_function_creators = 0`.
+- Nothing in the code needs `SUPER`, `SYSTEM_VARIABLES_ADMIN` or `SET GLOBAL`. Installing is another matter:
+  with the binary log on, MySQL lets an account without `SUPER` create a stored function only when
+  `log_bin_trust_function_creators = 1`, and fails with error 1419 otherwise. An administrator sets it before the
+  install (on RDS and Aurora, in the parameter group). The functions declare `DETERMINISTIC`, `NO SQL` or
+  `READS SQL DATA`, but that does not lift the rule.
+- The views `partitions` and `status` read `information_schema` as the caller, and MySQL shows a table's
+  partitions only to accounts with a privilege on it. A caller sees only the managed tables it can read.
 - A locked definer account still runs its routines and events; dropping it breaks them.
 
 ## Identifiers and dynamic SQL

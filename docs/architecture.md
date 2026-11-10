@@ -40,7 +40,7 @@ build.sh       concatenates the above into dist/mysql_partman--<version>.sql
 dist/          generated install files (committed for each release)
 updates/       mysql_partman--<from>--<to>.sql upgrade scripts
 tests/         TAP suite, see testing.md
-bin/           optional shell tools (dump_partition.sh)
+bin/           create_definer.sql (least-privilege definer), dump_partition.sh (archive export)
 docs/
 VERSION        single source of the version string
 ```
@@ -54,14 +54,17 @@ Rules for source files:
 - No `DEFINER` clause in source. `build.sh --definer 'user@host'` injects one;
   without it the installing user becomes the definer.
 - No `SET GLOBAL`, no `SET sql_log_bin`, nothing that needs SUPER or
-  `SYSTEM_VARIABLES_ADMIN`, so the file installs on RDS/Aurora and Cloud SQL.
+  `SYSTEM_VARIABLES_ADMIN`. With the binary log on and no SUPER, creating a stored
+  function still fails with error 1419 unless `log_bin_trust_function_creators = 1`
+  (a parameter group setting on RDS and Aurora).
 - Build order: header, tables, functions, procedures (internal first, alphabetical),
   views, events.
 
 ## Install, upgrade, version
 
 - Install: `mysql < dist/mysql_partman--<version>.sql`. Idempotent: tables are
-  kept, routines, views and the event definition are replaced.
+  kept, routines and views are replaced, and the event is created only if it does not
+  exist (`CREATE EVENT IF NOT EXISTS`), so a changed schedule or status is kept.
 - `SELECT partman.version();` returns the installed version.
 - Upgrade: the same install file is also the upgrade for routines. Table changes
   live in `updates/mysql_partman--<from>--<to>.sql`, applied in order before the
@@ -78,10 +81,9 @@ defaults is in the reference.
 
 - Identity: `table_schema`, `table_name`, `control_column`, `control_type`.
 - Layout: `partition_type` (`time`, `id`), `partition_method` (`range_columns`,
-  `range_unix_timestamp`, `range_to_days`, `range_to_seconds`, `range_year`,
-  `list_columns`), `partition_interval`, `epoch`, `offset_id`,
-  `date_trunc_interval`, `datetime_string`, `has_pmax`.
-- Sub-partitioning: `sub_partition_method`, `sub_partition_expr`, `sub_partitions`.
+  `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`,
+  `range_year`, `range_columns_uuid7`, `list_columns`), `partition_interval`, `epoch`,
+  `offset_id`, `date_trunc_interval`, `has_pmax`, `time_zone` (TIMESTAMP tables).
 - Premake: `premake`, `infinite_time_partitions`, `max_partitions_per_run`,
   `pmax_repair_max_rows`.
 - Retention: `retention`, `retention_keep_table`, `retention_keep_index`,
@@ -90,9 +92,11 @@ defaults is in the reference.
   `analyze_new_partition`.
 - Locking: `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`,
   `long_trx_threshold`.
-- State: `undo_in_progress`, `partition_data_in_progress`.
+- State: `undo_in_progress`, `partition_data_in_progress`, `partition_data_position`
+  (JSON, where `partition_data_proc` resumes).
 
-Unlike pg_partman there is no `part_config_sub`: MySQL has a single
+Sub-partitioning is planned (M6) and is not in the code yet: there are no `sub_partition_*`
+columns. Unlike pg_partman there will be no `part_config_sub`: MySQL has a single
 sub-partitioning level and its subpartitions need no maintenance of their own.
 
 ### part_settings
@@ -142,16 +146,18 @@ long names sharing a prefix stay distinct and a rerun finds its own archive.
 ### Boundaries
 
 For `range_columns` and `list_columns` the bound is a literal of the column type.
-For the function-based methods the bound is the integer the function returns;
+For the function-based methods the bound is the integer the function returns (for
+`range_columns_uuid7` the bound is a UUID literal built from a timestamp);
 internal helpers `_bound_to_time` / `_time_to_bound` convert in both directions per
 method, so the planner works in DATETIME (or BIGINT for id) regardless of method.
 
 Time boundaries are truncated like pg_partman does: year multiples to the year,
 month multiples to the month, week to Monday, day to midnight, hour and minute to
 the multiple of the interval since midnight, unless `date_trunc_interval` says
-otherwise. All time math uses the session time zone of the maintenance connection;
-TIMESTAMP tables store UTC instants, so run maintenance with a fixed `time_zone`
-(the event uses the server default). See best_practices.md.
+otherwise. TIMESTAMP tables store UTC instants, so their math runs in the zone saved in
+`part_config.time_zone`: `_maintain_one` switches the session to it and back.
+Epoch and UUIDv7 tables always use UTC. `DATE` and `DATETIME` tables use the session
+time zone of the caller (the event uses the zone stored with it). See best_practices.md.
 
 ### The catch-all partition
 
@@ -163,7 +169,10 @@ fail with error 1526 when maintenance has fallen behind. The design keeps it emp
 - If rows are found in `pmax`, maintenance logs an `alert`. If their number is at
   most `pmax_repair_max_rows`, it creates the partitions that cover them in the
   same REORGANIZE (a short blocking copy of those rows). Above the threshold it
-  does nothing but alert, and the DBA runs `partition_data_proc` in a window.
+  does nothing but alert, and the DBA runs `partition_data_proc` in a window. With a
+  NULL source it reads the rows from `pmax`, creates the partitions that cover them
+  and moves the rows in batches, then clears `partition_data_in_progress`. While it
+  has not finished, maintenance skips the table.
 - `max_partitions_per_run` stops a single far-future row from creating thousands
   of partitions.
 
@@ -187,7 +196,9 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
 
 `_maintain_one(config_id, analyze, dry_run)`:
 
-1. Skip when `undo_in_progress` or `partition_data_in_progress`.
+1. Skip when `undo_in_progress` or `partition_data_in_progress` (one `skipped` row,
+   `maintenance_last_run` untouched). Otherwise `_tz_enter`, then the steps below
+   (`_maintain_core`), then `_tz_leave`, also when the table fails.
 2. Read the layout from `information_schema.PARTITIONS`; verify it still matches
    the config (method, expression, catch-all). A mismatch is an `error`, no DDL.
 3. Pre-check locks: if a transaction older than `long_trx_threshold` holds a
@@ -239,7 +250,7 @@ but partition not exchanged) is detected and resumed on the next run.
 | premake | `REORGANIZE PARTITION pmax INTO (...)` with `pmax` empty | metadata only; brief exclusive metadata lock |
 | premake, no catch-all | `ADD PARTITION` | metadata only |
 | retention, drop | `DROP PARTITION` | metadata plus file unlink |
-| retention, keep | `CREATE TABLE LIKE`, `REMOVE PARTITIONING` (empty), `EXCHANGE PARTITION`, `DROP PARTITION` | metadata; EXCHANGE validates rows unless `WITHOUT VALIDATION`, which is used here because the archive table is empty |
+| retention, keep | `CREATE TABLE LIKE`, `REMOVE PARTITIONING` (empty), `EXCHANGE PARTITION`, `DROP PARTITION` | metadata; EXCHANGE validates the rows of both tables; the archive table is empty, so it is fast. `WITHOUT VALIDATION` is not used |
 | `pmax` repair, gap fill | `REORGANIZE` of a non-empty partition | copies rows, blocks writes; guarded by thresholds |
 | offline partitioning, undo | `PARTITION BY`, `REMOVE PARTITIONING` | full table copy; explicit only |
 
@@ -247,13 +258,24 @@ mysql_partman never issues a full-copy statement from scheduled maintenance.
 
 ## Data movement
 
-`partition_data_proc` copies rows from a source table into a managed table in
-primary-key order, one batch per transaction, sleeping between batches, logging
-its position so that it can resume. It optionally deletes from the source. This
-is the building block for partitioning an existing table online (build
-`<table>_new`, copy, rename swap) and for `undo_partition_proc`. For very large or
-very hot tables the howto recommends gh-ost, pt-online-schema-change or spirit and
-shows how to get the target `PARTITION BY` clause from
+0.6.0 adds these procedures. All of them log with `part_log` actions `partition_data`,
+`undo` or `gap_fill`, and all keep a flag in `part_config` that makes maintenance skip
+the table until the work ends.
+
+- `partition_data_proc(table, source_table, options)` copies rows into a managed table
+  in primary-key order, one batch per transaction, sleeping between batches. With a NULL
+  source it moves the rows out of `pmax`. It records `partition_data_position` and
+  `partition_data_in_progress`, so a stopped run continues where it ended. It is the
+  building block for partitioning an existing table with `allow_copy` or with a
+  `<table>_new` copy and a rename swap.
+- `undo_partition(table, keep_config)` removes the partitioning of a table (a full table
+  copy). `undo_partition_proc(table, target_table, options)` copies the rows into a plain
+  target table in batches instead, and sets `undo_in_progress`.
+- `partition_gap_fill(table, dry_run)` splits partitions wider than the interval with
+  `REORGANIZE PARTITION`.
+
+For very large or very hot tables the howto recommends gh-ost, pt-online-schema-change
+or spirit and shows how to get the target `PARTITION BY` clause from
 `dump_partitioned_table_definition`.
 
 ## Replication and managed services
@@ -270,18 +292,31 @@ shows how to get the target `PARTITION BY` clause from
 
 ## Privileges
 
-Routines are `SQL SECURITY DEFINER`. The definer needs, on managed schemas:
-`SELECT, INSERT, DELETE, ALTER, CREATE, DROP`; on archive schemas: `CREATE, ALTER,
-DROP, INSERT`; `SELECT` on `performance_schema.metadata_locks` and `threads`, plus `PROCESS`
-(for `INNODB_TRX`), for the lock pre-check (optional: without them it is silent
-and skipped); `EVENT` on `partman`. Callers only need `EXECUTE` on the
-routines they use. M7 ships a script that creates such a definer.
+Routines are `SQL SECURITY DEFINER`. `bin/create_definer.sql` creates a definer with
+the grants below; it also has a per-schema variant, commented out. Install with
+`build.sh --definer` or as that user.
+
+- On `partman.*`: `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE ROUTINE,
+  ALTER ROUTINE, EXECUTE, EVENT, CREATE VIEW, CREATE TEMPORARY TABLES`.
+- On `*.*`, so that it can maintain any managed schema and any archive schema:
+  `SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX`.
+- `PROCESS` (for `INNODB_TRX` and `INNODB_TABLES`), and `SELECT` on
+  `performance_schema.metadata_locks` and `performance_schema.threads`, for the lock
+  pre-check. Without them the check is silent and the table is maintained.
+
+With the binary log on and no SUPER the install fails with error 1419 unless
+`log_bin_trust_function_creators = 1`.
+
+Callers need only `EXECUTE` on the routines they use. The views `partitions` and `status`
+read `information_schema` as the caller, and MySQL shows the
+partitions of a table only to an account with a privilege on it. A caller without one
+sees no `partitions` rows, and `status` shows `partitions` and `premade` as 0.
 
 ## Compatibility
 
 - MySQL 8.0.19+ (8.0.39 is the oldest tested), 8.4 LTS, current innovation/LTS.
-- Feature differences are handled at runtime by checking `VERSION()` in one
-  helper, `_server_flavor()`, never by separate source trees.
+- There is no version helper: the code uses features that exist on all supported
+  releases, and the instant-column check only runs on 8.0.29 and later.
 - MariaDB is a milestone of its own (M8).
 
 ## Error handling conventions

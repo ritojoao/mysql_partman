@@ -58,6 +58,8 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 
 ### M1 — 0.2.0 Foundations
 
+Status: done.
+
 | # | task | output |
 |---|---|---|
 | 1.1 | Split `sql/partman.sql` into `sql/header.sql`, `sql/tables/*.sql`, `sql/functions/*.sql`, `sql/procedures/*.sql`, `sql/events/*.sql` with no behaviour change. Add `VERSION` (0.2.0) and `build.sh` (`--definer`, output `dist/mysql_partman--<version>.sql`). Add `partman.version()`. Delete `sql/partman.sql`. | build produces an install file equivalent to the old one plus `version()` |
@@ -69,6 +71,8 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 | 1.7 | `.github/workflows/test.yml` matrix; `CHANGELOG.md`; README install section points to `dist/`. | CI, docs |
 
 ### M2 — 0.3.0 Maintenance engine parity
+
+Status: done.
 
 | # | task |
 |---|---|
@@ -82,6 +86,8 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 
 ### M3 — 0.4.0 Inspection and manual operations
 
+Status: done.
+
 | # | task |
 |---|---|
 | 3.1 | Internal `_bounds(config_id)` temp-table helper that decodes every partition's lower/upper bound; `show_partitions`, `show_partition_info`, `show_partition_name`; view `partitions`. Tests. |
@@ -91,6 +97,8 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 | 3.5 | Docs, CHANGELOG, version 0.4.0. |
 
 ### M4 — 0.5.0 Control types
+
+Status: done. UUIDv7 stays experimental.
 
 | # | task |
 |---|---|
@@ -103,6 +111,9 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 
 ### M5 — 0.6.0 Data movement
 
+Status: done, tasks 5.1 to 5.5. Left: the `max_lag` option of `partition_data_proc` is not implemented
+(an unknown option is refused; use `sleep`), generated gh-ost / pt-osc / spirit command lines, and the 0.6.0 tag.
+
 | # | task |
 |---|---|
 | 5.1 | `partition_data_proc` with a source table: keyset pagination on the primary key, batch transactions, partition creation ahead of each batch, `delete_source`, `batches`, `sleep`, position stored for resume, `partition_data_in_progress`. Tests `test-partition-data-source-time`, `-id`, `-resume`. |
@@ -113,12 +124,20 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 
 ### M6 — 0.7.0 Sub-partitioning
 
+Status: not started. `create_sub_parent` and the `sub_partition_*` columns do not exist yet.
+
 | # | task |
 |---|---|
 | 6.1 | `sub_partition_*` columns; `create_sub_parent`; adoption of subpartitioned layouts; 8192 accounting. Tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-limit`. |
 | 6.2 | Per-partition `TABLESPACE` / `DATA DIRECTORY` options for new partitions. Test. Docs, CHANGELOG, 0.7.0. |
 
 ### M7 — 0.8.0 Operations
+
+Status: 7.1, 7.2 and 7.4 are done and already in the 0.6.0 tree (`bin/create_definer.sql`,
+`bin/dump_partition.sh`, `docs/monitoring.md`). Left: 7.3, which has two parts, the Group Replication primary check
+(the code only tests `read_only` and `super_read_only`, not `innodb_read_only`) and running the checklist in
+`docs/managed_services.md` on real RDS, Aurora, Cloud SQL and Azure instances; and the 0.8.0 release itself
+(CHANGELOG section, version bump).
 
 | # | task |
 |---|---|
@@ -128,6 +147,8 @@ sitting. Tasks inside a milestone run in order unless marked independent.
 | 7.4 | Exporter examples (`docs/monitoring.md`: sql_exporter and mysqld_exporter custom queries, alert rules). CHANGELOG, 0.8.0. |
 
 ### M8 — 0.9.0 and 1.0.0
+
+Status: not started. There is no `_server_flavor()` yet; version differences are handled where they occur.
 
 | # | task |
 |---|---|

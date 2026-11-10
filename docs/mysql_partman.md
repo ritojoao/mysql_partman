@@ -48,8 +48,8 @@ Key properties:
   Unknown keys raise an error.
 - **Booleans** are `TINYINT(1)`: 1 or 0.
 - **Results** come back as result sets, since a MySQL procedure cannot return a
-  value. Procedures that are useful to compose also have OUT-parameter variants,
-  named with the suffix `_out`.
+  value. There are no OUT-parameter variants; read the result set, or the session
+  table `partman.partman_result` (next point).
 - **Session result table.** The inspection and manual-operation procedures
   (`show_*`, `check_default`, `check_unique`, `partition_gap_fill`,
   `dump_partitioned_table_definition`, `drop_partition_*` on a dry run, ...) also leave
@@ -96,7 +96,7 @@ The short form. Registers a table and creates its first partitions.
 | `p_control` | partitioning column |
 | `p_type` | `'time'` or `'id'` |
 | `p_interval` | see Conventions |
-| `p_premake` | partitions to keep ahead of the current one; NULL = 4 |
+| `p_premake` | partitions to keep ahead of the current one; NULL = setting `default_premake` (4) |
 
 The table must be empty and unpartitioned, or already partitioned in a layout
 mysql_partman understands (it is then adopted unchanged). Validation done before
@@ -757,10 +757,27 @@ applies to partitions created from then on. Do not change `control_column`,
 
 Every partition of every managed table: `table_schema, table_name, position,
 partition_name, lower_bound, upper_bound, table_rows, data_bytes, index_bytes,
-is_pmax`. Bounds are text as MySQL stores them (no quotes); `lower_bound` is NULL for
-the first partition and `upper_bound` for `pmax`. It is `show_partitions` for all
+is_pmax`. Bounds are text, never quoted. The format depends on the table:
+
+| table | `lower_bound`, `upper_bound` |
+|---|---|
+| `range_columns`, `DATETIME` column | `'YYYY-MM-DD hh:mm:ss'` as MySQL stores it |
+| `range_columns`, `DATE` column | `'YYYY-MM-DD'` |
+| `range_to_days`, `range_to_seconds`, `range_year` | `'YYYY-MM-DD hh:mm:ss'`, built with `DATE_FORMAT` from the integer bound (a `DATE` column also shows `00:00:00`) |
+| `range_unix_timestamp` (`TIMESTAMP`) | `'YYYY-MM-DD hh:mm:ss'` in the zone of the table (`part_config.time_zone`), converted from the session zone with `CONVERT_TZ`; a named zone needs the time zone tables |
+| `range_int_epoch`, `range_columns_uuid7` | `'YYYY-MM-DD hh:mm:ss'` in UTC, not the integer or the `BINARY` value that is stored |
+| id (`range_columns` on an integer) | the integer |
+| `list_columns` | `lower_bound` is the id and `upper_bound` is the id + 1 |
+
+`lower_bound` is the upper bound of the previous partition, so it is NULL for the first partition (not for a
+LIST table). `upper_bound` is NULL for `pmax`. The view is `show_partitions` for all
 tables at once, without `is_current`: a view cannot read the data to find the current
 partition. Row and byte figures are `information_schema` estimates.
+
+**Caller privileges.** The view reads `information_schema.PARTITIONS` as the caller, and MySQL shows the
+partitions of a table only to an account that holds a privilege on it. A caller without one sees no rows for
+that table, with no error. The same holds for `status`. The `show_*` procedures run as the definer and have no
+such limit. Grant `SELECT` on the managed tables, or read the views as an account that has it.
 
 ### status
 
@@ -783,9 +800,14 @@ One row per managed table, made for monitoring and exporters:
 
 Nothing is scanned; the figures are estimates or counts of the moment you read.
 
+Like `partitions`, the view reads `information_schema.PARTITIONS` as the caller. A caller with no privilege on a
+managed table still gets its row, but with `partitions` 0, `premade` 0 and no `oldest_partition`,
+`newest_partition` or `pmax_rows_estimate`, because the partitions are invisible to that caller. The other
+columns come from `part_config` and `part_log` and are unaffected.
+
 ## Scripts
 
-*Since 0.8.0.*
+*Since 0.6.0.*
 
 ### bin/create_definer.sql
 

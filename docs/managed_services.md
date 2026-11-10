@@ -33,12 +33,15 @@ From the code:
 
 - MySQL 8.0.19 or later (8.0.39 is the oldest tested). Aurora MySQL version 3 and later is MySQL 8.0
   compatible; Aurora MySQL version 2 (5.7) is not supported.
-- No `SUPER`, no `SYSTEM_VARIABLES_ADMIN`, no `SET GLOBAL`, no `sql_log_bin`. Session variables it sets:
+- No `SUPER`, no `SYSTEM_VARIABLES_ADMIN`, no `SET GLOBAL`, no `sql_log_bin` in the code. Session variables it sets:
   `lock_wait_timeout`, `group_concat_max_len`, `time_zone` (for `TIMESTAMP` tables) and
   `information_schema_stats_expiry`. None of them needs a privilege.
-- Every function declares `DETERMINISTIC`, `NO SQL` or `READS SQL DATA`. With the binary log on and
-  `log_bin_trust_function_creators = 0` (the default) MySQL then accepts them without `SUPER`. Procedures,
-  views and the event have no such rule.
+- One server setting must be right before the install. With the binary log on, MySQL lets only an account with
+  `SUPER` create a stored function unless `log_bin_trust_function_creators = 1`; without it the install fails
+  with error 1419, whatever the functions declare. The master user has no `SUPER`, so on RDS and Aurora set
+  the variable in the parameter group (Cloud SQL: database flag; Azure: server parameter) before installing.
+  It is only needed for the install, not for running maintenance. Procedures, views and the event have no such
+  rule.
 - The definer needs `ALTER`, `CREATE`, `DROP`, `SELECT`, `INSERT`, `DELETE` on the managed schemas,
   `CREATE`, `ALTER`, `DROP`, `INSERT` on archive schemas, `EVENT` on `partman`, and for the long-transaction
   check `SELECT` on `performance_schema` plus `PROCESS`. See [architecture.md](architecture.md#privileges).
@@ -52,7 +55,7 @@ On a managed service that account is normally the master user (`admin` on RDS an
 SQL, the administrator login on Azure):
 
 ```bash
-mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--0.5.0.sql
+mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--0.6.0.sql
 ```
 
 What the master user can and cannot do *(provider)*:
@@ -81,7 +84,7 @@ CREATE USER 'partman'@'%' IDENTIFIED BY '...' REQUIRE SSL;
 
 -- the schema itself
 GRANT CREATE, ALTER, DROP, INDEX, SELECT, INSERT, UPDATE, DELETE, CREATE ROUTINE, ALTER ROUTINE,
-      EXECUTE, CREATE VIEW, SHOW VIEW, EVENT, CREATE TEMPORARY TABLES
+      EXECUTE, CREATE VIEW, EVENT, CREATE TEMPORARY TABLES
    ON partman.* TO 'partman'@'%';
 
 -- the managed schemas (repeat per schema; add the archive schema when retention_schema is used)
@@ -408,7 +411,8 @@ Only after the object is in the bucket and its size and row count match:
 DROP TABLE app.events_p20260101;
 ```
 
-The repository does not yet ship a script for this (`bin/dump_partition.sh` is planned for 0.8.0).
+For a plain dump, `bin/dump_partition.sh` dumps the archive table with `mysqldump`, verifies the dump and drops the
+table only with `--drop`; see [Scripts in the reference](mysql_partman.md#scripts).
 
 ## Manual verification checklist
 
@@ -434,7 +438,7 @@ names.
 2. **Install as the master user.**
 
    ```bash
-   mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--0.5.0.sql
+   mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--0.6.0.sql
    ```
 
    ```sql
@@ -442,8 +446,10 @@ names.
    SELECT @@log_bin_trust_function_creators, @@log_bin;
    ```
 
-   Expected: the file runs with no error, also when `log_bin = 1` and `log_bin_trust_function_creators = 0`;
-   `version()` returns `0.5.0`.
+   Expected: with `log_bin_trust_function_creators = 1` the file runs with no error, also when `log_bin = 1`; with
+   `log_bin_trust_function_creators = 0` and `log_bin = 1` it stops with error 1419 (write down which of the two
+   your service has);
+   `version()` returns `0.6.0`.
 
 3. **Install as a dedicated definer.** On a second scratch instance (or after `DROP DATABASE partman;`)
    create `partman` with the grants of [A dedicated definer](#a-dedicated-definer) and run the file as that
