@@ -4,7 +4,7 @@
 
 Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install
 `dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
-to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_server_flavor`, `_server_version` and `_split_name` make 66 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
+to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_server_flavor`, `_server_version`, `_split_name`, `_shell_quote`, `_gh_ost_cmd` and `_pt_osc_cmd` make 69 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
 
 - Option `datetime_string` for `create_partition`: a `DATE_FORMAT` pattern for the date part of time partition
   names (tokens `%Y %m %d %H %i %s` and `_`), stored in `part_config.datetime_string`; the 0.6.0 to 0.7.0 update
@@ -26,6 +26,8 @@ to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_
 - Docs: migrating from hand-rolled partitioning (`docs/migrate_to_partman.md`).
 - `bin/release-check.sh`, `docs/release.md` and a tag-only `release.yml` workflow: release checklist and consistency
   check without a database.
+- The `dry_run` gh-ost and pt-online-schema-change command lines are single-quoted for a POSIX shell
+  (`_shell_quote`); no `pt_osc` line, and a note, when a name has a comma (`test-dry-run-commands`).
 - `create_partition` option `dry_run`: validates, changes nothing, returns `alter_sql`, `partition_clause`, `gh_ost`,
   `pt_osc` and `note`; a table with rows needs no `allow_copy`.
 - Fixed: dropped `CAST(... AS JSON)` from `dump_partitioned_table_definition` and `_batch_range` (now

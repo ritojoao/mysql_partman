@@ -213,6 +213,18 @@ RETURN CASE p_epoch
 END$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _gh_ost_cmd;
+
+DELIMITER $$
+
+-- The gh-ost command line printed by create_partition with dry_run; names and clause are single-quoted
+-- for a POSIX shell. Not run by CI: check the gh-ost docs for flags. Any NULL argument gives NULL.
+CREATE FUNCTION _gh_ost_cmd(p_schema VARCHAR(64), p_table VARCHAR(64), p_clause TEXT) RETURNS TEXT
+  DETERMINISTIC NO SQL
+RETURN CONCAT('gh-ost --database=', _shell_quote(p_schema), ' --table=', _shell_quote(p_table),
+              ' --alter=', _shell_quote(p_clause), ' --execute')$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _innodb_name;
 
 DELIMITER $$
@@ -282,6 +294,20 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _pt_osc_cmd;
+
+DELIMITER $$
+
+-- The pt-online-schema-change command line printed by create_partition with dry_run; the clause and the
+-- DSN are each one single-quoted word. A comma in the schema or table name cannot be written in a DSN
+-- (check the pt-online-schema-change docs), so the result is NULL then, and for any NULL argument.
+CREATE FUNCTION _pt_osc_cmd(p_schema VARCHAR(64), p_table VARCHAR(64), p_clause TEXT) RETURNS TEXT
+  DETERMINISTIC NO SQL
+RETURN IF(LOCATE(',', p_schema) > 0 OR LOCATE(',', p_table) > 0, NULL,
+          CONCAT('pt-online-schema-change --alter ', _shell_quote(p_clause), ' ',
+                 _shell_quote(CONCAT('D=', p_schema, ',t=', p_table)), ' --execute'))$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _qi;
 
 DELIMITER $$
@@ -324,6 +350,18 @@ DELIMITER $$
 CREATE FUNCTION _setting(p_name VARCHAR(64)) RETURNS VARCHAR(255)
   READS SQL DATA
 RETURN (SELECT value FROM part_settings WHERE name = p_name)$$
+
+DELIMITER ;
+DROP FUNCTION IF EXISTS _shell_quote;
+
+DELIMITER $$
+
+-- Quotes one word for a POSIX shell; the result is safe inside a command line pasted into sh or bash.
+-- Wraps the text in single quotes and writes each single quote as '\'' (CHAR(39) CHAR(92) CHAR(39) CHAR(39)).
+-- NULL gives NULL.
+CREATE FUNCTION _shell_quote(p_text TEXT) RETURNS TEXT
+  DETERMINISTIC NO SQL
+RETURN CONCAT(CHAR(39), REPLACE(p_text, CHAR(39), CONCAT(CHAR(39), CHAR(92), CHAR(39), CHAR(39))), CHAR(39))$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _skip_reason;
@@ -1421,9 +1459,11 @@ main: BEGIN
       DELETE FROM part_config WHERE id = v_id;
       SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
       SELECT v_sql AS alter_sql, v_clause AS partition_clause,
-             CONCAT('gh-ost --database=', v_schema, ' --table=', v_table, ' --alter=', QUOTE(v_clause), ' --execute') AS gh_ost,
-             CONCAT('pt-online-schema-change --alter ', QUOTE(v_clause), ' D=', v_schema, ',t=', v_table, ' --execute') AS pt_osc,
-             CAST(NULL AS CHAR) AS note;
+             _gh_ost_cmd(v_schema, v_table, v_clause) AS gh_ost,
+             _pt_osc_cmd(v_schema, v_table, v_clause) AS pt_osc,
+             IF(LOCATE(',', v_schema) > 0 OR LOCATE(',', v_table) > 0,
+                'pt_osc is NULL: a comma in the schema or table name cannot be written in the DSN; write it by hand',
+                CAST(NULL AS CHAR)) AS note;
       LEAVE main;
     END IF;
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
