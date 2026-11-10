@@ -13,12 +13,12 @@ CREATE TABLE IF NOT EXISTS part_config (
   control_column           VARCHAR(64)  NOT NULL,
   control_type             VARCHAR(64)  NOT NULL COMMENT 'DATA_TYPE of control_column',
   partition_type           ENUM('time','id') NOT NULL,
-  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch',
+  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, list_columns',
   partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (minute, hour, day, week, month, year) or an integer for id',
   epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds',
   offset_id                BIGINT       NOT NULL DEFAULT 0 COMMENT 'id partitions: shift of the first boundary',
   date_trunc_interval      VARCHAR(16)  NULL COMMENT 'time partitions: truncate the first boundary to this unit',
-  has_pmax                 TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE)',
+  has_pmax                 TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE); 0 = no catch-all, grown by ADD PARTITION (option pmax false, LIST)',
   time_zone                VARCHAR(64)  NULL COMMENT 'TIMESTAMP tables: session time_zone the boundaries were computed in; maintenance uses it',
   premake                  INT UNSIGNED NOT NULL DEFAULT 4 COMMENT 'partitions kept ahead of the current one',
   infinite_time_partitions TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = keep creating partitions when there are no new rows',
@@ -107,8 +107,14 @@ DELIMITER $$
 --                          time zone (or of p_tz when given; converting needs CONVERT_TZ data for names)
 --   range_int_epoch        an integer count of p_epoch units since 1970-01-01 00:00:00 UTC: the UTC time
 --                          (sub-second units are cut to whole seconds)
+--   range_to_days          an integer, TO_DAYS of the boundary: midnight of that day
+--   range_to_seconds       an integer, TO_SECONDS of the boundary
+--   range_year             an integer, a year: the 1st of January of that year
+--   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
+--                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
+--                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
 -- Inverse of _time_to_bound.
-CREATE FUNCTION _bound_to_time(p_desc VARCHAR(64), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
+CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
 RETURN CASE
@@ -119,6 +125,16 @@ RETURN CASE
        CONVERT_TZ(FROM_UNIXTIME(CAST(p_desc AS SIGNED)), @@SESSION.time_zone, p_tz))
   WHEN p_method = 'range_int_epoch' THEN
     TIMESTAMPADD(SECOND, CAST(p_desc AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_to_days' THEN
+    CAST(FROM_DAYS(CAST(p_desc AS SIGNED)) AS DATETIME)
+  WHEN p_method = 'range_to_seconds' THEN
+    TIMESTAMPADD(SECOND, CAST(p_desc AS SIGNED) MOD 86400, CAST(FROM_DAYS(CAST(p_desc AS SIGNED) DIV 86400) AS DATETIME))
+  WHEN p_method = 'range_year' THEN
+    CAST(CONCAT(LPAD(CAST(p_desc AS SIGNED), 4, '0'), '-01-01 00:00:00') AS DATETIME)
+  WHEN p_method = 'range_columns_uuid7' THEN
+    TIMESTAMPADD(SECOND,
+                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
+                 CAST('1970-01-01 00:00:00' AS DATETIME))
   ELSE CAST(TRIM(BOTH '''' FROM p_desc) AS DATETIME)
 END$$
 
@@ -237,11 +253,11 @@ DROP FUNCTION IF EXISTS _time_now;
 
 DELIMITER $$
 
--- The current time in the time of the partition bounds: UTC for integer epoch tables, the session
+-- The current time in the time of the partition bounds: UTC for integer epoch and UUIDv7 tables, the session
 -- time zone otherwise (maintenance sets the table's time zone first).
 CREATE FUNCTION _time_now(p_method VARCHAR(32)) RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
-RETURN IF(p_method = 'range_int_epoch', UTC_TIMESTAMP(), NOW())$$
+RETURN IF(p_method IN ('range_int_epoch', 'range_columns_uuid7'), UTC_TIMESTAMP(), NOW())$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _time_steps;
@@ -285,6 +301,9 @@ DELIMITER $$
 --   range_unix_timestamp   UNIX_TIMESTAMP(p_t): p_t is local time in the current session time zone
 --   range_int_epoch        seconds since 1970-01-01 00:00:00 UTC times the unit factor of p_epoch;
 --                          p_t is UTC. Past the year 2262 nanoseconds overflow BIGINT and raise an error.
+--   range_to_days          TO_DAYS(p_t), range_to_seconds TO_SECONDS(p_t), range_year YEAR(p_t)
+--   range_columns_uuid7    X'<12 hex digits of the milliseconds since 1970-01-01 00:00:00 UTC, 20 zeros>':
+--                          the smallest UUID of the instant p_t (UTC)
 CREATE FUNCTION _time_to_bound(p_t DATETIME, p_method VARCHAR(32), p_epoch VARCHAR(16), p_ctype VARCHAR(16))
   RETURNS VARCHAR(40)
   NOT DETERMINISTIC NO SQL
@@ -299,6 +318,15 @@ BEGIN
     RETURN CAST(v_u AS CHAR);
   ELSEIF p_method = 'range_int_epoch' THEN
     RETURN CAST(TIMESTAMPDIFF(SECOND, CAST('1970-01-01 00:00:00' AS DATETIME), p_t) * _epoch_factor(p_epoch) AS CHAR);
+  ELSEIF p_method = 'range_to_days' THEN
+    RETURN CAST(TO_DAYS(p_t) AS CHAR);
+  ELSEIF p_method = 'range_to_seconds' THEN
+    RETURN CAST(TO_SECONDS(p_t) AS CHAR);
+  ELSEIF p_method = 'range_year' THEN
+    RETURN CAST(YEAR(p_t) AS CHAR);
+  ELSEIF p_method = 'range_columns_uuid7' THEN
+    RETURN CONCAT('X''', LPAD(HEX(TIMESTAMPDIFF(SECOND, CAST('1970-01-01 00:00:00' AS DATETIME), p_t) * 1000), 12, '0'),
+                  REPEAT('0', 20), '''');
   END IF;
   RETURN _time_literal(p_t, p_ctype);
 END$$
@@ -327,13 +355,16 @@ DELIMITER $$
 
 -- A value of the control column, as text, to a DATETIME in the time of the partition bounds (see
 -- _bound_to_time): DATE, DATETIME and TIMESTAMP values are cut to whole seconds, integer epoch values are
--- converted to UTC. NULL for NULL.
+-- converted to UTC, a UUIDv7 (as 32 hex digits, HEX(col)) gives the time of its 48-bit millisecond prefix (UTC).
+-- NULL for NULL.
 CREATE FUNCTION _value_to_time(p_val VARCHAR(64), p_method VARCHAR(32), p_epoch VARCHAR(16)) RETURNS DATETIME
   DETERMINISTIC NO SQL
 RETURN CASE
   WHEN p_val IS NULL THEN NULL
   WHEN p_method = 'range_int_epoch' THEN
     TIMESTAMPADD(SECOND, CAST(p_val AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_uuid7' THEN
+    TIMESTAMPADD(SECOND, CAST(CONV(LEFT(p_val, 12), 16, 10) AS UNSIGNED) DIV 1000, CAST('1970-01-01 00:00:00' AS DATETIME))
   ELSE CAST(LEFT(p_val, 19) AS DATETIME)
 END$$
 
@@ -356,9 +387,11 @@ DELIMITER $$
 -- (recreated on each call):
 --   pos, name, is_pmax (upper bound MAXVALUE)
 --   lower_t, upper_t (time tables) and lower_i, upper_i (id tables); the lower bound of a partition is the
---   upper bound of the one before it, NULL for the first; the upper bound of pmax is NULL
+--   upper bound of the one before it, NULL for the first; the upper bound of pmax is NULL.
+--   list_columns (one id per partition): lower_i is the value and upper_i the value + 1
 --   lower_t/upper_t come from _bound_to_time: local time (session time zone, which the caller sets to the
---   table's with _tz_enter) for range_columns and range_unix_timestamp, UTC for range_int_epoch
+--   table's with _tz_enter) for range_columns, range_unix_timestamp, range_to_days, range_to_seconds and range_year,
+--   UTC for range_int_epoch and range_columns_uuid7
 --   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
 --   time table (also TIMESTAMP and epoch tables, not their integers), integers for id
 --   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0
@@ -420,7 +453,8 @@ BEGIN
            is_current = (lower_t IS NULL OR lower_t <= v_now) AND (upper_t IS NULL OR v_now < upper_t);
   ELSE
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_i, upper_i, table_rows, data_bytes, index_bytes)
-    SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_i) OVER (ORDER BY x.pos), x.upper_i, x.nrows, x.dbytes, x.ibytes
+    SELECT x.pos, x.name, x.is_pmax, IF(v_pm = 'list_columns', x.upper_i, LAG(x.upper_i) OVER (ORDER BY x.pos)),
+           IF(v_pm = 'list_columns', x.upper_i + 1, x.upper_i), x.nrows, x.dbytes, x.ibytes
       FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
                    PARTITION_DESCRIPTION = 'MAXVALUE' AS is_pmax,
                    CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
@@ -456,7 +490,11 @@ DROP PROCEDURE IF EXISTS _create_partition;
 
 DELIMITER $$
 
--- The logic behind create_partition and create_parent.
+-- The logic behind create_partition and create_parent. Layouts: RANGE COLUMNS (DATE, DATETIME, integer id),
+-- RANGE (UNIX_TIMESTAMP) for TIMESTAMP, RANGE COLUMNS on an integer epoch (option epoch), RANGE COLUMNS on a
+-- BINARY(16) UUIDv7 (option uuid), LIST COLUMNS for ids with interval 1 (option list); with or without a
+-- MAXVALUE partition (option pmax). An already partitioned table is adopted when its expression is one of those
+-- or RANGE (TO_DAYS|TO_SECONDS|YEAR(col)).
 --   p_type         NULL = derive from the control column; 'time' or 'id' = must match it (create_parent)
 --   p_min_premake  smallest accepted premake option (1 for create_partition, 0 for create_parent)
 CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
@@ -466,6 +504,11 @@ BEGIN
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_coltype, v_tz VARCHAR(64);
   DECLARE v_pm VARCHAR(32) DEFAULT 'range_columns';
+  DECLARE v_apm VARCHAR(32);
+  DECLARE v_ne, v_nc VARCHAR(400);
+  DECLARE v_uuid VARCHAR(8);
+  DECLARE v_haspmax, v_list_opt TINYINT DEFAULT 1;
+  DECLARE v_badn BIGINT;
   DECLARE v_epoch VARCHAR(16) DEFAULT 'none';
   DECLARE v_cap, v_need DECIMAL(30, 0);
   DECLARE v_by VARCHAR(200);
@@ -523,8 +566,27 @@ BEGIN
     CALL _fail(CONCAT('option epoch needs an integer column, ', p_column, ' is ', v_ctype));
   END IF;
 
+  -- Option uuid: a BINARY(16) column that holds UUIDv7 values. It decides the type too.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.uuid') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.uuid'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin = 'v7' THEN
+      SET v_uuid = 'v7';
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option uuid must be "v7" (the only UUID version supported)');
+    END IF;
+  END IF;
+  IF v_uuid IS NOT NULL AND v_epoch <> 'none' THEN
+    CALL _fail('options uuid and epoch cannot be used together');
+  END IF;
+  IF v_uuid IS NOT NULL AND NOT (v_ctype = 'binary' AND v_coltype = 'binary(16)') THEN
+    CALL _fail(CONCAT('option uuid needs a BINARY(16) column, ', p_column, ' is ', v_coltype));
+  END IF;
+
   -- The partition type follows from the column type.
-  IF v_epoch <> 'none' THEN
+  IF v_uuid IS NOT NULL THEN
+    -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
+    SET v_type = 'time', v_pm = 'range_columns_uuid7';
+  ELSEIF v_epoch <> 'none' THEN
     SET v_type = 'time', v_pm = 'range_int_epoch';
     -- every value up to the year 2100 must fit the column
     SET v_need = 4102444800 * _epoch_factor(v_epoch),
@@ -551,13 +613,13 @@ BEGIN
     SET v_type = 'id';
   END IF;
   IF p_type = 'time' AND NOT (v_type <=> 'time') THEN
-    CALL _fail('time partitioning needs a DATE or DATETIME column, or a TIMESTAMP column, or an integer column with the epoch option of create_partition');
+    CALL _fail('time partitioning needs a DATE or DATETIME column (or TIMESTAMP, integer with epoch, BINARY(16) with uuid)');
   END IF;
   IF p_type = 'id' AND NOT (v_type <=> 'id') THEN
     CALL _fail('id partitioning needs an integer column');
   END IF;
   IF v_type IS NULL THEN
-    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, or an integer column'));
+    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, integer, or BINARY(16) with uuid'));
   END IF;
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
@@ -579,15 +641,28 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin IN ('pmax', 'allow_copy') THEN
+      IF v_key COLLATE utf8mb4_bin = 'allow_copy' THEN
         CALL _fail(CONCAT('option ', v_key, ' is not available in this version'));
-      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('epoch', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('epoch', 'uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
     END WHILE;
+  END IF;
+
+  -- Option list: LIST COLUMNS, one partition per id, no catch-all. Option pmax: false = no MAXVALUE partition.
+  CALL _option_bool(p_options, 'list', 0, FALSE, v_list_opt);
+  CALL _option_bool(p_options, 'pmax', 1, FALSE, v_haspmax);
+  IF v_list_opt THEN
+    IF v_type <> 'id' OR v_n <> 1 THEN
+      CALL _fail('option list needs an integer control column (id partitioning) and interval 1: one partition per id value');
+    END IF;
+    IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.pmax') AND v_haspmax = 1 THEN
+      CALL _fail('option pmax cannot be true with option list: a LIST layout has no catch-all partition');
+    END IF;
+    SET v_pm = 'list_columns', v_haspmax = 0;
   END IF;
 
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.premake') THEN
@@ -755,62 +830,149 @@ BEGIN
           CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_first + v_k * v_n)),
-                            ' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, '), ');
+                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_first + v_k * v_n, '), '),
+                               CONCAT(' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, '), ')));
         SET v_k = v_k + 1;
       END WHILE;
     END IF;
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
-                             partition_method, epoch, time_zone,
+                             partition_method, epoch, has_pmax, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order)
-    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_tz,
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
-    SET v_by = IF(v_pm = 'range_unix_timestamp',
-                  CONCAT('RANGE (', IF(v_coltype LIKE 'timestamp(%', 'FLOOR(UNIX_TIMESTAMP(', 'UNIX_TIMESTAMP('), _qi(v_col),
-                         IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')'),
-                  CONCAT('RANGE COLUMNS(', _qi(v_col), ')'));
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by, ' (', v_list,
-                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    SET v_by = CASE v_pm
+                 WHEN 'range_unix_timestamp' THEN
+                   CONCAT('RANGE (', IF(v_coltype LIKE 'timestamp(%', 'FLOOR(UNIX_TIMESTAMP(', 'UNIX_TIMESTAMP('), _qi(v_col),
+                          IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')')
+                 WHEN 'list_columns' THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
+                 ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by, ' (',
+                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)'),
+                          LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF NOT v_ok THEN
       DELETE FROM part_config WHERE id = v_id;
       CALL _fail(v_msg);
     END IF;
+    IF v_pm = 'range_columns_uuid7' THEN
+      -- The bounds must come back from information_schema as the instants that were written: how a BINARY
+      -- literal is rendered there depends on the server version. The table is empty, so undo is safe.
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+      IF v_badn = 0 THEN
+        -- the first bound must be the instant that was written
+        SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1
+                         AND UPPER(REGEXP_REPLACE(PARTITION_DESCRIPTION, '^(_binary )?(0[xX]|[xX]'')|''$', ''))
+                             <> SUBSTRING(_time_to_bound(_time_add(v_t_first, v_n, v_unit), v_pm, v_epoch, v_ctype), 3, 32));
+      END IF;
+      IF v_badn > 0 THEN
+        CALL _exec(v_id, 'create_parent', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
+        DELETE FROM part_config WHERE id = v_id;
+        CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
+    END IF;
   ELSE
     -- Already partitioned: adopt it if the layout is the one maintenance expects.
     IF v_has_start THEN
       CALL _fail('option start_partition cannot be used on a table that is already partitioned');
     END IF;
-    IF v_pm <> 'range_columns' THEN
-      CALL _fail(CONCAT('adopting a table that is already partitioned is not available in this version for ',
-                        IF(v_pm = 'range_unix_timestamp', 'TIMESTAMP columns', 'the epoch option'),
-                        '; create_partition needs an unpartitioned table'));
+    -- The expression, in a normal form: lower case, no backticks, no blanks.
+    SET v_ne = LOWER(REPLACE(REPLACE(REPLACE(REPLACE(v_expr, '`', ''), ' ', ''), CHAR(9), ''), CHAR(10), '')),
+        v_nc = LOWER(REPLACE(REPLACE(v_col, '`', ''), ' ', ''));
+    SET v_apm = NULL;
+    IF v_method = 'RANGE COLUMNS' AND v_ne = v_nc AND v_pm <> 'list_columns' AND v_pm <> 'range_unix_timestamp' THEN
+      -- range_columns (DATE, DATETIME, integer id), range_int_epoch (option epoch), range_columns_uuid7 (option uuid)
+      SET v_apm = v_pm;
+    ELSEIF v_method = 'RANGE' THEN
+      SET v_apm = CASE v_ne
+                    WHEN CONCAT('to_days(', v_nc, ')') THEN 'range_to_days'
+                    WHEN CONCAT('to_seconds(', v_nc, ')') THEN 'range_to_seconds'
+                    WHEN CONCAT('year(', v_nc, ')') THEN 'range_year'
+                    WHEN CONCAT('unix_timestamp(', v_nc, ')') THEN 'range_unix_timestamp'
+                    WHEN CONCAT('floor(unix_timestamp(', v_nc, '))') THEN 'range_unix_timestamp'
+                  END;
+    ELSEIF v_method = 'LIST COLUMNS' AND v_ne = v_nc AND v_pm = 'list_columns' THEN
+      SET v_apm = 'list_columns';
     END IF;
-    IF v_method <> 'RANGE COLUMNS' OR REPLACE(v_expr, '`', '') <> v_col THEN
-      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, '), found ', v_method, '(', v_expr, ')'));
+    IF v_apm IS NULL THEN
+      IF v_pm = 'list_columns' THEN
+        CALL _fail(CONCAT('option list needs a table partitioned by LIST COLUMNS(', v_col, '), found ', v_method));
+      ELSEIF v_method = 'LIST COLUMNS' AND v_ne = v_nc THEN
+        CALL _fail(CONCAT('a LIST COLUMNS(', v_col, ') table: use option list (id column, one id per partition) to adopt it'));
+      END IF;
+      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, ') or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(',
+                        v_col, ')), found ', v_method));
     END IF;
+    IF v_apm IN ('range_to_days', 'range_to_seconds', 'range_year') AND (v_pm <> 'range_columns' OR v_type <> 'time') THEN
+      CALL _fail('a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid');
+    END IF;
+    IF v_apm = 'range_unix_timestamp' AND v_pm <> 'range_unix_timestamp' THEN
+      CALL _fail(CONCAT('a UNIX_TIMESTAMP layout needs a TIMESTAMP column, ', p_column, ' is ', v_coltype));
+    END IF;
+    IF v_pm = 'range_unix_timestamp' AND v_apm <> 'range_unix_timestamp' THEN
+      CALL _fail(CONCAT('a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(', v_col, ')), found ', v_method));
+    END IF;
+    -- what the bounds of the layout can express
+    IF v_apm = 'range_to_days' AND v_unit IN ('MINUTE', 'HOUR') THEN
+      CALL _fail(CONCAT('interval ', v_norm, ' does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval'));
+    END IF;
+    IF v_apm = 'range_year' AND v_unit <> 'YEAR' THEN
+      CALL _fail(CONCAT('interval ', v_norm, ' does not fit a YEAR layout: its bounds are whole years; use an interval of years, e.g. ''1 year'''));
+    END IF;
+    SET v_pm = v_apm;
+    IF v_pm = 'list_columns' THEN
+      SET v_haspmax = 0;
+    END IF;
+
     SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
     SELECT PARTITION_NAME, PARTITION_DESCRIPTION INTO v_last_name, v_last_desc
       FROM information_schema.PARTITIONS
      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1;
-    IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
-      CALL _fail('last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+    IF v_pm = 'list_columns' THEN
+      -- one integer per partition
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^-?[0-9]{1,18}$');
+      IF v_nparts < 1 OR v_badn > 0 THEN
+        CALL _fail('a LIST COLUMNS layout is adopted only when every partition holds exactly one integer value, VALUES IN (id)');
+      END IF;
+    ELSEIF v_haspmax THEN
+      IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
+        CALL _fail('last partition must be pmax (MAXVALUE), after another one; with no pmax partition use option pmax false');
+      END IF;
+    ELSEIF v_nparts < 1 OR v_last_desc = 'MAXVALUE' THEN
+      CALL _fail('option pmax false: the table has a MAXVALUE partition; drop it first or leave pmax at its default');
+    END IF;
+    IF v_pm = 'range_columns_uuid7' THEN
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+      IF v_badn > 0 THEN
+        CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
     END IF;
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
+                             partition_method, epoch, has_pmax, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order)
-    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
+            v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
@@ -847,6 +1009,7 @@ proc: BEGIN
   DECLARE v_pos INT;
   DECLARE v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_ok BOOL;
+  DECLARE v_haspmax TINYINT;
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -857,8 +1020,8 @@ proc: BEGIN
 
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch
-    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -873,10 +1036,15 @@ proc: BEGIN
   CALL _tz_enter(p_id);
   CALL _bounds(p_id);
   SELECT COUNT(*), MAX(pos) INTO v_nparts, v_pos FROM _partition_bounds;
-  IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
-    CALL _fail('unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one');
+  IF v_haspmax THEN
+    IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
+      CALL _fail('unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one');
+    END IF;
+  ELSEIF v_nparts < 1 OR EXISTS (SELECT 1 FROM _partition_bounds WHERE is_pmax) THEN
+    CALL _fail('unexpected layout: a MAXVALUE partition, but the table is configured without pmax (has_pmax = 0)');
   END IF;
-  SELECT upper_t, upper_i INTO v_t_last, v_i_last FROM _partition_bounds WHERE pos = v_pos - 1;
+  -- the highest bound of the partitions before pmax (list_columns: highest value + 1)
+  SELECT MAX(upper_t), MAX(upper_i) INTO v_t_last, v_i_last FROM _partition_bounds WHERE NOT is_pmax;
 
   IF p_kind = 'time' THEN
     IF p_t < v_t_last THEN
@@ -900,14 +1068,16 @@ proc: BEGIN
   END IF;
 
   -- Splitting pmax copies its rows: refuse when there are more than maintenance would repair.
-  SET @partman_rows = NULL;
-  SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq,
-                          ' PARTITION (pmax) LIMIT ', v_limit + 1, ') AS x');
-  PREPARE partman_q FROM @partman_q;
-  EXECUTE partman_q;
-  DEALLOCATE PREPARE partman_q;
-  IF @partman_rows > v_limit THEN
-    CALL _fail(CONCAT('pmax holds more than pmax_repair_max_rows (', v_limit, ') rows; drain it first'));
+  IF v_haspmax THEN
+    SET @partman_rows = NULL;
+    SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq,
+                            ' PARTITION (pmax) LIMIT ', v_limit + 1, ') AS x');
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    IF @partman_rows > v_limit THEN
+      CALL _fail(CONCAT('pmax holds more than pmax_repair_max_rows (', v_limit, ') rows; drain it first'));
+    END IF;
   END IF;
 
   SET v_j = 0, v_list = '';
@@ -919,13 +1089,19 @@ proc: BEGIN
                           _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), '), ');
     ELSE
       SET v_i_lo = v_i_last + v_j * v_n;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)), ' VALUES LESS THAN (', v_i_lo + v_n, '), ');
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
+                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
+                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
     END IF;
     SET v_j = v_j + 1;
   END WHILE;
 
-  SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                     'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+  IF v_haspmax THEN
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
+                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+  ELSE
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
+  END IF;
   SET SESSION lock_wait_timeout = v_lwt;
   CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
   SET SESSION lock_wait_timeout = v_old_lwt;
@@ -1152,7 +1328,7 @@ proc: BEGIN
   DECLARE v_idx TEXT;
   DECLARE v_pmax_limit BIGINT UNSIGNED;
   DECLARE v_trx INT UNSIGNED;
-  DECLARE v_keepidx TINYINT;
+  DECLARE v_keepidx, v_haspmax TINYINT;
   DECLARE v_inst, v_cur BIGINT;
   DECLARE v_too_many, v_ok, v_blocked, v_created, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
   DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
@@ -1161,11 +1337,11 @@ proc: BEGIN
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
-         pmax_repair_max_rows, long_trx_threshold, retention_keep_index
+         pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
          v_offset, v_infinite, v_anp,
-         v_pmax_limit, v_trx, v_keepidx
+         v_pmax_limit, v_trx, v_keepidx, v_haspmax
     FROM part_config WHERE id = p_id;
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
@@ -1174,7 +1350,7 @@ proc: BEGIN
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_qcol = _qi(v_col);
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
 
-  -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE)
+  -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE); without pmax (has_pmax = 0): ..., <last>
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
   SET v_last_name = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
@@ -1186,9 +1362,21 @@ proc: BEGIN
   SET v_prev_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
                       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                       ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1 OFFSET 1);
-  IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
+  IF NOT v_haspmax THEN
+    -- the last partition holds the highest bound; a LIST layout is read by value, not by position
+    SET v_prev_desc = IF(v_pm = 'list_columns',
+                         (SELECT CAST(MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                                               THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS CHAR)
+                            FROM information_schema.PARTITIONS
+                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL),
+                         v_last_desc);
+  END IF;
+  IF (v_haspmax AND (v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE'))
+     OR (NOT v_haspmax AND (v_nparts < 1 OR v_last_desc = 'MAXVALUE')) THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
-              'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+              IF(v_haspmax,
+                 'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other',
+                 'unexpected layout: the table has no partitions or its last partition is MAXVALUE, but it is configured without pmax (has_pmax = 0)'));
     IF NOT p_dry_run THEN
       UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
     END IF;
@@ -1226,13 +1414,18 @@ proc: BEGIN
 
   -- Rows in pmax mean premake fell behind (or bad data). Count at most pmax_repair_max_rows + 1 of them.
   -- Up to the limit they are covered below; above it nothing is reorganized (that would copy them).
-  SET @partman_rows = NULL, @partman_max = NULL;
-  SET @partman_q = CONCAT('SELECT COUNT(*), MAX(c) INTO @partman_rows, @partman_max FROM (SELECT ', v_qcol,
-                          ' AS c FROM ', v_fq, ' PARTITION (pmax) LIMIT ', v_pmax_limit + 1, ') AS x');
-  PREPARE partman_q FROM @partman_q;
-  EXECUTE partman_q;
-  DEALLOCATE PREPARE partman_q;
-  SET v_pmax_rows = @partman_rows, v_pmax_max = IF(@partman_rows > 0, @partman_max, NULL);
+  -- A UUIDv7 column is read as hex text, HEX(MAX(...)): that is what _value_to_time takes.
+  SET v_pmax_rows = 0, v_pmax_max = NULL;
+  IF v_haspmax THEN
+    SET @partman_rows = NULL, @partman_max = NULL;
+    SET @partman_q = CONCAT('SELECT COUNT(*), ', IF(v_pm = 'range_columns_uuid7', 'HEX(MAX(c))', 'MAX(c)'),
+                            ' INTO @partman_rows, @partman_max FROM (SELECT ', v_qcol,
+                            ' AS c FROM ', v_fq, ' PARTITION (pmax) LIMIT ', v_pmax_limit + 1, ') AS x');
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    SET v_pmax_rows = @partman_rows, v_pmax_max = IF(@partman_rows > 0, @partman_max, NULL);
+  END IF;
   IF v_pmax_rows > v_pmax_limit THEN
     SET v_blocked = TRUE;
     CALL _log(p_id, 'check_pmax', 'alert', NULL,
@@ -1253,7 +1446,8 @@ proc: BEGIN
     ELSE
       -- Premake from the newest row; an empty table gets nothing new.
       SET @partman_max = NULL;
-      SET @partman_q = CONCAT('SELECT MAX(', v_qcol, ') INTO @partman_max FROM ', v_fq);
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', 'HEX(MAX(', 'MAX('), v_qcol,
+                              IF(v_pm = 'range_columns_uuid7', '))', ')'), ' INTO @partman_max FROM ', v_fq);
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
@@ -1278,7 +1472,8 @@ proc: BEGIN
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
-    SET v_i_last = CAST(v_prev_desc AS SIGNED);
+    -- LIST COLUMNS: one value per partition, the next one is the highest value + 1
+    SET v_i_last = CAST(v_prev_desc AS SIGNED) + IF(v_pm = 'list_columns', 1, 0);
     SET @partman_max = NULL;
     SET @partman_q = CONCAT('SELECT MAX(', v_qcol, ') INTO @partman_max FROM ', v_fq);
     PREPARE partman_q FROM @partman_q;
@@ -1295,7 +1490,9 @@ proc: BEGIN
         SET v_too_many = TRUE;
         LEAVE grow;
       END IF;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)), ' VALUES LESS THAN (', v_i_lo + v_n, '), ');
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
+                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
+                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
       SET v_k = v_k + 1;
     END LOOP;
   END IF;
@@ -1310,8 +1507,13 @@ proc: BEGIN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, '); nothing created'));
   ELSEIF v_k > 0 THEN
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    IF v_haspmax THEN
+      SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    ELSE
+      -- no pmax: the new partitions are appended (v_list ends with ', ')
+      SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
+    END IF;
     CALL _exec(p_id, 'premake', v_sql, p_dry_run, v_ok, v_msg);
     IF NOT v_ok THEN
       SET v_failed = TRUE;
@@ -1461,7 +1663,7 @@ DROP PROCEDURE IF EXISTS _retention_apply;
 DELIMITER $$
 
 -- Retention for one managed table, with explicit values: the partitions that expired are dropped, or
--- exchanged into archive tables (p_keep = 1). The last partition before pmax is never removed.
+-- exchanged into archive tables (p_keep = 1). The last partition before pmax (the last one, without pmax) is never removed.
 -- Used by _maintain_one with the configured values and by drop_partition_time and drop_partition_id
 -- with the ones the caller gave. Nothing in part_config changes.
 --   p_retention   time: interval '<n> <unit>'; id: an integer in a string
@@ -1482,14 +1684,14 @@ BEGIN
   DECLARE v_pm VARCHAR(32);
   DECLARE v_epoch VARCHAR(16);
   DECLARE v_retention VARCHAR(32);
-  DECLARE v_keep, v_keepidx TINYINT;
-  DECLARE v_rn, v_nparts, v_i_max, v_i_cut, v_inst BIGINT;
+  DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
+  DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
   DECLARE v_fq, v_afq, v_sql, v_drop, v_idx, v_msg TEXT;
   DECLARE v_t_cut DATETIME;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
 
-  SELECT table_schema, table_name, partition_type, partition_method, epoch
-    INTO v_schema, v_table, v_ptype, v_pm, v_epoch
+  SELECT table_schema, table_name, partition_type, partition_method, epoch, has_pmax
+    INTO v_schema, v_table, v_ptype, v_pm, v_epoch, v_haspmax
     FROM part_config WHERE id = p_id;
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)),
       v_retention = p_retention, v_keep = p_keep, v_rschema = p_rschema,
@@ -1498,25 +1700,27 @@ BEGIN
   CALL _parse_interval(v_ptype, v_retention, v_rn, v_runit);
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+  -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
+  SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
     SET v_t_cut = _time_add(_time_now(v_pm), -v_rn, v_runit);
     SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_nparts - 2
+                     AND PARTITION_ORDINAL_POSITION <= v_last
                      -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                               AND PARTITION_ORDINAL_POSITION <= v_nparts - 2
+                               AND PARTITION_ORDINAL_POSITION <= v_last
                               THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END <= v_t_cut);
   ELSEIF v_i_max IS NOT NULL THEN
     SET v_i_cut = v_i_max - v_rn;
     SET v_drop = (SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION)
                     FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_nparts - 2
+                     AND PARTITION_ORDINAL_POSITION <= v_last
                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                               AND PARTITION_ORDINAL_POSITION <= v_nparts - 2
-                              THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END <= v_i_cut);
+                               AND PARTITION_ORDINAL_POSITION <= v_last
+                              THEN CAST(PARTITION_DESCRIPTION AS SIGNED) + IF(v_pm = 'list_columns', 1, 0) END <= v_i_cut);
   END IF;
 
   IF v_drop IS NOT NULL AND NOT v_keep THEN
@@ -1797,13 +2001,14 @@ DELIMITER $$
 -- partman.partman_result: table_schema, table_name, row_count. An empty result means every table is clean.
 --   p_exact_count  0 or NULL = existence only: a LIMIT 1 probe, row_count is 1 (cheap on any size)
 --                  1 = exact COUNT(*) of pmax (reads all of its rows)
--- A table without a pmax partition, or one that no longer exists, is not reported.
+-- A table configured without a pmax partition (has_pmax = 0, option "pmax": false, LIST layouts), or one
+-- that no longer exists, is not reported.
 CREATE PROCEDURE check_default(IN p_exact_count TINYINT)
 BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_fq TEXT;
-  DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config ORDER BY table_schema, table_name;
+  DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
@@ -1973,7 +2178,7 @@ DROP PROCEDURE IF EXISTS create_partition_id;
 DELIMITER $$
 
 -- Create every partition of an id table from the last bound up to the one that holds p_until, by
--- splitting pmax. Rules and errors as in create_partition_time.
+-- splitting pmax (ADD PARTITION when the table has no pmax; LIST layouts add one partition per id). Rules and errors as in create_partition_time.
 CREATE PROCEDURE create_partition_id(IN p_table VARCHAR(130), IN p_until BIGINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -1990,8 +2195,8 @@ DROP PROCEDURE IF EXISTS create_partition_time;
 DELIMITER $$
 
 -- Create every partition of a time table from the last bound up to the one that holds p_until, by
--- splitting pmax, for example before a backfill. Same rules as maintenance: pmax must be empty or hold
--- at most pmax_repair_max_rows rows, and no more than max_partitions_per_run partitions are created; beyond
+-- splitting pmax (or appending with ADD PARTITION when the table has no pmax), for example before a backfill.
+-- Same rules as maintenance: pmax must be empty or hold at most pmax_repair_max_rows rows, and no more than max_partitions_per_run partitions are created; beyond
 -- that it raises an error and creates nothing. Does nothing when the partition exists. Logged as create_partition.
 CREATE PROCEDURE create_partition_time(IN p_table VARCHAR(130), IN p_until DATETIME)
 BEGIN
@@ -2010,7 +2215,7 @@ DELIMITER $$
 
 -- Apply retention once to a id table, now, without changing part_config. A NULL argument means the
 -- configured value; with no retention configured and none given it raises an error. The last partition
--- before pmax is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
+-- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
 -- p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns the statements
 -- (action, statement, message) without running them. Logged as retention, like maintenance does.
 CREATE PROCEDURE drop_partition_id(IN p_table VARCHAR(130), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
@@ -2026,7 +2231,7 @@ DELIMITER $$
 
 -- Apply retention once to a time table, now, without changing part_config. A NULL argument means the
 -- configured value; with no retention configured and none given it raises an error. The last partition
--- before pmax is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
+-- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
 -- p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns the statements
 -- (action, statement, message) without running them. Logged as retention, like maintenance does.
 CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(130), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
@@ -2043,7 +2248,8 @@ DELIMITER $$
 -- Print what recreates the partitioning of a managed table elsewhere, for example on a restored copy.
 -- Result set and partman.partman_result, three rows (kind, statement):
 --   partition_by    PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., pmax)
---                   (TIMESTAMP tables: PARTITION BY RANGE (UNIX_TIMESTAMP(`col`)) with integer bounds)
+--                   (TIMESTAMP, TO_DAYS, TO_SECONDS, YEAR tables: PARTITION BY RANGE (<the stored expression>) with
+--                   integer bounds; LIST tables: PARTITION BY LIST COLUMNS(`col`) (PARTITION `p5` VALUES IN (5), ...))
 --                   with the bounds as stored; append it to the CREATE TABLE or run it after ALTER TABLE <t>
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
 --                   the options that are not the default (premake at least 1, as create_partition requires);
@@ -2059,6 +2265,7 @@ BEGIN
   DECLARE v_interval VARCHAR(32);
   DECLARE v_pm VARCHAR(32);
   DECLARE v_expr TEXT;
+  DECLARE v_in TINYINT;
   DECLARE v_clause, v_call, v_upd LONGTEXT;
   DECLARE v_opts JSON;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -2070,7 +2277,8 @@ BEGIN
     INTO v_schema, v_table, v_col, v_interval, v_pm FROM part_config WHERE id = v_id;
 
   SET SESSION group_concat_max_len = 16777216;
-  SET v_clause = (SELECT GROUP_CONCAT(CONCAT('PARTITION ', _qi(PARTITION_NAME), ' VALUES LESS THAN (',
+  SET v_in = v_pm = 'list_columns';
+  SET v_clause = (SELECT GROUP_CONCAT(CONCAT('PARTITION ', _qi(PARTITION_NAME), IF(v_in, ' VALUES IN (', ' VALUES LESS THAN ('),
                                              PARTITION_DESCRIPTION, ')')
                                       ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
                     FROM information_schema.PARTITIONS
@@ -2083,9 +2291,14 @@ BEGIN
   -- a TIMESTAMP table keeps the expression MySQL stores: UNIX_TIMESTAMP(`col`), FLOOR(...) around it for TIMESTAMP(n)
   SET v_expr = (SELECT MAX(PARTITION_EXPRESSION) FROM information_schema.PARTITIONS
                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
-  SET v_clause = CONCAT('PARTITION BY ', IF(v_pm = 'range_unix_timestamp',
-                                           CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')'),
-                                           CONCAT('RANGE COLUMNS(', _qi(v_col), ')')), ' (', v_clause, ')');
+  SET v_clause = CONCAT('PARTITION BY ',
+                        CASE WHEN v_pm = 'range_unix_timestamp'
+                               THEN CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')')
+                             WHEN v_pm IN ('range_to_days', 'range_to_seconds', 'range_year')
+                               THEN CONCAT('RANGE (', v_expr, ')')
+                             WHEN v_in THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
+                             ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END,
+                        ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
   SELECT JSON_MERGE_PATCH(CAST('{}' AS JSON), JSON_OBJECT(
@@ -2097,6 +2310,9 @@ BEGIN
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'date_trunc_interval', date_trunc_interval,
            'epoch', IF(epoch = 'none', NULL, epoch),
+           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, CAST('false' AS JSON)),
+           'list', IF(partition_method = 'list_columns', CAST('true' AS JSON), NULL),
+           'uuid', IF(partition_method = 'range_columns_uuid7', 'v7', NULL),
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order)),
@@ -2570,11 +2786,13 @@ DELIMITER ;
 -- table in UTC, both as date-times, not as the integers stored. id tables: an integer. No quotes.
 -- lower_bound is NULL for the first partition, upper_bound is NULL for pmax. Same columns as show_partitions
 -- without is_current, which needs the data (a view cannot read it). Row and byte figures are the estimates
--- of information_schema.
+-- of information_schema. A LIST layout (one id per partition): lower_bound is the value and upper_bound the
+-- value + 1.
 CREATE OR REPLACE VIEW partitions AS
 SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
-       LAG(x.upper_txt) OVER (PARTITION BY x.cid ORDER BY x.`position`) AS lower_bound,
-       x.upper_txt AS upper_bound,
+       CASE WHEN x.is_list THEN x.upper_txt
+            ELSE LAG(x.upper_txt) OVER (PARTITION BY x.cid ORDER BY x.`position`) END AS lower_bound,
+       CASE WHEN x.is_list THEN CAST(CAST(x.upper_txt AS SIGNED) + 1 AS CHAR) ELSE x.upper_txt END AS upper_bound,
        x.table_rows, x.data_bytes, x.index_bytes, x.is_pmax
   FROM (SELECT c.id AS cid, c.table_schema, c.table_name,
                p.PARTITION_ORDINAL_POSITION AS `position`,
@@ -2587,7 +2805,8 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
                p.TABLE_ROWS AS table_rows,
                p.DATA_LENGTH AS data_bytes,
                p.INDEX_LENGTH AS index_bytes,
-               (p.PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax
+               (p.PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
+               (c.partition_method = 'list_columns') AS is_list
           FROM part_config AS c
           JOIN information_schema.PARTITIONS AS p
             ON p.TABLE_SCHEMA = c.table_schema AND p.TABLE_NAME = c.table_name
@@ -2598,7 +2817,7 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
 --                           after now (UTC for epoch tables). Id: after the last partition that holds rows (estimates).
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
---   oldest_partition        first partition; newest_partition: the last one before pmax
+--   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none)
 --   errors_24h, alerts_24h  part_log rows with that status in the last 24 hours (manual calls included)
 --   partitions_left         distance to the 8192 limit
@@ -2628,7 +2847,7 @@ SELECT c.table_schema, c.table_name,
                     COUNT(*) AS n_parts,
                     SUM(CASE WHEN y.is_pmax THEN y.table_rows END) AS pmax_rows,
                     MAX(CASE WHEN y.pos = 1 THEN y.name END) AS oldest,
-                    MAX(CASE WHEN y.pos = y.total - 1 THEN y.name END) AS newest,
+                    MAX(CASE WHEN y.pos = y.total - y.hp THEN y.name END) AS newest,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'time' AND y.lower_desc IS NOT NULL
                               AND CASE WHEN y.ptype = 'time' AND y.lower_desc <> 'MAXVALUE'
                                        THEN _bound_to_time(y.lower_desc, y.pm, y.ep, NULL) END > _time_now(y.pm)
@@ -2636,7 +2855,7 @@ SELECT c.table_schema, c.table_name,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'id' AND y.pos > y.last_rows_pos THEN 1 ELSE 0 END)
                       AS n_after_rows
                FROM (SELECT c2.id AS cid, c2.partition_type AS ptype,
-                            c2.partition_method AS pm, c2.epoch AS ep,
+                            c2.partition_method AS pm, c2.epoch AS ep, c2.has_pmax AS hp,
                             p.PARTITION_ORDINAL_POSITION AS pos,
                             p.PARTITION_NAME AS name,
                             (p.PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,

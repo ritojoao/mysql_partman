@@ -34,27 +34,30 @@ SET @el = TIMESTAMPDIFF(MICROSECOND, @t0, SYSDATE(6));
 CALL tap.query_is('SELECT @el >= 2000000', '1', 'p_wait NULL uses maintenance_wait = 1');
 CALL tap.partition_count_is('t', 'w2', 5, 'work done with the pauses');
 
--- 0 overrides the setting
+-- 0 overrides the setting. The setting is raised to 4 s so that a pause cannot hide in the noise of a loaded
+-- server: three tables with pauses would take 8 s or more, and the work itself takes far less than 6 s.
+UPDATE partman.part_settings SET value = '4' WHERE name = 'maintenance_wait';
 CALL tap.set_now('2026-11-13 12:00:00');
 SET @t0 = SYSDATE(6);
 CALL partman.run_maintenance_proc(0, NULL);
 SET @el = TIMESTAMPDIFF(MICROSECOND, @t0, SYSDATE(6));
-CALL tap.query_is('SELECT @el < 1500000', '1', 'p_wait = 0 skips the pauses the setting asks for');
+CALL tap.query_is('SELECT @el < 6000000', '1', 'p_wait = 0 skips the pauses the setting asks for');
 
 -- negative is 0
 CALL tap.set_now('2026-11-14 12:00:00');
 SET @t0 = SYSDATE(6);
 CALL tap.lives_ok('CALL partman.run_maintenance_proc(-3, NULL)', 'negative wait accepted');
 SET @el = TIMESTAMPDIFF(MICROSECOND, @t0, SYSDATE(6));
-CALL tap.query_is('SELECT @el < 1500000', '1', 'and treated as 0');
+CALL tap.query_is('SELECT @el < 6000000', '1', 'and treated as 0');
 
 -- a single table never pauses
 UPDATE partman.part_config SET automatic_maintenance = 0 WHERE table_name IN ('w2', 'w3');
 CALL tap.set_now('2026-11-15 12:00:00');
 SET @t0 = SYSDATE(6);
-CALL partman.run_maintenance_proc(5, NULL);
+CALL partman.run_maintenance_proc(20, NULL);
 SET @el = TIMESTAMPDIFF(MICROSECOND, @t0, SYSDATE(6));
-CALL tap.query_is('SELECT @el < 3000000', '1', 'one table, p_wait = 5: no pause');
+CALL tap.query_is('SELECT @el < 10000000', '1', 'one table, p_wait = 20: no pause');
+UPDATE partman.part_settings SET value = '1' WHERE name = 'maintenance_wait';
 UPDATE partman.part_config SET automatic_maintenance = 1 WHERE table_name IN ('w2', 'w3');
 
 -- run_maintenance() also uses maintenance_wait; e1 joins once enabled

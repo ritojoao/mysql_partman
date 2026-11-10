@@ -9,8 +9,14 @@ DELIMITER $$
 --                          time zone (or of p_tz when given; converting needs CONVERT_TZ data for names)
 --   range_int_epoch        an integer count of p_epoch units since 1970-01-01 00:00:00 UTC: the UTC time
 --                          (sub-second units are cut to whole seconds)
+--   range_to_days          an integer, TO_DAYS of the boundary: midnight of that day
+--   range_to_seconds       an integer, TO_SECONDS of the boundary
+--   range_year             an integer, a year: the 1st of January of that year
+--   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
+--                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
+--                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
 -- Inverse of _time_to_bound.
-CREATE FUNCTION _bound_to_time(p_desc VARCHAR(64), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
+CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
 RETURN CASE
@@ -21,6 +27,16 @@ RETURN CASE
        CONVERT_TZ(FROM_UNIXTIME(CAST(p_desc AS SIGNED)), @@SESSION.time_zone, p_tz))
   WHEN p_method = 'range_int_epoch' THEN
     TIMESTAMPADD(SECOND, CAST(p_desc AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_to_days' THEN
+    CAST(FROM_DAYS(CAST(p_desc AS SIGNED)) AS DATETIME)
+  WHEN p_method = 'range_to_seconds' THEN
+    TIMESTAMPADD(SECOND, CAST(p_desc AS SIGNED) MOD 86400, CAST(FROM_DAYS(CAST(p_desc AS SIGNED) DIV 86400) AS DATETIME))
+  WHEN p_method = 'range_year' THEN
+    CAST(CONCAT(LPAD(CAST(p_desc AS SIGNED), 4, '0'), '-01-01 00:00:00') AS DATETIME)
+  WHEN p_method = 'range_columns_uuid7' THEN
+    TIMESTAMPADD(SECOND,
+                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
+                 CAST('1970-01-01 00:00:00' AS DATETIME))
   ELSE CAST(TRIM(BOTH '''' FROM p_desc) AS DATETIME)
 END$$
 

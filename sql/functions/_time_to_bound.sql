@@ -7,6 +7,9 @@ DELIMITER $$
 --   range_unix_timestamp   UNIX_TIMESTAMP(p_t): p_t is local time in the current session time zone
 --   range_int_epoch        seconds since 1970-01-01 00:00:00 UTC times the unit factor of p_epoch;
 --                          p_t is UTC. Past the year 2262 nanoseconds overflow BIGINT and raise an error.
+--   range_to_days          TO_DAYS(p_t), range_to_seconds TO_SECONDS(p_t), range_year YEAR(p_t)
+--   range_columns_uuid7    X'<12 hex digits of the milliseconds since 1970-01-01 00:00:00 UTC, 20 zeros>':
+--                          the smallest UUID of the instant p_t (UTC)
 CREATE FUNCTION _time_to_bound(p_t DATETIME, p_method VARCHAR(32), p_epoch VARCHAR(16), p_ctype VARCHAR(16))
   RETURNS VARCHAR(40)
   NOT DETERMINISTIC NO SQL
@@ -21,6 +24,15 @@ BEGIN
     RETURN CAST(v_u AS CHAR);
   ELSEIF p_method = 'range_int_epoch' THEN
     RETURN CAST(TIMESTAMPDIFF(SECOND, CAST('1970-01-01 00:00:00' AS DATETIME), p_t) * _epoch_factor(p_epoch) AS CHAR);
+  ELSEIF p_method = 'range_to_days' THEN
+    RETURN CAST(TO_DAYS(p_t) AS CHAR);
+  ELSEIF p_method = 'range_to_seconds' THEN
+    RETURN CAST(TO_SECONDS(p_t) AS CHAR);
+  ELSEIF p_method = 'range_year' THEN
+    RETURN CAST(YEAR(p_t) AS CHAR);
+  ELSEIF p_method = 'range_columns_uuid7' THEN
+    RETURN CONCAT('X''', LPAD(HEX(TIMESTAMPDIFF(SECOND, CAST('1970-01-01 00:00:00' AS DATETIME), p_t) * 1000), 12, '0'),
+                  REPEAT('0', 20), '''');
   END IF;
   RETURN _time_literal(p_t, p_ctype);
 END$$

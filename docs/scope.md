@@ -43,7 +43,7 @@ Companion documents:
 | pg_partman concept | MySQL reality | mysql_partman answer |
 |---|---|---|
 | Child tables with their own name, indexes, privileges | Partitions are part of one table; they share definition, indexes and privileges | No template table, no privilege/index/constraint inheritance functions. Children are partitions named `p<suffix>` |
-| DEFAULT partition | RANGE has `MAXVALUE` only; LIST has no default (MariaDB does) | `pmax VALUES LESS THAN (MAXVALUE)` plays the default. It must stay empty: splitting it while empty is metadata-only, splitting it with rows is a blocking copy |
+| DEFAULT partition | RANGE has `MAXVALUE` only; LIST has no default (MariaDB does) | `pmax VALUES LESS THAN (MAXVALUE)` plays the default (option `pmax false` and LIST layouts have none and are grown with `ADD PARTITION`). It must stay empty: splitting it while empty is metadata-only, splitting it with rows is a blocking copy |
 | `ATTACH`/`DETACH PARTITION` | `EXCHANGE PARTITION` swaps a partition with a plain table | Retention with `retention_keep_table` exchanges into `<table>_<partition>`, then drops the empty partition |
 | Any column type and any interval | `RANGE COLUMNS` takes integers, DATE, DATETIME, strings, binary; TIMESTAMP needs `RANGE (UNIX_TIMESTAMP(col))` | `partition_method` records which form a table uses; create_parent picks it from the column type |
 | Partition key free of unique constraints | Every PRIMARY/UNIQUE key must include the partition column; no foreign keys | create_parent validates and explains before any DDL |
@@ -66,23 +66,23 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | pg_partman | mysql_partman | Status |
 |---|---|---|
 | `create_partition` / `create_parent` | `create_parent(table, control, type, interval, premake)` and `create_partition(table, control, interval, options)` | done (0.3.0) |
-| time control: date, timestamp, timestamptz | DATE, DATETIME via RANGE COLUMNS; TIMESTAMP via `RANGE (UNIX_TIMESTAMP())` | done / M4 |
+| time control: date, timestamp, timestamptz | DATE, DATETIME via RANGE COLUMNS; TIMESTAMP via `RANGE (UNIX_TIMESTAMP())` | done (0.5.0) |
 | id control with interval | integer columns, RANGE COLUMNS | done |
 | `p_offset_id` | `offset_id` option | done (0.3.0) |
-| epoch: seconds, milliseconds, microseconds, nanoseconds | `epoch` option on integer columns | M4 |
-| text/uuid control with encoder/decoder (UUIDv7) | BINARY(16)/CHAR UUIDv7 with built-in encoder/decoder | M4 (experimental) |
-| list partitioning for id interval 1 | `LIST COLUMNS`, no catch-all | M4 |
+| epoch: seconds, milliseconds, microseconds, nanoseconds | `epoch` option on integer columns | done (0.5.0) |
+| text/uuid control with encoder/decoder (UUIDv7) | `BINARY(16)` UUIDv7, option `uuid`: bounds are the smallest UUID of the boundary instant; no encoder/decoder, CHAR(36) refused | done (0.5.0, experimental) |
+| list partitioning for id interval 1 | `LIST COLUMNS` (option `list`), one partition per id, no catch-all | done (0.5.0) |
 | numeric control (experimental) | not allowed by RANGE COLUMNS | n/a |
 | intervals from 1 second up | minute, hour, day, week, month, year multiples | done (0.3.0) |
 | `p_date_trunc_interval` | `date_trunc_interval` option | done (0.3.0) |
 | `p_start_partition` | `start_partition` option | done (0.3.0) |
-| `p_default_table` | `pmax` is always created; `pmax` option `false` for a strict layout with no catch-all | M4 |
+| `p_default_table` | `pmax` is created by default; option `pmax false` for a strict layout with no catch-all, grown with `ADD PARTITION` | done (0.5.0) |
 | `p_template_table`, property inheritance | partitions share the table definition | n/a |
 | `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
-| `create_partition_time`, `create_partition_id` | same names; create every partition up to the one holding `p_until`, by splitting `pmax` | done (0.4.0) |
+| `create_partition_time`, `create_partition_id` | same names; create every partition up to the one holding `p_until`, by splitting `pmax` (`ADD PARTITION` without `pmax`) | done (0.4.0; no-`pmax` and LIST in 0.5.0) |
 | `create_sub_partition` / `create_sub_parent` | `create_sub_parent(table, method, expr, count)`: HASH/KEY only | M6 |
 | name length limit handling | partition names are short by construction; archive table names are cut to 64 as `<table prefix>_<8 hex SHA-256>_<partition>` | done (0.3.0) |
-| adopt an existing partitioned table | supported when the layout is compatible, including legacy `RANGE (TO_DAYS(col))` | done (RANGE COLUMNS) / M4 (legacy) |
+| adopt an existing partitioned table | supported when the layout is compatible, including legacy `TO_DAYS`, `TO_SECONDS`, `YEAR` and `UNIX_TIMESTAMP` layouts, epoch, UUIDv7 and one-id `LIST COLUMNS` | done (0.5.0) |
 
 ### Maintenance
 
@@ -247,4 +247,5 @@ partition manager, Zabbix scripts), license chosen, API frozen.
 - Whether MariaDB lives in the same install file with runtime branches or in a
   generated variant.
 - UUIDv7 support depends on how reliably binary boundaries round-trip through
-  `information_schema.PARTITIONS`; it stays experimental until tested on all versions.
+  `information_schema.PARTITIONS`; it stays experimental. `create_partition` reads the bounds back and refuses
+  with a clear error when they do not match; it passes the suite on 8.0.39, 8.4 and the latest image.

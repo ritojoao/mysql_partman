@@ -4,11 +4,13 @@
 -- table in UTC, both as date-times, not as the integers stored. id tables: an integer. No quotes.
 -- lower_bound is NULL for the first partition, upper_bound is NULL for pmax. Same columns as show_partitions
 -- without is_current, which needs the data (a view cannot read it). Row and byte figures are the estimates
--- of information_schema.
+-- of information_schema. A LIST layout (one id per partition): lower_bound is the value and upper_bound the
+-- value + 1.
 CREATE OR REPLACE VIEW partitions AS
 SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
-       LAG(x.upper_txt) OVER (PARTITION BY x.cid ORDER BY x.`position`) AS lower_bound,
-       x.upper_txt AS upper_bound,
+       CASE WHEN x.is_list THEN x.upper_txt
+            ELSE LAG(x.upper_txt) OVER (PARTITION BY x.cid ORDER BY x.`position`) END AS lower_bound,
+       CASE WHEN x.is_list THEN CAST(CAST(x.upper_txt AS SIGNED) + 1 AS CHAR) ELSE x.upper_txt END AS upper_bound,
        x.table_rows, x.data_bytes, x.index_bytes, x.is_pmax
   FROM (SELECT c.id AS cid, c.table_schema, c.table_name,
                p.PARTITION_ORDINAL_POSITION AS `position`,
@@ -21,7 +23,8 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
                p.TABLE_ROWS AS table_rows,
                p.DATA_LENGTH AS data_bytes,
                p.INDEX_LENGTH AS index_bytes,
-               (p.PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax
+               (p.PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
+               (c.partition_method = 'list_columns') AS is_list
           FROM part_config AS c
           JOIN information_schema.PARTITIONS AS p
             ON p.TABLE_SCHEMA = c.table_schema AND p.TABLE_NAME = c.table_name

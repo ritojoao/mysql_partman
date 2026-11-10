@@ -4,13 +4,16 @@ DELIMITER $$
 
 -- A value of the control column, as text, to a DATETIME in the time of the partition bounds (see
 -- _bound_to_time): DATE, DATETIME and TIMESTAMP values are cut to whole seconds, integer epoch values are
--- converted to UTC. NULL for NULL.
+-- converted to UTC, a UUIDv7 (as 32 hex digits, HEX(col)) gives the time of its 48-bit millisecond prefix (UTC).
+-- NULL for NULL.
 CREATE FUNCTION _value_to_time(p_val VARCHAR(64), p_method VARCHAR(32), p_epoch VARCHAR(16)) RETURNS DATETIME
   DETERMINISTIC NO SQL
 RETURN CASE
   WHEN p_val IS NULL THEN NULL
   WHEN p_method = 'range_int_epoch' THEN
     TIMESTAMPADD(SECOND, CAST(p_val AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_uuid7' THEN
+    TIMESTAMPADD(SECOND, CAST(CONV(LEFT(p_val, 12), 16, 10) AS UNSIGNED) DIV 1000, CAST('1970-01-01 00:00:00' AS DATETIME))
   ELSE CAST(LEFT(p_val, 19) AS DATETIME)
 END$$
 

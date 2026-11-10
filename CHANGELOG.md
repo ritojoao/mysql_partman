@@ -1,14 +1,15 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0
 
 Table change: apply `updates/mysql_partman--0.4.0--0.5.0.sql` to a 0.4.0 install, then install
 `dist/mysql_partman--0.5.0.sql`. The install file refuses to run on the 0.4.0 layout, and the update refuses
 to run twice.
 
-- `part_config` gets `partition_method` (`range_columns`, `range_unix_timestamp`, `range_int_epoch`),
-  `epoch` (`none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`), `has_pmax` (stored, not used
-  yet) and `time_zone`. Existing tables are `range_columns` and behave exactly as before.
+- `part_config` gets `partition_method` (`range_columns`, `range_unix_timestamp`, `range_int_epoch`,
+  `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `list_columns`), `epoch` (`none`,
+  `seconds`, `milliseconds`, `microseconds`, `nanoseconds`), `has_pmax` and `time_zone`. Existing tables are
+  `range_columns` with a pmax and behave exactly as before.
 - Partition bounds are read and written through one conversion pair (`_bound_to_time`, `_time_to_bound`),
   used by the planner, retention, pmax repair, `show_*`, the manual procedures, gap fill and the
   `partitions` and `status` views.
@@ -19,13 +20,36 @@ to run twice.
 - Option `epoch` (`seconds`, `milliseconds`, `microseconds`, `nanoseconds`) on an integer column: time
   partitioning with `RANGE COLUMNS(col)` and integer bounds computed in UTC. A unit whose values up to the year
   2100 do not fit the column type, and `epoch` on a non-integer column, are refused.
-- `show_partitions`, `show_partition_info`, `show_partition_name` and the `partitions` view show date-time bounds
-  for `TIMESTAMP` and epoch tables.
-- Not yet: adopting an already partitioned `TIMESTAMP` or epoch table (refused with a message), the `pmax` option.
-- Tests: `test-timestamp.sql`, `test-time-epoch-*.sql`, new rejections in `test-create-partition-options.sql`, the
-  0.4.0 to 0.5.0 upgrade in `tests/shell/test-upgrade.sh`. `test-create-parent-rejections.sql` and
+- Adoption of tables that are already partitioned by `RANGE (TO_DAYS(col))`, `RANGE (TO_SECONDS(col))`,
+  `RANGE (YEAR(col))`, `RANGE (UNIX_TIMESTAMP(col))` (also `FLOOR(...)`), integer-epoch `RANGE COLUMNS`, or
+  `LIST COLUMNS` with one id per partition. The method is stored in `partition_method`; maintenance, retention,
+  pmax repair, gap fill, the manual procedures and `dump_partitioned_table_definition` use the same function.
+  A layout that does not fit (another expression, an interval finer than the layout, a last partition that
+  is not `pmax`) is refused with a message and nothing is registered.
+- Option `pmax` false: a layout without the MAXVALUE partition, created or adopted, grown with
+  `ALTER TABLE ... ADD PARTITION` (`has_pmax` 0). Retention and `drop_partition_*` never remove the last
+  partition; `check_default` skips these tables; a MAXVALUE partition found on such a table is logged as an
+  error and left alone.
+- Option `list` on an id column with interval `'1'`: `LIST COLUMNS(id)`, one `VALUES IN (n)` partition per id,
+  no catch-all, premake from the highest id, `show_partitions` bounds n and n + 1.
+- Option `uuid` `"v7"` (experimental) on a `BINARY(16)` column: time partitioning by the 48-bit millisecond
+  prefix of UUIDv7, bounds are the smallest UUID of the boundary instant in UTC. The bounds are read back
+  after creating or adopting; a server that renders them differently gets
+  `partman: uuid7 control columns are not supported on this server version` and nothing is registered.
+- `show_partitions`, `show_partition_info`, `show_partition_name` and the `partitions` view show date-time
+  bounds for `TIMESTAMP`, epoch, `TO_DAYS`, `TO_SECONDS`, `YEAR` and UUIDv7 tables, and the id and value + 1 for
+  `LIST` tables.
+- Fix: retention by id on a `LIST` layout compared the value of a partition with the cut instead of value + 1,
+  and dropped the partition that holds the cut.
+- Error messages of `create_partition` and the planner that were longer than the 128 characters `SIGNAL`
+  allows (and lost their hint) are shortened.
+- Tests: `test-timestamp.sql`, `test-time-epoch-*.sql`, `test-adopt-to-days.sql`, `test-adopt-to-seconds.sql`,
+  `test-adopt-year.sql`, `test-adopt-unix-timestamp.sql`, `test-adopt-epoch.sql`, `test-no-pmax.sql`,
+  `test-id-list.sql`, `test-uuid7.sql`, new rejections in `test-create-partition-options.sql`, the 0.4.0 to
+  0.5.0 upgrade in `tests/shell/test-upgrade.sh`. `test-create-parent-rejections.sql` and
   `test-create-partition-options.sql` no longer expect `TIMESTAMP` to be refused (they use a `DOUBLE` column), and the
-  old `epoch is not available` rejection became the new `epoch` rejections.
+  old `epoch is not available` and `pmax is not available` rejections became the new option rejections.
+  `test-run-maintenance-proc.sql` no longer asserts upper time limits tight enough to fail on a loaded server.
 - Documentation corrected: `part_config.id` is `INT UNSIGNED`, `control_type` holds the `DATA_TYPE`, the guide
   no longer says the zone of the maintenance session decides the `TIMESTAMP` bounds.
 

@@ -5,7 +5,8 @@ DELIMITER $$
 -- Print what recreates the partitioning of a managed table elsewhere, for example on a restored copy.
 -- Result set and partman.partman_result, three rows (kind, statement):
 --   partition_by    PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., pmax)
---                   (TIMESTAMP tables: PARTITION BY RANGE (UNIX_TIMESTAMP(`col`)) with integer bounds)
+--                   (TIMESTAMP, TO_DAYS, TO_SECONDS, YEAR tables: PARTITION BY RANGE (<the stored expression>) with
+--                   integer bounds; LIST tables: PARTITION BY LIST COLUMNS(`col`) (PARTITION `p5` VALUES IN (5), ...))
 --                   with the bounds as stored; append it to the CREATE TABLE or run it after ALTER TABLE <t>
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
 --                   the options that are not the default (premake at least 1, as create_partition requires);
@@ -21,6 +22,7 @@ BEGIN
   DECLARE v_interval VARCHAR(32);
   DECLARE v_pm VARCHAR(32);
   DECLARE v_expr TEXT;
+  DECLARE v_in TINYINT;
   DECLARE v_clause, v_call, v_upd LONGTEXT;
   DECLARE v_opts JSON;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -32,7 +34,8 @@ BEGIN
     INTO v_schema, v_table, v_col, v_interval, v_pm FROM part_config WHERE id = v_id;
 
   SET SESSION group_concat_max_len = 16777216;
-  SET v_clause = (SELECT GROUP_CONCAT(CONCAT('PARTITION ', _qi(PARTITION_NAME), ' VALUES LESS THAN (',
+  SET v_in = v_pm = 'list_columns';
+  SET v_clause = (SELECT GROUP_CONCAT(CONCAT('PARTITION ', _qi(PARTITION_NAME), IF(v_in, ' VALUES IN (', ' VALUES LESS THAN ('),
                                              PARTITION_DESCRIPTION, ')')
                                       ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
                     FROM information_schema.PARTITIONS
@@ -45,9 +48,14 @@ BEGIN
   -- a TIMESTAMP table keeps the expression MySQL stores: UNIX_TIMESTAMP(`col`), FLOOR(...) around it for TIMESTAMP(n)
   SET v_expr = (SELECT MAX(PARTITION_EXPRESSION) FROM information_schema.PARTITIONS
                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
-  SET v_clause = CONCAT('PARTITION BY ', IF(v_pm = 'range_unix_timestamp',
-                                           CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')'),
-                                           CONCAT('RANGE COLUMNS(', _qi(v_col), ')')), ' (', v_clause, ')');
+  SET v_clause = CONCAT('PARTITION BY ',
+                        CASE WHEN v_pm = 'range_unix_timestamp'
+                               THEN CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')')
+                             WHEN v_pm IN ('range_to_days', 'range_to_seconds', 'range_year')
+                               THEN CONCAT('RANGE (', v_expr, ')')
+                             WHEN v_in THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
+                             ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END,
+                        ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
   SELECT JSON_MERGE_PATCH(CAST('{}' AS JSON), JSON_OBJECT(
@@ -59,6 +67,9 @@ BEGIN
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'date_trunc_interval', date_trunc_interval,
            'epoch', IF(epoch = 'none', NULL, epoch),
+           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, CAST('false' AS JSON)),
+           'list', IF(partition_method = 'list_columns', CAST('true' AS JSON), NULL),
+           'uuid', IF(partition_method = 'range_columns_uuid7', 'v7', NULL),
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order)),

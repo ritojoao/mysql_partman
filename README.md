@@ -60,7 +60,7 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 | argument | values |
 |---|---|
 | `table` | `'schema.table'`, always schema-qualified |
-| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column (`create_partition` only) |
+| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, and a `BINARY(16)` column with the `uuid` option holds UUIDv7 (`create_partition` only) |
 | `type` | `'time'` or `'id'` |
 | `interval` | `'<n> <unit>'` with unit `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Minute and hour intervals need a `DATETIME` column and must divide 1440 minutes evenly (`'10 minute'`, `'6 hour'`; not `'7 minute'`) |
 | `premake` | partitions kept ahead of the current one; `NULL` means 4 |
@@ -70,10 +70,11 @@ The table must be either:
 - empty and unpartitioned: it gets `PARTITION BY RANGE COLUMNS(column)` with the
   current period, `premake` periods ahead and a `pmax` catch-all (a `TIMESTAMP` column
   gets `PARTITION BY RANGE (UNIX_TIMESTAMP(column))` with integer bounds, see below); or
-- already partitioned by `RANGE COLUMNS(column)` with
-  `PARTITION pmax VALUES LESS THAN (MAXVALUE)` last: the layout is adopted as is
-  and maintenance runs once to fill in the premake. Adopting a `TIMESTAMP` or `epoch`
-  layout is not available yet.
+- already partitioned by `RANGE COLUMNS(column)`, `RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(column))`
+  (including the integer epoch and UUIDv7 forms) with `PARTITION pmax VALUES LESS THAN (MAXVALUE)` last, or
+  by `LIST COLUMNS(id)` with one id per partition: the layout is adopted as is and maintenance runs once to
+  fill in the premake. A layout with no `pmax` is adopted with `"pmax": false`, a `LIST` table with
+  `"list": true`; see [Layouts and adoption](#layouts-and-adoption).
 
 `create_partition(table, column, interval, options)` is the same call with the type
 read from the column (`DATE`/`DATETIME`/`TIMESTAMP` is `time`, integer is `id`, integer with `epoch` is `time`) and the rest in
@@ -96,12 +97,29 @@ CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offse
 | `automatic_maintenance` | both | `'on'`/`'off'` or true/false/1/0 |
 | `infinite_time_partitions` | `time` | true (default): premake from `NOW()`; false: from `MAX(column)`, and an empty table gets nothing |
 | `epoch` | `time` | `'seconds'`, `'milliseconds'`, `'microseconds'` or `'nanoseconds'` (or `'none'`, the default) on an integer column that holds a Unix time; bounds are the integer epoch value of the boundary in UTC |
+| `pmax` | both | `false`: no catch-all partition; maintenance grows the layout with `ADD PARTITION`, and an insert beyond the last partition fails |
+| `list` | `id` | `true`, interval `'1'` only: `LIST COLUMNS`, one partition per id, no catch-all |
+| `uuid` | `time` | `'v7'` (experimental): a `BINARY(16)` column of UUIDv7 values, bounds are the smallest UUID of each boundary instant in UTC |
 | `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
 | `maintenance_order` | both | integer or `null` |
 
 `NULL` options mean all defaults. A key that is unknown, a wrong type or an
-out-of-range value is an error that names the key; `pmax` and `allow_copy`
-are reserved for later versions and say so.
+out-of-range value is an error that names the key; `allow_copy` is reserved for a later
+version and says so.
+
+### Layouts and adoption
+
+`part_config.partition_method` records the form of each table: `range_columns`,
+`range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`,
+`range_columns_uuid7` and `list_columns`. An existing layout is detected and kept; new tables
+get `RANGE COLUMNS` (`RANGE (UNIX_TIMESTAMP())` for `TIMESTAMP`). `has_pmax` is 0 for tables
+created or adopted with `"pmax": false` and for every `LIST` table: they are grown with
+`ADD PARTITION`, retention keeps the last partition, and `check_default` skips them.
+`TO_DAYS`, `TO_SECONDS` and `YEAR` bounds are integers that `show_partitions` and the
+`partitions` view show as date-times. The `uuid` option is experimental: it needs the server
+to return `BINARY` bounds in a form that can be read back, and says
+`partman: uuid7 control columns are not supported on this server version` when it does not.
+Details: `docs/mysql_partman.md`, recipes: `docs/mysql_partman_howto.md`.
 
 ### TIMESTAMP columns and integer epoch columns
 
@@ -320,12 +338,11 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 - `id` maintenance reads `MAX(column)`, so the column should lead an index.
 - Checking `pmax` runs `COUNT(*)` on it, which is cheap only while it stays empty.
 - `time` boundaries follow `NOW()` in the session time zone (the stored `time_zone` for a `TIMESTAMP` table, UTC for an epoch table).
-- Adopting an already partitioned `TIMESTAMP` or epoch table is not available yet.
 
 ## Later
 
 - Partition an existing table in batches (via gh-ost or pt-online-schema-change).
-- HASH subpartitions, LIST partitions.
+- HASH subpartitions.
 - `undo_partition()`.
 - Prometheus metrics.
 - Run only on the primary in a replication topology.

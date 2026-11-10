@@ -6,9 +6,11 @@ DELIMITER $$
 -- (recreated on each call):
 --   pos, name, is_pmax (upper bound MAXVALUE)
 --   lower_t, upper_t (time tables) and lower_i, upper_i (id tables); the lower bound of a partition is the
---   upper bound of the one before it, NULL for the first; the upper bound of pmax is NULL
+--   upper bound of the one before it, NULL for the first; the upper bound of pmax is NULL.
+--   list_columns (one id per partition): lower_i is the value and upper_i the value + 1
 --   lower_t/upper_t come from _bound_to_time: local time (session time zone, which the caller sets to the
---   table's with _tz_enter) for range_columns and range_unix_timestamp, UTC for range_int_epoch
+--   table's with _tz_enter) for range_columns, range_unix_timestamp, range_to_days, range_to_seconds and range_year,
+--   UTC for range_int_epoch and range_columns_uuid7
 --   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
 --   time table (also TIMESTAMP and epoch tables, not their integers), integers for id
 --   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0
@@ -70,7 +72,8 @@ BEGIN
            is_current = (lower_t IS NULL OR lower_t <= v_now) AND (upper_t IS NULL OR v_now < upper_t);
   ELSE
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_i, upper_i, table_rows, data_bytes, index_bytes)
-    SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_i) OVER (ORDER BY x.pos), x.upper_i, x.nrows, x.dbytes, x.ibytes
+    SELECT x.pos, x.name, x.is_pmax, IF(v_pm = 'list_columns', x.upper_i, LAG(x.upper_i) OVER (ORDER BY x.pos)),
+           IF(v_pm = 'list_columns', x.upper_i + 1, x.upper_i), x.nrows, x.dbytes, x.ibytes
       FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
                    PARTITION_DESCRIPTION = 'MAXVALUE' AS is_pmax,
                    CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'

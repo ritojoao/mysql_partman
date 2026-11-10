@@ -6,13 +6,14 @@ DELIMITER $$
 -- partman.partman_result: table_schema, table_name, row_count. An empty result means every table is clean.
 --   p_exact_count  0 or NULL = existence only: a LIMIT 1 probe, row_count is 1 (cheap on any size)
 --                  1 = exact COUNT(*) of pmax (reads all of its rows)
--- A table without a pmax partition, or one that no longer exists, is not reported.
+-- A table configured without a pmax partition (has_pmax = 0, option "pmax": false, LIST layouts), or one
+-- that no longer exists, is not reported.
 CREATE PROCEDURE check_default(IN p_exact_count TINYINT)
 BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_fq TEXT;
-  DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config ORDER BY table_schema, table_name;
+  DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;

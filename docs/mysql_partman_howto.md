@@ -13,6 +13,10 @@ Worked examples. Each section says which version it needs; check
 - [Partitioning an existing table](#partitioning-an-existing-table)
 - [TIMESTAMP columns](#timestamp-columns)
 - [Integer columns holding a Unix time](#integer-columns-holding-a-unix-time)
+- [Tables partitioned by TO_DAYS, TO_SECONDS, YEAR or UNIX_TIMESTAMP](#tables-partitioned-by-to_days-to_seconds-year-or-unix_timestamp)
+- [A layout without pmax](#a-layout-without-pmax)
+- [One partition per id (LIST)](#one-partition-per-id-list)
+- [UUIDv7 keys (experimental)](#uuidv7-keys-experimental)
 - [Backfilling old data](#backfilling-old-data)
 - [Replication and failover](#replication-and-failover)
 - [RDS and Aurora](#rds-and-aurora)
@@ -285,6 +289,70 @@ The bound of each partition is the epoch value of the UTC midnight in that unit 
 microseconds or nanoseconds), and names are UTC dates. The session time zone plays no part. The column
 must hold every value up to the year 2100: seconds need `INT UNSIGNED` or `BIGINT` (a signed `INT` stops
 in 2038), the other units need `BIGINT`. `show_partitions` shows date-times.
+
+## Tables partitioned by TO_DAYS, TO_SECONDS, YEAR or UNIX_TIMESTAMP
+
+*0.5.0.*
+
+Older tables, and tables made by other tools, are often partitioned by a function of the column. They are
+adopted as they are, and the new partitions use the same function:
+
+```sql
+-- PARTITION BY RANGE (TO_DAYS(created)) (p20261109 VALUES LESS THAN (740295), ..., pmax VALUES LESS THAN (MAXVALUE))
+CALL partman.create_partition('app.events', 'created', '1 day', '{"premake": 7}');
+CALL partman.create_partition('app.hourly', 'created', '1 hour', NULL);    -- RANGE (TO_SECONDS(created))
+CALL partman.create_partition('app.yearly', 'created', '1 year', NULL);    -- RANGE (YEAR(created))
+CALL partman.create_partition('app.audit',  'ts',      '1 day',  NULL);    -- RANGE (UNIX_TIMESTAMP(ts))
+```
+
+The bounds are integers, so do not read `information_schema` by eye: `show_partitions` and the `partitions` view
+show date-times. `TO_DAYS` takes whole days or longer, `YEAR` whole years, `TO_SECONDS` any interval. The
+last partition must be `pmax`; a table without one needs `"pmax": false` (next section). A `TIMESTAMP`
+table keeps the session time zone of the adopting call (see [TIMESTAMP columns](#timestamp-columns)).
+Anything else (`RANGE (MONTH(col))`, `DIV`, `HASH`) is refused and nothing is registered.
+
+## A layout without pmax
+
+*0.5.0.*
+
+```sql
+CALL partman.create_partition('app.events', 'created', '1 day', '{"premake": 14, "pmax": false}');
+```
+
+There is no catch-all partition: maintenance appends with `ALTER TABLE ... ADD PARTITION`, which copies
+nothing, and a row beyond the last partition is refused by MySQL with `Table has no partition for value`.
+That is what you want when a bad date should fail loudly instead of landing in `pmax`. Use a generous
+`premake` and keep the event running, and watch `partman.status` (`premade`, `last_status`). Retention never
+removes the last partition. To adopt a table that already ends in an ordinary bound, pass the same option.
+
+## One partition per id (LIST)
+
+*0.5.0.*
+
+```sql
+CREATE TABLE app.orders_by_shard (shard_id INT NOT NULL, order_id BIGINT NOT NULL, PRIMARY KEY (shard_id, order_id));
+CALL partman.create_partition('app.orders_by_shard', 'shard_id', '1', '{"list": true, "premake": 4}');
+```
+
+One `LIST COLUMNS` partition per value, `p0`, `p1`, ... with `VALUES IN (n)`. Maintenance adds the next ids as
+the highest id grows. Retention works by id: with retention `10` and a highest id of 50, the partitions of
+ids below 40 go. Only for small id spaces, and only with interval `'1'`; an id without a partition cannot
+be inserted. An existing `LIST COLUMNS` table with one id per partition is adopted with the same option.
+
+## UUIDv7 keys (experimental)
+
+*0.5.0, experimental.*
+
+```sql
+CREATE TABLE app.events (id BINARY(16) NOT NULL, payload JSON, PRIMARY KEY (id));
+CALL partman.create_partition('app.events', 'id', '1 day', '{"uuid": "v7", "premake": 7}');
+```
+
+The first 48 bits of a UUIDv7 are the Unix time in milliseconds, so a `BINARY(16)` key partitions by time:
+partitions are named by UTC date (`p20261110`) and hold the keys generated that day. MySQL has no UUIDv7 function: generate the values in the application and store the 16 bytes as they are.
+If the server does not render `BINARY` bounds the way the code
+expects, `create_partition` undoes its change and raises `partman: uuid7 control columns are not supported on this
+server version`. Use it on tables you can rebuild; the layout may change before 1.0.
 
 ## Backfilling old data
 

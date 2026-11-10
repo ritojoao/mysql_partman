@@ -30,7 +30,7 @@ CALL _guard();
 DROP PROCEDURE _guard;
 
 ALTER TABLE part_config
-  ADD COLUMN partition_method VARCHAR(32) NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch' AFTER partition_type,
+  ADD COLUMN partition_method VARCHAR(32) NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, list_columns' AFTER partition_type,
   ADD COLUMN epoch VARCHAR(16) NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds' AFTER partition_interval,
-  ADD COLUMN has_pmax TINYINT(1) NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE)' AFTER date_trunc_interval,
+  ADD COLUMN has_pmax TINYINT(1) NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE); 0 = no catch-all, grown by ADD PARTITION (option pmax false, LIST)' AFTER date_trunc_interval,
   ADD COLUMN time_zone VARCHAR(64) NULL COMMENT 'TIMESTAMP tables: session time_zone the boundaries were computed in; maintenance uses it' AFTER has_pmax;

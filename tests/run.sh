@@ -19,12 +19,12 @@ DIST="$("$ROOT/build.sh")" || { echo "build failed"; exit 1; }
 source "$ROOT/tests/lib.sh"
 pick_tests
 
-cleanup() { if [[ -n "${C:-}" ]]; then docker rm -f "$C" >/dev/null 2>&1; fi; return 0; }
+cleanup() { if [[ -n "${C:-}" ]]; then docker rm -fv "$C" >/dev/null 2>&1; fi; return 0; }
 trap cleanup EXIT
 
 for image in "${IMAGES[@]}"; do
   C="mpm-$(echo "$image" | tr ':./' '---')"
-  docker rm -f "$C" >/dev/null 2>&1
+  docker rm -fv "$C" >/dev/null 2>&1
   echo "== $image ($C)"
   docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" "$image" \
     --innodb-buffer-pool-size=64M --performance-schema=ON >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
@@ -55,7 +55,7 @@ for image in "${IMAGES[@]}"; do
   fi
   SUMMARY+=("$image: $FILES files, $PASS passed, $FAIL failed")
   TOTAL_FAIL=$((TOTAL_FAIL + FAIL))
-  docker rm -f "$C" >/dev/null 2>&1
+  docker rm -fv "$C" >/dev/null 2>&1
   C=""
 done
 

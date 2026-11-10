@@ -131,7 +131,7 @@ File names mirror pg_partman where the case is the same.
 | `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` (40 assertions each: exact integer bounds, session at -03:00 and +09:00, retention drop and exchange, pmax repair, manual create and drop, gap fill, `infinite_time_partitions = 0`, show_*, views, dump) | M4, done (4.3) |
 | `test-id-10.sql`, `test-id-100.sql`, bigint | `test-id-10.sql`, `test-id-1000000.sql`, `test-id-bigint.sql` | M1 |
 | `test-id-offset.sql` | `test-id-offset.sql` | M2 |
-| `test-id-list-*.sql` | `test-id-list.sql` | M4 |
+| `test-id-list-*.sql` | `test-id-list.sql` (54 assertions: `LIST COLUMNS` per id, `ADD PARTITION ... VALUES IN`, premake from the highest id, retention by drop and exchange with value + 1, dry run, show_*, views, create/drop by id, gap fill, dump, check_default, adoption, refusals) | M4, done (4.5) |
 | `test-id-gap-fill.sql`, `test-time-gap-fill.sql` | same names | M3, done |
 | `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql` | M4 |
 | `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
@@ -194,8 +194,10 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
 | `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 chain, 0.3.0 to 0.4.0 direct and 0.4.0 to 0.5.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.5.0 file refuses the 0.2.0 and 0.4.0 layouts), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 |
 | `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | M4, done (4.2) |
-| `test-adopt-to-days.sql`, `test-adopt-unix-timestamp.sql` | legacy layouts | M4 |
-| `test-no-pmax.sql` | strict layout with `ADD PARTITION` | M4 |
+| `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | M4, done (4.4) |
+| `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | M4, done (4.4) |
+| `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | M4, done (4.6) |
+| `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | M4, done (4.6) |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |

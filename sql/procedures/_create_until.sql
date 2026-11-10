@@ -25,6 +25,7 @@ proc: BEGIN
   DECLARE v_pos INT;
   DECLARE v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_ok BOOL;
+  DECLARE v_haspmax TINYINT;
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -35,8 +36,8 @@ proc: BEGIN
 
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch
-    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch
+         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax
+    INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -51,10 +52,15 @@ proc: BEGIN
   CALL _tz_enter(p_id);
   CALL _bounds(p_id);
   SELECT COUNT(*), MAX(pos) INTO v_nparts, v_pos FROM _partition_bounds;
-  IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
-    CALL _fail('unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one');
+  IF v_haspmax THEN
+    IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
+      CALL _fail('unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one');
+    END IF;
+  ELSEIF v_nparts < 1 OR EXISTS (SELECT 1 FROM _partition_bounds WHERE is_pmax) THEN
+    CALL _fail('unexpected layout: a MAXVALUE partition, but the table is configured without pmax (has_pmax = 0)');
   END IF;
-  SELECT upper_t, upper_i INTO v_t_last, v_i_last FROM _partition_bounds WHERE pos = v_pos - 1;
+  -- the highest bound of the partitions before pmax (list_columns: highest value + 1)
+  SELECT MAX(upper_t), MAX(upper_i) INTO v_t_last, v_i_last FROM _partition_bounds WHERE NOT is_pmax;
 
   IF p_kind = 'time' THEN
     IF p_t < v_t_last THEN
@@ -78,14 +84,16 @@ proc: BEGIN
   END IF;
 
   -- Splitting pmax copies its rows: refuse when there are more than maintenance would repair.
-  SET @partman_rows = NULL;
-  SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq,
-                          ' PARTITION (pmax) LIMIT ', v_limit + 1, ') AS x');
-  PREPARE partman_q FROM @partman_q;
-  EXECUTE partman_q;
-  DEALLOCATE PREPARE partman_q;
-  IF @partman_rows > v_limit THEN
-    CALL _fail(CONCAT('pmax holds more than pmax_repair_max_rows (', v_limit, ') rows; drain it first'));
+  IF v_haspmax THEN
+    SET @partman_rows = NULL;
+    SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq,
+                            ' PARTITION (pmax) LIMIT ', v_limit + 1, ') AS x');
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    IF @partman_rows > v_limit THEN
+      CALL _fail(CONCAT('pmax holds more than pmax_repair_max_rows (', v_limit, ') rows; drain it first'));
+    END IF;
   END IF;
 
   SET v_j = 0, v_list = '';
@@ -97,13 +105,19 @@ proc: BEGIN
                           _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), '), ');
     ELSE
       SET v_i_lo = v_i_last + v_j * v_n;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)), ' VALUES LESS THAN (', v_i_lo + v_n, '), ');
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
+                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
+                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
     END IF;
     SET v_j = v_j + 1;
   END WHILE;
 
-  SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                     'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+  IF v_haspmax THEN
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
+                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+  ELSE
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
+  END IF;
   SET SESSION lock_wait_timeout = v_lwt;
   CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
   SET SESSION lock_wait_timeout = v_old_lwt;

@@ -133,7 +133,9 @@ Options:
 | `automatic_maintenance` | 1 | `'on'`/`'off'`, true/false or 1/0. Off: only `run_maintenance_table` touches it |
 | `retention`, `retention_keep_table`, `retention_keep_index`, `retention_schema` | none, 1, 1, NULL | see [Retention](#retention); `retention_schema` must already exist |
 | `maintenance_order` | NULL | integer or `null`; lower runs first, NULL last, ties by schema and table name |
-| `pmax` | true | false: no catch-all partition; inserts beyond the last partition fail (0.5.0) |
+| `pmax` | true | false (*since 0.5.0*): no catch-all partition; the layout is grown with `ADD PARTITION` and an insert beyond the last partition fails; see [Layouts without pmax](#layouts-without-pmax). `part_config.has_pmax` records it |
+| `list` | false | `true` (*since 0.5.0*), id columns with interval `'1'` only: `LIST COLUMNS(col)`, one partition per id value, no catch-all; see [LIST layouts](#list-layouts). Cannot be combined with `"pmax": true` |
+| `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). The only accepted value is `"v7"`; not with `epoch` or `list` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 
 ### Supported control columns
@@ -144,14 +146,101 @@ Options:
 | `TINYINT` … `BIGINT` | id | `RANGE COLUMNS(col)` | 0.1.0 |
 | `TIMESTAMP[(n)]` | time | `RANGE (UNIX_TIMESTAMP(col))`, `RANGE (FLOOR(UNIX_TIMESTAMP(col)))` when n > 0 | 0.5.0 |
 | integer + `epoch` | time | `RANGE COLUMNS(col)` with integer bounds | 0.5.0 |
-| integer, interval `'1'`, option `"type": "list"` | id | `LIST COLUMNS(col)` | 0.5.0 |
-| `BINARY(16)` / `CHAR(36)` UUIDv7 | time | `RANGE COLUMNS(col)` | 0.5.0, experimental |
+| integer, interval `'1'`, option `"list": true` | id | `LIST COLUMNS(col)` | 0.5.0 |
+| `BINARY(16)`, option `"uuid": "v7"` | time | `RANGE COLUMNS(col)` with `BINARY` bounds | 0.5.0, experimental |
 
-Existing layouts `RANGE (TO_DAYS(col))`, `RANGE (TO_SECONDS(col))`,
-`RANGE (YEAR(col))` and `RANGE (UNIX_TIMESTAMP(col))` are adopted and maintained
-(0.5.0, not yet: `create_partition` refuses an already partitioned `TIMESTAMP` or epoch table with
-"adopting a table that is already partitioned is not available in this version"); new tables never
-get them, except `TIMESTAMP` columns.
+New tables get the method in the table, except that a `DATE` or `DATETIME` column is always
+`RANGE COLUMNS` and `TIMESTAMP` is always `RANGE (UNIX_TIMESTAMP(col))`.
+
+### Adopting an already partitioned table
+
+*Since 0.5.0.* `create_partition` registers a table that is already partitioned when its layout is one
+that maintenance can continue. The partitions are kept; premake is added right away. The method is
+detected from the table and stored in `part_config.partition_method`:
+
+| existing layout | `partition_method` | column | interval |
+|---|---|---|---|
+| `RANGE COLUMNS(col)` | `range_columns` | `DATE`, `DATETIME`, integer | any |
+| `RANGE COLUMNS(col)` with integer bounds and option `epoch` | `range_int_epoch` | integer | any |
+| `RANGE (UNIX_TIMESTAMP(col))`, `RANGE (FLOOR(UNIX_TIMESTAMP(col)))` | `range_unix_timestamp` | `TIMESTAMP` | any |
+| `RANGE (TO_DAYS(col))` | `range_to_days` | `DATE`, `DATETIME` | whole days, weeks, months, quarters or years |
+| `RANGE (TO_SECONDS(col))` | `range_to_seconds` | `DATE`, `DATETIME` | any (also hours and minutes) |
+| `RANGE (YEAR(col))` | `range_year` | `DATE`, `DATETIME` | whole years (`'1 year'`, `'2 year'`) |
+| `RANGE COLUMNS(col)` with `BINARY` bounds and option `uuid` | `range_columns_uuid7` | `BINARY(16)` | any |
+| `LIST COLUMNS(col)`, one value per partition, and option `list` | `list_columns` | integer | `'1'` |
+
+Rules:
+
+- The last partition must be `pmax VALUES LESS THAN (MAXVALUE)` after at least one other partition. A layout
+  that ends in an ordinary bound is adopted only with `"pmax": false`; the option is refused on a table that
+  has a `MAXVALUE` partition (`partman: option pmax false: the table has a MAXVALUE partition ...`).
+- The partitions must be a single kind: a table partitioned by another expression (`DIV`, `MONTH`, ...), by
+  `HASH` or `KEY`, or a `LIST COLUMNS` table adopted without option `list` is refused and nothing is
+  registered. `epoch` and `uuid` are never detected from the table: pass them.
+- `TO_DAYS` and `TO_SECONDS` bounds are integers (`TO_DAYS('2026-11-11')` is 740296); `YEAR` bounds are the
+  year after the partition's. All three work on a `DATE` or `DATETIME` column and show date-time bounds in
+  `show_partitions` and the `partitions` view. An interval finer than the layout (`'1 hour'` on `TO_DAYS`)
+  is refused with `partman: interval ... does not fit a TO_DAYS layout`.
+- `start_partition` is refused for a table that is already partitioned.
+- Rows that already sit in `pmax` beyond the layout are repaired right after registration, with a
+  `check_pmax` alert in `part_log`, as for any maintenance run.
+- A layout that does not match the configuration later (for example a `MAXVALUE` partition added to a
+  `has_pmax = 0` table) is logged as an error by maintenance and `create_partition_time` raises
+  `partman: unexpected layout`; the table is not touched.
+
+### Layouts without pmax
+
+*Since 0.5.0.* `{"pmax": false}` creates, or adopts, a layout that ends in the last real partition.
+`part_config.has_pmax` is 0. Maintenance and `create_partition_time`/`create_partition_id` grow it with
+`ALTER TABLE ... ADD PARTITION (PARTITION p... VALUES LESS THAN (...), ...)` instead of splitting `pmax`:
+nothing is copied and no `check_pmax` exists for the table. It applies to time (all methods), id,
+`TIMESTAMP`, epoch and UUIDv7 tables.
+
+- An insert beyond the last bound fails in MySQL (`Table has no partition for value ...`). Keep `premake`
+  large enough for the longest gap between runs.
+- Premake counts from the clock (`infinite_time_partitions` 1) or from the newest row (0), as with `pmax`.
+- Retention never removes the last partition (the one before `pmax` with `pmax`).
+  `drop_partition_time` and `drop_partition_id` follow the same rule.
+- `partition_gap_fill` splits the last partition too (there is no `pmax` to protect), `show_partitions` and
+  the `partitions` view have no `is_pmax` row and `status.newest_partition` is the last partition.
+- `check_default` looks only at tables with `has_pmax = 1`.
+- `dump_partitioned_table_definition` writes the partition clause without `pmax` and the option
+  `"pmax": false` in the generated `create_partition` call.
+
+### LIST layouts
+
+*Since 0.5.0.* `{"list": true}` on an id column with interval `'1'` gives `PARTITION BY LIST COLUMNS(id)`
+with one partition per id, `VALUES IN (n)`, named `p<n>`. `partition_method` is `list_columns` and `has_pmax`
+is 0 (a LIST layout has no catch-all partition). It suits small ranges of ids, such as a shard or a tenant
+number, where every id gets its own partition.
+
+- Premake counts from the highest id: the partition that holds it and `premake` ahead. Maintenance and
+  `create_partition_id` append with `ADD PARTITION ... VALUES IN (...)`.
+- An id with no partition is refused by MySQL on insert.
+- In `show_partitions` and the `partitions` view a partition `p5` has `lower_bound` 5 and `upper_bound` 6
+  (the value and value + 1).
+- Retention by id compares the value + 1 of each partition with `MAX(col) - retention`, so `p4` holds ids
+  below 5 and is dropped (or exchanged) only when `MAX(col) - retention >= 5`. The last partition stays.
+- Refused: interval other than `'1'`, a time column, `"pmax": true`, a table with a partition that holds more
+  than one value, a LIST table adopted without the option, and the option on a table that is not `LIST COLUMNS`.
+- `partition_gap_fill` has nothing to fill and does nothing.
+
+### UUIDv7 (experimental)
+
+*Since 0.5.0, experimental.* `{"uuid": "v7"}` on a `BINARY(16)` column that holds UUIDv7 values (48 bits of
+Unix time in milliseconds first, so the values sort by time). `partition_type` is `time`, `partition_method`
+is `range_columns_uuid7`, the column is `RANGE COLUMNS(col)`, and the bound of a partition is the smallest
+UUID of its boundary instant in UTC (the 48-bit millisecond count followed by 80 zero bits, `X'01A1...'`).
+Naming, premake, retention, `pmax` repair, gap fill, `show_partitions` (bounds shown as UTC date-times) and
+the manual procedures work as for `DATETIME`; `p_until` is a UTC date-time. `pmax` false works too.
+
+- How MySQL renders a `BINARY` bound in `information_schema.PARTITIONS` differs by server version
+  (`_binary 0x...` on 8.0.39). After creating or adopting, `create_partition` reads the bounds back and, when
+  they do not come back as the instants that were written, removes the partitioning it just created and
+  raises `partman: uuid7 control columns are not supported on this server version`. Nothing is registered.
+  It works on 8.0.39, 8.4 and the current latest image in the test suite.
+- A `CHAR(36)` column, UUID versions other than 7 and a `BINARY(16)` column without the option are refused.
+- Experimental means the layout may change in a later 0.x release; keep it for tables you can rebuild.
 
 ### TIMESTAMP columns and time zones
 
@@ -214,7 +303,8 @@ CALL partman.create_partition_id(p_table, p_until);     -- p_until BIGINT
 ```
 
 Create every partition from the last bound up to the one that holds `p_until`, by
-splitting `pmax`. Used to prepare for a backfill. Does nothing when the value is below
+splitting `pmax` (or with `ADD PARTITION` when the table has no `pmax`, and one `VALUES IN` partition per id for
+LIST layouts). Used to prepare for a backfill. Does nothing when the value is below
 the last bound (the partition exists). Same rules as maintenance: `pmax` must be empty
 or hold at most `pmax_repair_max_rows` rows (splitting copies them), and no more than
 `max_partitions_per_run` partitions are made. It raises an error and creates nothing
@@ -554,12 +644,12 @@ One row per managed table.
 | `control_column` | VARCHAR(64) | | 0.1.0 | |
 | `control_type` | VARCHAR(64) | | 0.1.0 | `DATA_TYPE` of the column at registration (`datetime`, `timestamp`, `bigint`) |
 | `partition_type` | ENUM('time','id') | | 0.1.0 | |
-| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`; `range_to_days`, `range_to_seconds`, `range_year`, `list_columns` come with adoption and list partitioning |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `list_columns` |
 | `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
 | `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch` |
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
 | `date_trunc_interval` | VARCHAR(16) | NULL | 0.3.0 | |
-| `has_pmax` | TINYINT(1) | 1 | 0.5.0 | 1: the last partition is `pmax`. Stored for the `pmax` option; every table has `pmax` in 0.5.0 |
+| `has_pmax` | TINYINT(1) | 1 | 0.5.0 | 1: the last partition is `pmax VALUES LESS THAN (MAXVALUE)`; 0: no catch-all, grown with `ADD PARTITION` (option `"pmax": false`, always 0 for `list_columns`) |
 | `time_zone` | VARCHAR(64) | NULL | 0.5.0 | `TIMESTAMP` tables: the session time zone the bounds were computed in; NULL for the other tables |
 | `premake` | INT | 4 | 0.1.0 | |
 | `infinite_time_partitions` | TINYINT(1) | 1 | 0.3.0 | |

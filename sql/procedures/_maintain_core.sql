@@ -27,7 +27,7 @@ proc: BEGIN
   DECLARE v_idx TEXT;
   DECLARE v_pmax_limit BIGINT UNSIGNED;
   DECLARE v_trx INT UNSIGNED;
-  DECLARE v_keepidx TINYINT;
+  DECLARE v_keepidx, v_haspmax TINYINT;
   DECLARE v_inst, v_cur BIGINT;
   DECLARE v_too_many, v_ok, v_blocked, v_created, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
   DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
@@ -36,11 +36,11 @@ proc: BEGIN
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
-         pmax_repair_max_rows, long_trx_threshold, retention_keep_index
+         pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
          v_offset, v_infinite, v_anp,
-         v_pmax_limit, v_trx, v_keepidx
+         v_pmax_limit, v_trx, v_keepidx, v_haspmax
     FROM part_config WHERE id = p_id;
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
@@ -49,7 +49,7 @@ proc: BEGIN
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_qcol = _qi(v_col);
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
 
-  -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE)
+  -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE); without pmax (has_pmax = 0): ..., <last>
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
   SET v_last_name = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
@@ -61,9 +61,21 @@ proc: BEGIN
   SET v_prev_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
                       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                       ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1 OFFSET 1);
-  IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
+  IF NOT v_haspmax THEN
+    -- the last partition holds the highest bound; a LIST layout is read by value, not by position
+    SET v_prev_desc = IF(v_pm = 'list_columns',
+                         (SELECT CAST(MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                                               THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS CHAR)
+                            FROM information_schema.PARTITIONS
+                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL),
+                         v_last_desc);
+  END IF;
+  IF (v_haspmax AND (v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE'))
+     OR (NOT v_haspmax AND (v_nparts < 1 OR v_last_desc = 'MAXVALUE')) THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
-              'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+              IF(v_haspmax,
+                 'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other',
+                 'unexpected layout: the table has no partitions or its last partition is MAXVALUE, but it is configured without pmax (has_pmax = 0)'));
     IF NOT p_dry_run THEN
       UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
     END IF;
@@ -101,13 +113,18 @@ proc: BEGIN
 
   -- Rows in pmax mean premake fell behind (or bad data). Count at most pmax_repair_max_rows + 1 of them.
   -- Up to the limit they are covered below; above it nothing is reorganized (that would copy them).
-  SET @partman_rows = NULL, @partman_max = NULL;
-  SET @partman_q = CONCAT('SELECT COUNT(*), MAX(c) INTO @partman_rows, @partman_max FROM (SELECT ', v_qcol,
-                          ' AS c FROM ', v_fq, ' PARTITION (pmax) LIMIT ', v_pmax_limit + 1, ') AS x');
-  PREPARE partman_q FROM @partman_q;
-  EXECUTE partman_q;
-  DEALLOCATE PREPARE partman_q;
-  SET v_pmax_rows = @partman_rows, v_pmax_max = IF(@partman_rows > 0, @partman_max, NULL);
+  -- A UUIDv7 column is read as hex text, HEX(MAX(...)): that is what _value_to_time takes.
+  SET v_pmax_rows = 0, v_pmax_max = NULL;
+  IF v_haspmax THEN
+    SET @partman_rows = NULL, @partman_max = NULL;
+    SET @partman_q = CONCAT('SELECT COUNT(*), ', IF(v_pm = 'range_columns_uuid7', 'HEX(MAX(c))', 'MAX(c)'),
+                            ' INTO @partman_rows, @partman_max FROM (SELECT ', v_qcol,
+                            ' AS c FROM ', v_fq, ' PARTITION (pmax) LIMIT ', v_pmax_limit + 1, ') AS x');
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    SET v_pmax_rows = @partman_rows, v_pmax_max = IF(@partman_rows > 0, @partman_max, NULL);
+  END IF;
   IF v_pmax_rows > v_pmax_limit THEN
     SET v_blocked = TRUE;
     CALL _log(p_id, 'check_pmax', 'alert', NULL,
@@ -128,7 +145,8 @@ proc: BEGIN
     ELSE
       -- Premake from the newest row; an empty table gets nothing new.
       SET @partman_max = NULL;
-      SET @partman_q = CONCAT('SELECT MAX(', v_qcol, ') INTO @partman_max FROM ', v_fq);
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', 'HEX(MAX(', 'MAX('), v_qcol,
+                              IF(v_pm = 'range_columns_uuid7', '))', ')'), ' INTO @partman_max FROM ', v_fq);
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
@@ -153,7 +171,8 @@ proc: BEGIN
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
-    SET v_i_last = CAST(v_prev_desc AS SIGNED);
+    -- LIST COLUMNS: one value per partition, the next one is the highest value + 1
+    SET v_i_last = CAST(v_prev_desc AS SIGNED) + IF(v_pm = 'list_columns', 1, 0);
     SET @partman_max = NULL;
     SET @partman_q = CONCAT('SELECT MAX(', v_qcol, ') INTO @partman_max FROM ', v_fq);
     PREPARE partman_q FROM @partman_q;
@@ -170,7 +189,9 @@ proc: BEGIN
         SET v_too_many = TRUE;
         LEAVE grow;
       END IF;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)), ' VALUES LESS THAN (', v_i_lo + v_n, '), ');
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
+                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
+                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
       SET v_k = v_k + 1;
     END LOOP;
   END IF;
@@ -185,8 +206,13 @@ proc: BEGIN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, '); nothing created'));
   ELSEIF v_k > 0 THEN
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    IF v_haspmax THEN
+      SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    ELSE
+      -- no pmax: the new partitions are appended (v_list ends with ', ')
+      SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
+    END IF;
     CALL _exec(p_id, 'premake', v_sql, p_dry_run, v_ok, v_msg);
     IF NOT v_ok THEN
       SET v_failed = TRUE;

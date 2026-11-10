@@ -2,7 +2,11 @@ DROP PROCEDURE IF EXISTS _create_partition;
 
 DELIMITER $$
 
--- The logic behind create_partition and create_parent.
+-- The logic behind create_partition and create_parent. Layouts: RANGE COLUMNS (DATE, DATETIME, integer id),
+-- RANGE (UNIX_TIMESTAMP) for TIMESTAMP, RANGE COLUMNS on an integer epoch (option epoch), RANGE COLUMNS on a
+-- BINARY(16) UUIDv7 (option uuid), LIST COLUMNS for ids with interval 1 (option list); with or without a
+-- MAXVALUE partition (option pmax). An already partitioned table is adopted when its expression is one of those
+-- or RANGE (TO_DAYS|TO_SECONDS|YEAR(col)).
 --   p_type         NULL = derive from the control column; 'time' or 'id' = must match it (create_parent)
 --   p_min_premake  smallest accepted premake option (1 for create_partition, 0 for create_parent)
 CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
@@ -12,6 +16,11 @@ BEGIN
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_coltype, v_tz VARCHAR(64);
   DECLARE v_pm VARCHAR(32) DEFAULT 'range_columns';
+  DECLARE v_apm VARCHAR(32);
+  DECLARE v_ne, v_nc VARCHAR(400);
+  DECLARE v_uuid VARCHAR(8);
+  DECLARE v_haspmax, v_list_opt TINYINT DEFAULT 1;
+  DECLARE v_badn BIGINT;
   DECLARE v_epoch VARCHAR(16) DEFAULT 'none';
   DECLARE v_cap, v_need DECIMAL(30, 0);
   DECLARE v_by VARCHAR(200);
@@ -69,8 +78,27 @@ BEGIN
     CALL _fail(CONCAT('option epoch needs an integer column, ', p_column, ' is ', v_ctype));
   END IF;
 
+  -- Option uuid: a BINARY(16) column that holds UUIDv7 values. It decides the type too.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.uuid') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.uuid'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin = 'v7' THEN
+      SET v_uuid = 'v7';
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option uuid must be "v7" (the only UUID version supported)');
+    END IF;
+  END IF;
+  IF v_uuid IS NOT NULL AND v_epoch <> 'none' THEN
+    CALL _fail('options uuid and epoch cannot be used together');
+  END IF;
+  IF v_uuid IS NOT NULL AND NOT (v_ctype = 'binary' AND v_coltype = 'binary(16)') THEN
+    CALL _fail(CONCAT('option uuid needs a BINARY(16) column, ', p_column, ' is ', v_coltype));
+  END IF;
+
   -- The partition type follows from the column type.
-  IF v_epoch <> 'none' THEN
+  IF v_uuid IS NOT NULL THEN
+    -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
+    SET v_type = 'time', v_pm = 'range_columns_uuid7';
+  ELSEIF v_epoch <> 'none' THEN
     SET v_type = 'time', v_pm = 'range_int_epoch';
     -- every value up to the year 2100 must fit the column
     SET v_need = 4102444800 * _epoch_factor(v_epoch),
@@ -97,13 +125,13 @@ BEGIN
     SET v_type = 'id';
   END IF;
   IF p_type = 'time' AND NOT (v_type <=> 'time') THEN
-    CALL _fail('time partitioning needs a DATE or DATETIME column, or a TIMESTAMP column, or an integer column with the epoch option of create_partition');
+    CALL _fail('time partitioning needs a DATE or DATETIME column (or TIMESTAMP, integer with epoch, BINARY(16) with uuid)');
   END IF;
   IF p_type = 'id' AND NOT (v_type <=> 'id') THEN
     CALL _fail('id partitioning needs an integer column');
   END IF;
   IF v_type IS NULL THEN
-    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, or an integer column'));
+    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, integer, or BINARY(16) with uuid'));
   END IF;
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
@@ -125,15 +153,28 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin IN ('pmax', 'allow_copy') THEN
+      IF v_key COLLATE utf8mb4_bin = 'allow_copy' THEN
         CALL _fail(CONCAT('option ', v_key, ' is not available in this version'));
-      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('epoch', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('epoch', 'uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
     END WHILE;
+  END IF;
+
+  -- Option list: LIST COLUMNS, one partition per id, no catch-all. Option pmax: false = no MAXVALUE partition.
+  CALL _option_bool(p_options, 'list', 0, FALSE, v_list_opt);
+  CALL _option_bool(p_options, 'pmax', 1, FALSE, v_haspmax);
+  IF v_list_opt THEN
+    IF v_type <> 'id' OR v_n <> 1 THEN
+      CALL _fail('option list needs an integer control column (id partitioning) and interval 1: one partition per id value');
+    END IF;
+    IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.pmax') AND v_haspmax = 1 THEN
+      CALL _fail('option pmax cannot be true with option list: a LIST layout has no catch-all partition');
+    END IF;
+    SET v_pm = 'list_columns', v_haspmax = 0;
   END IF;
 
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.premake') THEN
@@ -301,62 +342,149 @@ BEGIN
           CALL _fail('more than 8191 partitions would be created; use a later start_partition or a longer interval');
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_first + v_k * v_n)),
-                            ' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, '), ');
+                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_first + v_k * v_n, '), '),
+                               CONCAT(' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, '), ')));
         SET v_k = v_k + 1;
       END WHILE;
     END IF;
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
-                             partition_method, epoch, time_zone,
+                             partition_method, epoch, has_pmax, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order)
-    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_tz,
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
-    SET v_by = IF(v_pm = 'range_unix_timestamp',
-                  CONCAT('RANGE (', IF(v_coltype LIKE 'timestamp(%', 'FLOOR(UNIX_TIMESTAMP(', 'UNIX_TIMESTAMP('), _qi(v_col),
-                         IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')'),
-                  CONCAT('RANGE COLUMNS(', _qi(v_col), ')'));
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by, ' (', v_list,
-                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    SET v_by = CASE v_pm
+                 WHEN 'range_unix_timestamp' THEN
+                   CONCAT('RANGE (', IF(v_coltype LIKE 'timestamp(%', 'FLOOR(UNIX_TIMESTAMP(', 'UNIX_TIMESTAMP('), _qi(v_col),
+                          IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')')
+                 WHEN 'list_columns' THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
+                 ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by, ' (',
+                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)'),
+                          LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF NOT v_ok THEN
       DELETE FROM part_config WHERE id = v_id;
       CALL _fail(v_msg);
     END IF;
+    IF v_pm = 'range_columns_uuid7' THEN
+      -- The bounds must come back from information_schema as the instants that were written: how a BINARY
+      -- literal is rendered there depends on the server version. The table is empty, so undo is safe.
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+      IF v_badn = 0 THEN
+        -- the first bound must be the instant that was written
+        SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1
+                         AND UPPER(REGEXP_REPLACE(PARTITION_DESCRIPTION, '^(_binary )?(0[xX]|[xX]'')|''$', ''))
+                             <> SUBSTRING(_time_to_bound(_time_add(v_t_first, v_n, v_unit), v_pm, v_epoch, v_ctype), 3, 32));
+      END IF;
+      IF v_badn > 0 THEN
+        CALL _exec(v_id, 'create_parent', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
+        DELETE FROM part_config WHERE id = v_id;
+        CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
+    END IF;
   ELSE
     -- Already partitioned: adopt it if the layout is the one maintenance expects.
     IF v_has_start THEN
       CALL _fail('option start_partition cannot be used on a table that is already partitioned');
     END IF;
-    IF v_pm <> 'range_columns' THEN
-      CALL _fail(CONCAT('adopting a table that is already partitioned is not available in this version for ',
-                        IF(v_pm = 'range_unix_timestamp', 'TIMESTAMP columns', 'the epoch option'),
-                        '; create_partition needs an unpartitioned table'));
+    -- The expression, in a normal form: lower case, no backticks, no blanks.
+    SET v_ne = LOWER(REPLACE(REPLACE(REPLACE(REPLACE(v_expr, '`', ''), ' ', ''), CHAR(9), ''), CHAR(10), '')),
+        v_nc = LOWER(REPLACE(REPLACE(v_col, '`', ''), ' ', ''));
+    SET v_apm = NULL;
+    IF v_method = 'RANGE COLUMNS' AND v_ne = v_nc AND v_pm <> 'list_columns' AND v_pm <> 'range_unix_timestamp' THEN
+      -- range_columns (DATE, DATETIME, integer id), range_int_epoch (option epoch), range_columns_uuid7 (option uuid)
+      SET v_apm = v_pm;
+    ELSEIF v_method = 'RANGE' THEN
+      SET v_apm = CASE v_ne
+                    WHEN CONCAT('to_days(', v_nc, ')') THEN 'range_to_days'
+                    WHEN CONCAT('to_seconds(', v_nc, ')') THEN 'range_to_seconds'
+                    WHEN CONCAT('year(', v_nc, ')') THEN 'range_year'
+                    WHEN CONCAT('unix_timestamp(', v_nc, ')') THEN 'range_unix_timestamp'
+                    WHEN CONCAT('floor(unix_timestamp(', v_nc, '))') THEN 'range_unix_timestamp'
+                  END;
+    ELSEIF v_method = 'LIST COLUMNS' AND v_ne = v_nc AND v_pm = 'list_columns' THEN
+      SET v_apm = 'list_columns';
     END IF;
-    IF v_method <> 'RANGE COLUMNS' OR REPLACE(v_expr, '`', '') <> v_col THEN
-      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, '), found ', v_method, '(', v_expr, ')'));
+    IF v_apm IS NULL THEN
+      IF v_pm = 'list_columns' THEN
+        CALL _fail(CONCAT('option list needs a table partitioned by LIST COLUMNS(', v_col, '), found ', v_method));
+      ELSEIF v_method = 'LIST COLUMNS' AND v_ne = v_nc THEN
+        CALL _fail(CONCAT('a LIST COLUMNS(', v_col, ') table: use option list (id column, one id per partition) to adopt it'));
+      END IF;
+      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, ') or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(',
+                        v_col, ')), found ', v_method));
     END IF;
+    IF v_apm IN ('range_to_days', 'range_to_seconds', 'range_year') AND (v_pm <> 'range_columns' OR v_type <> 'time') THEN
+      CALL _fail('a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid');
+    END IF;
+    IF v_apm = 'range_unix_timestamp' AND v_pm <> 'range_unix_timestamp' THEN
+      CALL _fail(CONCAT('a UNIX_TIMESTAMP layout needs a TIMESTAMP column, ', p_column, ' is ', v_coltype));
+    END IF;
+    IF v_pm = 'range_unix_timestamp' AND v_apm <> 'range_unix_timestamp' THEN
+      CALL _fail(CONCAT('a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(', v_col, ')), found ', v_method));
+    END IF;
+    -- what the bounds of the layout can express
+    IF v_apm = 'range_to_days' AND v_unit IN ('MINUTE', 'HOUR') THEN
+      CALL _fail(CONCAT('interval ', v_norm, ' does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval'));
+    END IF;
+    IF v_apm = 'range_year' AND v_unit <> 'YEAR' THEN
+      CALL _fail(CONCAT('interval ', v_norm, ' does not fit a YEAR layout: its bounds are whole years; use an interval of years, e.g. ''1 year'''));
+    END IF;
+    SET v_pm = v_apm;
+    IF v_pm = 'list_columns' THEN
+      SET v_haspmax = 0;
+    END IF;
+
     SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
     SELECT PARTITION_NAME, PARTITION_DESCRIPTION INTO v_last_name, v_last_desc
       FROM information_schema.PARTITIONS
      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1;
-    IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
-      CALL _fail('last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other');
+    IF v_pm = 'list_columns' THEN
+      -- one integer per partition
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^-?[0-9]{1,18}$');
+      IF v_nparts < 1 OR v_badn > 0 THEN
+        CALL _fail('a LIST COLUMNS layout is adopted only when every partition holds exactly one integer value, VALUES IN (id)');
+      END IF;
+    ELSEIF v_haspmax THEN
+      IF v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE' THEN
+        CALL _fail('last partition must be pmax (MAXVALUE), after another one; with no pmax partition use option pmax false');
+      END IF;
+    ELSEIF v_nparts < 1 OR v_last_desc = 'MAXVALUE' THEN
+      CALL _fail('option pmax false: the table has a MAXVALUE partition; drop it first or leave pmax at its default');
+    END IF;
+    IF v_pm = 'range_columns_uuid7' THEN
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+      IF v_badn > 0 THEN
+        CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
     END IF;
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
+                             partition_method, epoch, has_pmax, time_zone,
                              partition_interval, offset_id, date_trunc_interval, premake, infinite_time_partitions,
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order)
-    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
+    VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
+            v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
