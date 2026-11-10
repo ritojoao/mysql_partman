@@ -104,7 +104,13 @@ run_version() {
           (UNHEX(CONCAT(LPAD(HEX(UNIX_TIMESTAMP('2026-11-10 12:00:00') * 1000), 12, '0'), '70008000000000000000'))),
           (UNHEX(CONCAT(LPAD(HEX(UNIX_TIMESTAMP('2026-11-12 12:00:00') * 1000), 12, '0'), '70008000000000000001')))"
   fi
-  do_sql "$v: maintenance before the upgrade" "$T0 CALL partman.run_maintenance()"
+  # 0.2.0 shipped a run_maintenance() that calls run_maintenance_table with three arguments while the procedure
+  # takes two (ERROR 1318); the two-argument call is what worked on that release.
+  if [[ "$v" == 0.2.0 ]]; then
+    do_sql "$v: maintenance before the upgrade" "$T0 CALL partman.run_maintenance_table(NULL, FALSE)"
+  else
+    do_sql "$v: maintenance before the upgrade" "$T0 CALL partman.run_maintenance()"
+  fi
 
   cfg_time=$(cfg t_time); cfg_id=$(cfg t_id); cfg_epoch=$(cfg t_epoch); cfg_uuid=$(cfg t_uuid)
   rows_id=$(q "SELECT COUNT(*) FROM tup.t_id")

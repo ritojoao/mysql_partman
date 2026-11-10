@@ -12,9 +12,9 @@ CREATE DATABASE tsf;
 CREATE TABLE tsf.t (id BIGINT NOT NULL AUTO_INCREMENT, created DATETIME NOT NULL, PRIMARY KEY (id, created));
 CALL partman.create_parent('tsf.t', 'created', 'time', '1 day', 2);
 
-DROP PROCEDURE IF EXISTS tsf_check;
+DROP PROCEDURE IF EXISTS tsf.tsf_check;
 DELIMITER $$
-CREATE PROCEDURE tsf_check()
+CREATE PROCEDURE tsf.tsf_check()
 BEGIN
   IF partman._server_flavor() = 'mysql' THEN
     SET @tsf_q = 'SET SESSION information_schema_stats_expiry = 77';
@@ -31,9 +31,9 @@ END$$
 DELIMITER ;
 
 SET @tsf_v = NULL;
-CALL tsf_check();
+CALL tsf.tsf_check();
 CALL tap.ok(@tsf_v = 77, 'run_maintenance leaves information_schema_stats_expiry as it was');
-DROP PROCEDURE tsf_check;
+DROP PROCEDURE tsf.tsf_check;
 
 DROP DATABASE tsf;
 CALL tap.ok(NOT EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'tsf'), 'schema dropped');
