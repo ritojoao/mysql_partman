@@ -1,0 +1,108 @@
+# Upgrading
+
+pg_partman upgrades with one `ALTER EXTENSION pg_partman UPDATE`. MySQL has no extension mechanism, so
+mysql_partman ships a helper that does the same three steps: detect the installed version, apply the update
+scripts in order, reinstall the routines from the dist file.
+
+## One command
+
+```bash
+bin/upgrade.sh -- -h db.example.com -u admin -p
+```
+
+Everything after `--` goes to the `mysql` client, so it carries your host, user and password prompt. The script
+never takes a password itself. Set `MPM_CLIENT` to use another client binary (default `mysql`).
+
+```bash
+bin/upgrade.sh --dry-run -- -h db.example.com -u admin -p    # list the files, apply nothing
+bin/upgrade.sh --dist dist/mysql_partman--0.7.0.sql --updates updates -- -u admin -p
+```
+
+What it does:
+
+1. Reads `SELECT partman.version()`. If schema `partman` does not exist it prints
+   `partman: not installed; load the dist file instead` and exits 2.
+2. Reads the target version from the dist file name (`dist/mysql_partman--X.Y.Z.sql`).
+3. Follows `updates/mysql_partman--<from>--<to>.sql` from the installed version to the target. A missing link
+   stops the run with a message before anything is applied. A newer installed version is refused.
+4. Applies each update script, stopping at the first error, then the dist file, and prints `upgraded X -> Y`.
+
+If the installed version already equals the target it prints `already at X` and still applies the dist file
+again. The routines use DROP IF EXISTS, so repeating it is safe.
+
+Run it against the primary only.
+
+## Manual path
+
+The same steps by hand. Apply the update scripts from your installed version upward, in this order, then the
+dist file:
+
+```bash
+mysql -u root -p < updates/mysql_partman--0.2.0--0.3.0.sql
+mysql -u root -p < updates/mysql_partman--0.3.0--0.4.0.sql    # empty placeholder
+mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
+mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
+mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
+mysql -u root -p < dist/mysql_partman--0.7.0.sql
+```
+
+Start at the file whose `<from>` is your installed version. Check the result with `SELECT partman.version();`.
+
+## The "older layout" error
+
+Loading the dist file on an old `part_config` fails with:
+
+```
+partman: part_config has an older layout; apply updates/mysql_partman--X--Y.sql first
+```
+
+It means a table change from that release step was skipped. Nothing was changed by the failed load. Apply the
+named update script (or run `bin/upgrade.sh`, which applies them all in order) and load the dist file again.
+
+## What the updates touch
+
+Update scripts run DDL on `partman.part_config` and `partman.part_log` only. They never alter a managed table or
+its partitions. Existing `part_config` rows keep their values and get defaults in new columns.
+
+## Pausing the event
+
+To keep maintenance from running in the middle of an upgrade:
+
+```sql
+ALTER EVENT partman.run_maintenance_event DISABLE;
+-- upgrade
+ALTER EVENT partman.run_maintenance_event ENABLE;
+```
+
+The dist file creates the event only if it does not exist, so a schedule or state you set is kept.
+
+## Builds with a definer
+
+If you installed a build made with `./build.sh --definer 'user@host'`, upgrade with a dist file built with the
+same definer, so routines keep the same owner:
+
+```bash
+./build.sh --definer 'partman_admin@%'
+bin/upgrade.sh --dist dist/mysql_partman--0.7.0.sql -- -u admin -p
+```
+
+Check the output file name before passing it to `--dist`.
+
+## Rollback
+
+- If no layout change happened between the two versions (no update script changed a table), reinstall the old
+  dist file. Routines are replaced; data is untouched.
+- If an update script changed `part_config` or `part_log`, the old routines will not match the new layout.
+  Restore schema `partman` from your backup, then load the old dist file.
+
+Take a backup of schema `partman` before upgrading:
+
+```bash
+mysqldump -u admin -p --databases partman --routines --events > partman-backup.sql
+```
+
+## Managed services
+
+On RDS, Aurora, Cloud SQL and similar services the account usually lacks some privileges and the event
+scheduler may be controlled by a parameter group. See [managed_services.md](managed_services.md) before
+upgrading there.
