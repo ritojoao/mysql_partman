@@ -26,6 +26,13 @@ to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_
 - Docs: migrating from hand-rolled partitioning (`docs/migrate_to_partman.md`).
 - `bin/release-check.sh`, `docs/release.md` and a tag-only `release.yml` workflow: release checklist and consistency
   check without a database.
+- `create_partition` option `dry_run`: validates, changes nothing, returns `alter_sql`, `partition_clause`, `gh_ost`,
+  `pt_osc` and `note`; a table with rows needs no `allow_copy`.
+- Fixed: dropped `CAST(... AS JSON)` from `dump_partitioned_table_definition` and `_batch_range` (now
+  `JSON_EXTRACT`/`JSON_MERGE_PATCH` on literals), so both routines can be created on MariaDB; MySQL output is
+  unchanged.
+- Docs: `docs/pg_partman_comparison.md` (pg_partman to mysql_partman map) and `docs/parity.md` (item-by-item parity
+  table).
 - Tests: functional upgrade test (tables created on each release fixture, 0.2.0 to 0.6.0, keep working after the
   update chain and the current install); odd identifiers end to end (quote, backslash, `LIKE` wildcards, reserved
   words, 64 characters, accents, space; a dot or a backtick in a name is a known limitation and is refused).

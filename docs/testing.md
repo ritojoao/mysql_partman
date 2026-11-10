@@ -230,6 +230,8 @@ File names mirror pg_partman where the case is the same.
 | `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | M4, done (4.6) |
 | `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | M4, done (4.6) |
 | `test-uuid-variants.sql` (17) | uuid v1 swapped `BINARY(16)` and v7 text: bounds, rows by time, maintenance, refusals, dump, UTC clock | 0.7.0 |
+| `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
+| `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |

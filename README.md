@@ -350,6 +350,7 @@ The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
 - [docs/cookbook.md](docs/cookbook.md): operational recipes (change interval, restore an archived partition, pause, failover, uninstall).
 - [docs/upgrading.md](docs/upgrading.md): upgrading with `bin/upgrade.sh`.
 - [docs/release.md](docs/release.md): release checklist and `bin/release-check.sh`.
+- [Coming from pg_partman](docs/pg_partman_comparison.md) and the [parity table](docs/parity.md).
 - [docs/migrate_to_partman.md](docs/migrate_to_partman.md): partitioning a table that already has data, and the way back.
 - [docs/architecture.md](docs/architecture.md): how the pieces fit and which DDL runs.
 - [docs/best_practices.md](docs/best_practices.md): MySQL partitioning practices behind the design.

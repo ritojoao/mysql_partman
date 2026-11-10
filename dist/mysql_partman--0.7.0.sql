@@ -675,7 +675,7 @@ BEGIN
   END IF;
 
   IF @partman_k IS NOT NULL THEN
-    SET p_upper = CAST(@partman_k AS JSON);
+    SET p_upper = JSON_EXTRACT(@partman_k, '$');
     CALL _key_literals(p_upper, p_isnum, v_lit);
     SET v_hi = CONCAT('(', p_pk, ') ', v_hop, ' (', v_lit, ')');
     SET p_where = IF(v_lo = '', v_hi, CONCAT(v_lo, ' AND ', v_hi));
@@ -840,7 +840,7 @@ DELIMITER $$
 --   p_min_premake  smallest accepted premake option (1 for create_partition, 0 for create_parent)
 CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                    IN p_interval VARCHAR(32), IN p_options JSON, IN p_min_premake INT)
-BEGIN
+main: BEGIN
   DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_coltype, v_tz VARCHAR(64);
@@ -866,6 +866,8 @@ BEGIN
   DECLARE v_n, v_rn, v_k, v_i, v_nk, v_nparts, v_offset, v_start_i, v_order BIGINT;
   DECLARE v_i_first, v_i_cur, v_i_ref, v_i_target BIGINT;
   DECLARE v_allow_copy TINYINT DEFAULT 0;
+  DECLARE v_dry TINYINT DEFAULT 0;
+  DECLARE v_clause LONGTEXT;
   DECLARE v_copy BOOL DEFAULT FALSE;
   DECLARE v_min_t, v_max_t DATETIME;
   DECLARE v_min_i, v_max_i BIGINT;
@@ -1059,7 +1061,7 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'text_format', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'dry_run', 'epoch','uuid', 'text_format', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
                            'partition_data_directory', 'datetime_string') THEN
@@ -1073,6 +1075,12 @@ BEGIN
   CALL _option_bool(p_options, 'list', 0, FALSE, v_list_opt);
   CALL _option_bool(p_options, 'pmax', 1, FALSE, v_haspmax);
   CALL _option_bool(p_options, 'allow_copy', 0, FALSE, v_allow_copy);
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.dry_run')
+     AND JSON_TYPE(JSON_EXTRACT(p_options, '$.dry_run')) <> 'BOOLEAN' THEN
+    CALL _fail('option dry_run must be true or false');
+  END IF;
+  -- dry_run: validate, return the ALTER and the online tool lines, change nothing
+  CALL _option_bool(p_options, 'dry_run', 0, FALSE, v_dry);
   IF v_list_opt THEN
     IF v_type <> 'id' OR v_n <> 1 THEN
       CALL _fail('option list needs an integer control column (id partitioning) and interval 1: one partition per id value');
@@ -1305,7 +1313,7 @@ BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     IF @partman_rows > 0 THEN
-      IF NOT v_allow_copy THEN
+      IF NOT v_allow_copy AND NOT v_dry THEN
         CALL _fail('table is not empty; option allow_copy accepts one blocking table copy');
       END IF;
       -- The partitions must cover the data: from the smallest to the largest value of the control column.
@@ -1398,10 +1406,22 @@ BEGIN
                           IF(v_coltype LIKE 'timestamp(%', '))', ')'), ')')
                  WHEN 'list_columns' THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
                  ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by,
+    SET v_clause = CONCAT('PARTITION BY ', v_by,
                        IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', COALESCE(v_sx, ''), ') SUBPARTITIONS ', v_sn)), ' (',
                        IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd)),
                           LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
+    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ', v_clause);
+    IF v_dry THEN
+      -- logged while the config row still exists (_log reads the table name from it), then the row goes
+      CALL _log(v_id, 'create_parent', 'dry_run', v_sql, NULL);
+      DELETE FROM part_config WHERE id = v_id;
+      SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+      SELECT v_sql AS alter_sql, v_clause AS partition_clause,
+             CONCAT('gh-ost --database=', v_schema, ' --table=', v_table, ' --alter=', QUOTE(v_clause), ' --execute') AS gh_ost,
+             CONCAT('pt-online-schema-change --alter ', QUOTE(v_clause), ' D=', v_schema, ',t=', v_table, ' --execute') AS pt_osc,
+             CAST(NULL AS CHAR) AS note;
+      LEAVE main;
+    END IF;
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF NOT v_ok THEN
@@ -1591,6 +1611,14 @@ BEGIN
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
             v_sm, v_sx, v_sn, v_dd, v_dts);
     SET v_id = LAST_INSERT_ID();
+    IF v_dry THEN
+      CALL _log(v_id, 'create_parent', 'dry_run', NULL, 'table would be adopted; no ALTER needed');
+      DELETE FROM part_config WHERE id = v_id;
+      SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+      SELECT CAST(NULL AS CHAR) AS alter_sql, CAST(NULL AS CHAR) AS partition_clause, CAST(NULL AS CHAR) AS gh_ost,
+             CAST(NULL AS CHAR) AS pt_osc, 'table would be adopted; no ALTER needed' AS note;
+      LEAVE main;
+    END IF;
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, NULL, FALSE);
     SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
@@ -3232,7 +3260,7 @@ BEGIN
                         ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
-  SELECT JSON_MERGE_PATCH(CAST('{}' AS JSON), JSON_OBJECT(
+  SELECT JSON_MERGE_PATCH('{}', JSON_OBJECT(
            'premake', GREATEST(premake, 1),
            'automatic_maintenance', automatic_maintenance,
            'infinite_time_partitions', infinite_time_partitions,
@@ -3242,8 +3270,8 @@ BEGIN
            'date_trunc_interval', date_trunc_interval,
            'epoch', IF(epoch = 'none' OR epoch LIKE 'text\_%', NULL, epoch),
            'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
-           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, CAST('false' AS JSON)),
-           'list', IF(partition_method = 'list_columns', CAST('true' AS JSON), NULL),
+           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, JSON_EXTRACT('false', '$')),
+           'list', IF(partition_method = 'list_columns', JSON_EXTRACT('true', '$'), NULL),
            'uuid', CASE partition_method WHEN 'range_columns_uuid7' THEN 'v7' WHEN 'range_columns_uuid7_text' THEN 'v7' WHEN 'range_columns_uuid1' THEN 'v1' END,
            'retention', retention,
            'retention_schema', retention_schema,

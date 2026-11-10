@@ -129,7 +129,7 @@ re-counted for this version.
 
 | item | status | note |
 |---|---|---|
-| `dry_run` option for `create_partition`, with gh-ost and pt-online-schema-change command lines | in progress | brief 04, not merged in this tree. The command lines will not be exercised by CI |
+| `dry_run` option for `create_partition`, with gh-ost and pt-online-schema-change command lines | partial | the option is tested (`test-create-partition-dry-run.sql`); the gh-ost and pt-osc command lines are printed but not exercised by CI |
 | `spirit` command line, `max_lag` pause | open | `sleep` between batches is the substitute (scope.md) |
 | Group Replication live test | open | no live test; scope.md lists the primary check as left for M7 |
 | MariaDB | open | groundwork only: harness, `_server_flavor`, `_server_version`, dynamic reads of MySQL-only variables; expected failures are listed in [mariadb.md](mariadb.md). Not supported yet |
