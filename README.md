@@ -3,7 +3,8 @@
 Partition management for MySQL, in the spirit of PostgreSQL's
 [pg_partman](https://github.com/pgpartman/pg_partman).
 
-Status: design phase, nothing usable yet.
+Status: first MVP cut. Pure SQL (stored procedures and one EVENT), tested on
+MySQL 8.0.39, 8.4 and the current `mysql:latest` image. Not used in production yet.
 
 ## Why
 
@@ -11,25 +12,168 @@ MySQL has native partitioning but no maintained tool to run it day to day.
 The usual answer is a stored procedure and an EVENT copied from a blog post.
 The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 
-## MVP scope
+## Install
 
-- `partman` schema with a `part_config` table, one row per managed table.
-- `create_parent()` for RANGE COLUMNS by date/datetime and by integer id.
-- Premake: keep N future partitions ahead of the data.
-- `run_maintenance()`, callable from the event scheduler or an external cron.
-- Retention: DROP old partitions, or EXCHANGE them into an archive table.
-- Keep the MAXVALUE catch-all partition empty, and alert and repair when rows land in it.
-- Maintenance log table and a dry-run mode.
-- Short `lock_wait_timeout` with retry around every ALTER.
-- Test matrix: MySQL 8.0, 8.4, 9.7 and MariaDB.
+```bash
+mysql -u root -p < sql/partman.sql
+```
 
-## Later
+This creates the `partman` schema with `part_config`, `part_log`, the procedures,
+and an hourly event. Running it again keeps the tables and replaces the routines.
+Remove everything with `DROP DATABASE partman;`.
 
-- Partition an existing table in batches (via gh-ost or pt-online-schema-change).
-- HASH subpartitions, LIST partitions.
-- `undo_partition()`.
-- Prometheus metrics.
-- Run only on the primary in a replication topology.
+The routines run as their definer (the user that installed them), so that user
+needs `ALTER`, `CREATE`, `DROP` and `SELECT` on the managed tables.
+
+## Usage
+
+### Put a table under management
+
+```sql
+CREATE TABLE app.events (
+  id         BIGINT NOT NULL AUTO_INCREMENT,
+  created_at DATETIME NOT NULL,
+  payload    JSON,
+  PRIMARY KEY (id, created_at)
+);
+
+CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
+```
+
+`create_parent(table, column, type, interval, premake)`:
+
+| argument | values |
+|---|---|
+| `table` | `'schema.table'`, always schema-qualified |
+| `column` | `DATE` or `DATETIME` for `time`, any integer type for `id` |
+| `type` | `'time'` or `'id'` |
+| `interval` | `'1 day'`, `'7 day'`, `'1 week'`, `'1 month'`, `'1 year'`, `daily`/`weekly`/`monthly`/`yearly`, or an integer such as `'1000000'` for `id` |
+| `premake` | partitions kept ahead of the current one; `NULL` means 4 |
+
+The table must be either:
+
+- empty and unpartitioned: it gets `PARTITION BY RANGE COLUMNS(column)` with the
+  current period, `premake` periods ahead and a `pmax` catch-all; or
+- already partitioned by `RANGE COLUMNS(column)` with
+  `PARTITION pmax VALUES LESS THAN (MAXVALUE)` last: the layout is adopted as is
+  and maintenance runs once to fill in the premake.
+
+The example above, on 2026-11-10, gives:
+
+```
+p20261110  VALUES LESS THAN ('2026-11-11 00:00:00')
+p20261111  ...
+p20261114  VALUES LESS THAN ('2026-11-15 00:00:00')
+pmax       VALUES LESS THAN (MAXVALUE)
+```
+
+Partition names come from the lower bound: `p20261110` (day, week), `p202611`
+(month), `p2026` (year), `p1000000` (id). Weeks start on Monday.
+
+### Run maintenance
+
+```sql
+CALL partman.run_maintenance();                          -- every table with automatic_maintenance = 1
+CALL partman.run_maintenance_table('app.events', FALSE); -- one table
+CALL partman.run_maintenance_table('app.events', TRUE);  -- dry run
+```
+
+For each table, maintenance:
+
+1. Checks that `pmax` is empty. Rows there are logged as an `alert`.
+2. Adds partitions by splitting `pmax` with one `REORGANIZE PARTITION`. While `pmax`
+   is empty this only touches metadata. For `time` the target is `premake` periods
+   past the one holding `NOW()`; for `id` it is `premake` intervals past the one
+   holding `MAX(column)`. If `pmax` had rows, the new partitions also cover them,
+   which moves those rows once.
+3. Applies retention, if set.
+
+A dry run writes every statement it would run to `part_log` with status `dry_run`
+and changes nothing. Runs are serialized with `GET_LOCK('partman.maintenance')`;
+a second concurrent run logs `skip` and returns. An error on one table is logged
+and the run moves on to the next.
+
+The installed event calls `run_maintenance()` every hour, but `event_scheduler`
+is off by default:
+
+```sql
+SET PERSIST event_scheduler = ON;
+```
+
+Or skip the event and call `run_maintenance()` from cron. On replicas, events
+replicated from the primary are disabled, so only the primary runs them.
+
+### Retention
+
+```sql
+-- drop partitions whose whole range is older than 90 days
+UPDATE partman.part_config SET retention = '90 day' WHERE table_schema = 'app' AND table_name = 'events';
+
+-- keep the data: EXCHANGE each expired partition into its own table, then drop the empty partition
+UPDATE partman.part_config
+   SET retention = '90 day', retention_keep_table = 1, retention_schema = 'archive'
+ WHERE table_schema = 'app' AND table_name = 'events';
+```
+
+A partition expires when its upper bound is at or below `NOW() - retention`
+(`time`) or `MAX(column) - retention` (`id`). The last partition before `pmax` is
+never dropped. Archive tables are named `<table>_<partition>` (for example
+`archive.events_p20260801`) in `retention_schema`, or in the table's own schema
+when it is `NULL`. If an archive table already exists, retention stops and logs
+an error instead of overwriting it.
+
+### Settings
+
+All per table, in `partman.part_config`:
+
+| column | default | meaning |
+|---|---|---|
+| `premake` | 4 | partitions kept ahead |
+| `retention` | `NULL` | same format as the interval; `NULL` keeps everything |
+| `retention_keep_table` | 0 | 1 = archive with EXCHANGE instead of dropping |
+| `retention_schema` | `NULL` | schema for archive tables |
+| `max_partitions_per_run` | 100 | refuse to add more than this in one run (guards against a far-future row in `pmax`) |
+| `lock_wait_timeout` | 5 | seconds, set for the session before each table's statements |
+| `lock_retries` | 3 | extra attempts after a lock wait timeout or deadlock |
+| `lock_retry_sleep` | 2 | seconds between attempts |
+| `automatic_maintenance` | 1 | 0 = skipped by `run_maintenance()` |
+
+### Monitoring
+
+Everything maintenance does lands in `partman.part_log`. Alert on `error` and
+`alert` rows:
+
+```sql
+SELECT logged_at, table_schema, table_name, action, status, message
+  FROM partman.part_log
+ WHERE status IN ('error', 'alert') AND logged_at > NOW() - INTERVAL 1 DAY;
+```
+
+| status | meaning |
+|---|---|
+| `ok` | statement ran |
+| `dry_run` | statement logged, not run |
+| `retry` | lock wait timeout or deadlock, will retry |
+| `error` | gave up; `message` has the errno |
+| `alert` | rows in `pmax`, or more partitions needed than `max_partitions_per_run` or 8192 |
+| `skip` | another run holds the maintenance lock |
+
+## Tests
+
+The suite needs Docker and starts one container per image, one at a time
+(about 900 MB each), named `mpm-<image>`, and removes it at the end:
+
+```bash
+tests/run.sh
+MPM_IMAGES="mysql:8.4" tests/run.sh
+```
+
+Each case creates tables, moves the clock with `SET timestamp` and inserts rows
+to simulate time passing, runs maintenance, and checks the layout in
+`information_schema.PARTITIONS`. Covered: daily time partitions, premake, DROP
+retention, rows in `pmax` (repair and the far-future guard), id partitions with
+EXCHANGE retention, dry run, adopting a monthly DATE layout, create_parent
+rejections, and lock wait retry against a held metadata lock.
 
 ## MySQL constraints the design works around
 
@@ -39,3 +183,20 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 - Partition ALTERs take a metadata lock.
 - At most 8192 partitions per table.
 - `event_scheduler` is off by default.
+- `RANGE COLUMNS` does not accept `TIMESTAMP`, so `time` needs `DATE` or `DATETIME`.
+
+## Known limits of this cut
+
+- Only empty tables can be partitioned. Existing data needs a manual migration.
+- `id` maintenance reads `MAX(column)`, so the column should lead an index.
+- Checking `pmax` runs `COUNT(*)` on it, which is cheap only while it stays empty.
+- `time` boundaries follow `NOW()` in the session time zone.
+
+## Later
+
+- Partition an existing table in batches (via gh-ost or pt-online-schema-change).
+- HASH subpartitions, LIST partitions.
+- `undo_partition()`.
+- Prometheus metrics.
+- Run only on the primary in a replication topology.
+- MariaDB in the test matrix.
