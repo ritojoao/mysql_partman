@@ -127,7 +127,7 @@ proc: BEGIN
   SET v_pmax_rows = 0, v_pmax_max = NULL;
   IF v_haspmax THEN
     SET @partman_rows = NULL, @partman_max = NULL;
-    SET @partman_q = CONCAT('SELECT COUNT(*), ', IF(v_pm = 'range_columns_uuid7', 'HEX(MAX(c))', 'MAX(c)'),
+    SET @partman_q = CONCAT('SELECT COUNT(*), ', IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), 'HEX(MAX(c))', 'MAX(c)'),
                             ' INTO @partman_rows, @partman_max FROM (SELECT ', v_qcol,
                             ' AS c FROM ', v_fq, ' PARTITION (pmax) LIMIT ', v_pmax_limit + 1, ') AS x');
     PREPARE partman_q FROM @partman_q;
@@ -155,8 +155,8 @@ proc: BEGIN
     ELSE
       -- Premake from the newest row; an empty table gets nothing new.
       SET @partman_max = NULL;
-      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', 'HEX(MAX(', 'MAX('), v_qcol,
-                              IF(v_pm = 'range_columns_uuid7', '))', ')'), ' INTO @partman_max FROM ', v_fq);
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), 'HEX(MAX(', 'MAX('), v_qcol,
+                              IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), '))', ')'), ' INTO @partman_max FROM ', v_fq);
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;

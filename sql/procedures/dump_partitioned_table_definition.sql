@@ -79,7 +79,7 @@ BEGIN
            'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
            'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, CAST('false' AS JSON)),
            'list', IF(partition_method = 'list_columns', CAST('true' AS JSON), NULL),
-           'uuid', IF(partition_method = 'range_columns_uuid7', 'v7', NULL),
+           'uuid', CASE partition_method WHEN 'range_columns_uuid7' THEN 'v7' WHEN 'range_columns_uuid7_text' THEN 'v7' WHEN 'range_columns_uuid1' THEN 'v1' END,
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,

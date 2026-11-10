@@ -19,6 +19,7 @@ BEGIN
   DECLARE v_apm VARCHAR(32);
   DECLARE v_ne, v_nc VARCHAR(400);
   DECLARE v_uuid VARCHAR(8);
+  DECLARE v_collation VARCHAR(64);
   DECLARE v_haspmax, v_list_opt TINYINT DEFAULT 1;
   DECLARE v_badn BIGINT;
   DECLARE v_epoch VARCHAR(16) DEFAULT 'none';
@@ -118,10 +119,10 @@ BEGIN
   -- Option uuid: a BINARY(16) column that holds UUIDv7 values. It decides the type too.
   IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.uuid') THEN
     SET v_val = JSON_EXTRACT(p_options, '$.uuid'), v_jt = JSON_TYPE(v_val);
-    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin = 'v7' THEN
-      SET v_uuid = 'v7';
+    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin IN ('v7', 'v1') THEN
+      SET v_uuid = JSON_UNQUOTE(v_val);
     ELSEIF v_jt <> 'NULL' THEN
-      CALL _fail('option uuid must be "v7" (the only UUID version supported)');
+      CALL _fail('option uuid must be "v7" or "v1"');
     END IF;
   END IF;
   IF v_uuid IS NOT NULL AND v_epoch <> 'none' THEN
@@ -130,14 +131,31 @@ BEGIN
   IF v_tf IS NOT NULL AND v_uuid IS NOT NULL THEN
     CALL _fail('options text_format, epoch and uuid are exclusive');
   END IF;
-  IF v_uuid IS NOT NULL AND NOT (v_ctype = 'binary' AND v_coltype = 'binary(16)') THEN
+  IF v_uuid IS NOT NULL AND v_ctype IN ('char', 'varchar') THEN
+    -- text layout: only v7, in lowercase canonical form (36 characters), on a case-insensitive collation
+    IF v_uuid = 'v1' THEN
+      CALL _fail('uuid v1 is only supported as BINARY(16) from UUID_TO_BIN(UUID(), 1)');
+    END IF;
+    SET v_tlen = (SELECT MAX(CHARACTER_MAXIMUM_LENGTH) FROM information_schema.COLUMNS
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column);
+    IF v_tlen < 36 THEN
+      CALL _fail(CONCAT('option uuid needs a BINARY(16) column or a CHAR/VARCHAR of 36 characters or more, ', p_column, ' is ', v_coltype));
+    END IF;
+    SET v_collation = (SELECT MAX(COLLATION_NAME) FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column);
+    IF v_collation LIKE '%\_bin' OR v_collation LIKE '%\_cs' THEN
+      CALL _fail('uuid v7 on a text column needs a case-insensitive collation');
+    END IF;
+  ELSEIF v_uuid IS NOT NULL AND NOT (v_ctype = 'binary' AND v_coltype = 'binary(16)') THEN
     CALL _fail(CONCAT('option uuid needs a BINARY(16) column, ', p_column, ' is ', v_coltype));
   END IF;
 
   -- The partition type follows from the column type.
   IF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
-    SET v_type = 'time', v_pm = 'range_columns_uuid7';
+    SET v_type = 'time',
+        v_pm = IF(v_ctype IN ('char', 'varchar'), 'range_columns_uuid7_text',
+                  IF(v_uuid = 'v1', 'range_columns_uuid1', 'range_columns_uuid7'));
   ELSEIF v_tf IS NOT NULL THEN
     -- plain RANGE COLUMNS on the string; the key text_<format> goes in part_config.epoch (see _text_format)
     IF v_ctype NOT IN ('char', 'varchar') THEN
@@ -462,12 +480,18 @@ BEGIN
       -- The partitions must cover the data: from the smallest to the largest value of the control column.
       SET v_copy = TRUE, v_qcol = _qi(v_col), v_min_t = NULL, v_max_t = NULL, v_min_i = NULL, v_max_i = NULL;
       SET @partman_min = NULL, @partman_max = NULL;
-      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', CONCAT('HEX(MIN(', v_qcol, ')), HEX(MAX(', v_qcol, '))'),
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MIN(', v_qcol, ')), HEX(MAX(', v_qcol, '))'),
                                             CONCAT('MIN(', v_qcol, '), MAX(', v_qcol, ')')),
                               ' INTO @partman_min, @partman_max FROM ', v_fq);
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
+      IF v_pm = 'range_columns_uuid1' AND (LEFT(@partman_min, 1) <> '1' OR LEFT(@partman_max, 1) <> '1') THEN
+        CALL _fail('rows do not look like UUID_TO_BIN(UUID(), 1): the time-swapped v1 layout is required');
+      END IF;
+      IF v_pm = 'range_columns_uuid7_text' AND SUBSTRING(@partman_min, 15, 1) <> '7' THEN
+        CALL _fail('rows do not look like UUIDv7 text: the version digit 7 is expected at position 15');
+      END IF;
       IF v_type = 'time' THEN
         SET v_min_t = _value_to_time(CAST(@partman_min AS CHAR), v_pm, v_epoch),
             v_max_t = _value_to_time(CAST(@partman_max AS CHAR), v_pm, v_epoch);
@@ -553,7 +577,7 @@ BEGIN
       DELETE FROM part_config WHERE id = v_id;
       CALL _fail(v_msg);
     END IF;
-    IF v_pm = 'range_columns_uuid7' THEN
+    IF v_pm IN ('range_columns_uuid7', 'range_columns_uuid1') THEN
       -- The bounds must come back from information_schema as the instants that were written: how a BINARY
       -- literal is rendered there depends on the server version. The table is empty, so undo is safe.
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
@@ -674,13 +698,40 @@ BEGIN
     ELSEIF v_nparts < 1 OR v_last_desc = 'MAXVALUE' THEN
       CALL _fail('option pmax false: the table has a MAXVALUE partition; drop it first or leave pmax at its default');
     END IF;
-    IF v_pm = 'range_columns_uuid7' THEN
+    IF v_pm IN ('range_columns_uuid7', 'range_columns_uuid1') THEN
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
                        AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
       IF v_badn > 0 THEN
         CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
+    END IF;
+    IF v_pm = 'range_columns_uuid7_text' THEN
+      SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^''[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{23}''$');
+      IF v_badn > 0 THEN
+        CALL _fail('existing bounds do not look like UUID text (xxxxxxxx-xxxx-0000-0000-000000000000)');
+      END IF;
+    END IF;
+    -- rows already in the table must have the layout the bounds assume
+    IF v_pm IN ('range_columns_uuid1', 'range_columns_uuid7_text') THEN
+      SET @partman_min = NULL, @partman_max = NULL;
+      SET v_qcol = _qi(v_col);
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid1', CONCAT('HEX(MIN(', v_qcol, ')), HEX(MAX(', v_qcol, '))'),
+                                            CONCAT('MIN(', v_qcol, '), MAX(', v_qcol, ')')),
+                              ' INTO @partman_min, @partman_max FROM ', v_fq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      IF v_pm = 'range_columns_uuid1' AND @partman_min IS NOT NULL
+         AND (LEFT(@partman_min, 1) <> '1' OR LEFT(@partman_max, 1) <> '1') THEN
+        CALL _fail('rows do not look like UUID_TO_BIN(UUID(), 1): the time-swapped v1 layout is required');
+      END IF;
+      IF v_pm = 'range_columns_uuid7_text' AND @partman_min IS NOT NULL AND SUBSTRING(@partman_min, 15, 1) <> '7' THEN
+        CALL _fail('rows do not look like UUIDv7 text: the version digit 7 is expected at position 15');
       END IF;
     END IF;
     IF v_pm = 'range_columns_text' THEN

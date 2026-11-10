@@ -119,7 +119,7 @@ BEGIN
         v_src_fq = CONCAT(_qi(v_src_schema), '.', _qi(v_src_table));
     CALL _pk_columns(v_src_schema, v_src_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
     CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_cols);
-    SET v_ctrl_expr = IF(v_pm = 'range_columns_uuid7', CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
+    SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   ELSEIF NOT v_haspmax THEN
     CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
   END IF;
@@ -205,14 +205,14 @@ BEGIN
     SET v_prev = NULL;
     drain: LOOP
       SET @partman_cmax = NULL;
-      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', CONCAT('HEX(', v_qcol, ')'), v_qcol),
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(', v_qcol, ')'), v_qcol),
                               ' INTO @partman_cmax FROM ', v_fq, ' PARTITION (pmax) ORDER BY ', v_qcol,
                               ' LIMIT 1 OFFSET ', v_size - 1);
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
       IF @partman_cmax IS NULL THEN
-        SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')')),
+        SET @partman_q = CONCAT('SELECT ', IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')')),
                                 ' INTO @partman_cmax FROM ', v_fq, ' PARTITION (pmax)');
         PREPARE partman_q FROM @partman_q;
         EXECUTE partman_q;

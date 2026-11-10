@@ -10,7 +10,7 @@ DELIMITER $$
 --   list_columns (one id per partition): lower_i is the value and upper_i the value + 1
 --   lower_t/upper_t come from _bound_to_time: local time (session time zone, which the caller sets to the
 --   table's with _tz_enter) for range_columns, range_unix_timestamp, range_to_days, range_to_seconds and range_year,
---   UTC for range_int_epoch and range_columns_uuid7
+--   UTC for range_int_epoch, range_columns_uuid7, range_columns_uuid1 and range_columns_uuid7_text
 --   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
 --   time table (also TIMESTAMP and epoch tables, not their integers), integers for id
 --   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0

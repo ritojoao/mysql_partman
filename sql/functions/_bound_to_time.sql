@@ -15,6 +15,11 @@ DELIMITER $$
 --   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
 --                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
 --                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
+--   range_columns_uuid1    the smallest time-swapped v1 UUID (UUID_TO_BIN(u, 1)) of the boundary instant, rendered as
+--                          for uuid7: hex digit 1 is the version, the next 15 are the 100 ns intervals since
+--                          1582-10-15 (UTC, cut to whole seconds)
+--   range_columns_uuid7_text  '019b...-xxxx-0000-0000-000000000000' (with the quotes): the lowercase v7 text, the
+--                          first 12 hex digits are the milliseconds since 1970-01-01 00:00:00 UTC
 --   range_columns_text     '2026-11-10 00:00:00' and the like (with the quotes): a string in the format that
 --                          _text_format gives for the key in p_epoch (text_<format>), the session time zone
 -- Inverse of _time_to_bound.
@@ -38,6 +43,15 @@ RETURN CASE
   WHEN p_method = 'range_columns_uuid7' THEN
     TIMESTAMPADD(SECOND,
                  CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
+                 CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_uuid1' THEN
+    TIMESTAMPADD(SECOND,
+                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 2, 15), 16, 10) AS UNSIGNED) DIV 10000000 - 12219292800,
+                 CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_uuid7_text' THEN
+    TIMESTAMPADD(SECOND,
+                 CAST(CONV(CONCAT(SUBSTRING_INDEX(TRIM(BOTH '''' FROM p_desc), '-', 1),
+                                  SUBSTRING(SUBSTRING_INDEX(TRIM(BOTH '''' FROM p_desc), '-', 2), 10, 4)), 16, 10) AS UNSIGNED) DIV 1000,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_text' THEN
     STR_TO_DATE(TRIM(BOTH '''' FROM p_desc), _text_format(p_epoch))

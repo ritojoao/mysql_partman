@@ -14,6 +14,12 @@ RETURN CASE
     TIMESTAMPADD(SECOND, CAST(p_val AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid7' THEN
     TIMESTAMPADD(SECOND, CAST(CONV(LEFT(p_val, 12), 16, 10) AS UNSIGNED) DIV 1000, CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_uuid1' THEN
+    TIMESTAMPADD(SECOND, CAST(CONV(SUBSTRING(p_val, 2, 15), 16, 10) AS UNSIGNED) DIV 10000000 - 12219292800,
+                 CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_uuid7_text' THEN
+    TIMESTAMPADD(SECOND, CAST(CONV(CONCAT(SUBSTRING(p_val, 1, 8), SUBSTRING(p_val, 10, 4)), 16, 10) AS UNSIGNED) DIV 1000,
+                 CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_text' THEN STR_TO_DATE(p_val, _text_format(p_epoch))
   ELSE CAST(LEFT(p_val, 19) AS DATETIME)
 END$$

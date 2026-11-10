@@ -143,7 +143,7 @@ Options:
 | `maintenance_order` | NULL | integer or `null`; lower runs first, NULL last, ties by schema and table name |
 | `pmax` | true | false (*since 0.5.0*): no catch-all partition; the layout is grown with `ADD PARTITION` and an insert beyond the last partition fails; see [Layouts without pmax](#layouts-without-pmax). `part_config.has_pmax` records it |
 | `list` | false | `true` (*since 0.5.0*), id columns with interval `'1'` only: `LIST COLUMNS(col)`, one partition per id value, no catch-all; see [LIST layouts](#list-layouts). Cannot be combined with `"pmax": true` |
-| `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). The only accepted value is `"v7"`; not with `epoch` or `list` |
+| `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). `"v1"` (*since 0.7.0*) takes a `BINARY(16)` from `UUID_TO_BIN(UUID(), 1)`, and `"v7"` also takes a `CHAR`/`VARCHAR` of 36 or more characters; see [UUID v1 (swapped) and v7 as text](#uuid-v1-swapped-and-v7-as-text). Not with `epoch` or `list` |
 | `text_format` | none | `"datetime"`, `"date"`, `"compact"`, `"iso8601"` or `"yyyymmdd"` (*since 0.7.0*): a `CHAR`/`VARCHAR` column holds a time as fixed-width text; see [Text time columns](#text-time-columns). Not with `epoch` or `uuid` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
@@ -192,6 +192,8 @@ detected from the table and stored in `part_config.partition_method`:
 | `RANGE (TO_SECONDS(col))` | `range_to_seconds` | `DATE`, `DATETIME` | any (also hours and minutes) |
 | `RANGE (YEAR(col))` | `range_year` | `DATE`, `DATETIME` | whole years (`'1 year'`, `'2 year'`) |
 | `RANGE COLUMNS(col)` with `BINARY` bounds and option `uuid` | `range_columns_uuid7` | `BINARY(16)` | any |
+| `RANGE COLUMNS(col)` with `BINARY` bounds and option `uuid` `"v1"` | `range_columns_uuid1` | `BINARY(16)` | any |
+| `RANGE COLUMNS(col)` with string bounds and option `uuid` `"v7"` | `range_columns_uuid7_text` | `CHAR`, `VARCHAR` | any |
 | `RANGE COLUMNS(col)` with string bounds and option `text_format` | `range_columns_text` | `CHAR`, `VARCHAR` | any the format allows; every bound must be a string of that format |
 | `LIST COLUMNS(col)`, one value per partition, and option `list` | `list_columns` | integer | `'1'` |
 
@@ -267,8 +269,30 @@ the manual procedures work as for `DATETIME`; `p_until` is a UTC date-time. `pma
   they do not come back as the instants that were written, removes the partitioning it just created and
   raises `partman: uuid7 control columns are not supported on this server version`. Nothing is registered.
   It works on 8.0.39, 8.4 and the current latest image in the test suite.
-- A `CHAR(36)` column, UUID versions other than 7 and a `BINARY(16)` column without the option are refused.
+- UUID versions other than 7 and 1, and a `BINARY(16)` column without the option, are refused.
 - Experimental means the layout may change in a later 0.x release; keep it for tables you can rebuild.
+
+#### UUID v1 (swapped) and v7 as text
+
+Two more layouts, both `RANGE COLUMNS(col)` by time in UTC, with the same naming, premake, retention and repair
+as the `BINARY(16)` v7 above:
+
+| Option | Column | `partition_method` | Bound |
+|---|---|---|---|
+| `"uuid": "v7"` | `BINARY(16)` | `range_columns_uuid7` | `X'...'`, the milliseconds then zeros |
+| `"uuid": "v7"` | `CHAR`/`VARCHAR`, 36 characters or more | `range_columns_uuid7_text` | `'xxxxxxxx-xxxx-0000-0000-000000000000'`, the lowercase hex of the milliseconds first |
+| `"uuid": "v1"` | `BINARY(16)` | `range_columns_uuid1` | `X'1...'`, `1` then the 15 hex digits of the count of 100 ns intervals since 1582-10-15, then zeros |
+
+- **v1 needs the swap**: the values must come from `UUID_TO_BIN(UUID(), 1)`. MySQL's `UUID()` is a v1 UUID, and the
+  swap flag moves the time to the front so the values sort by time. Without the flag the time is scattered and no
+  RANGE layout fits. When the table already holds rows, the first hex digit of `HEX(MIN(col))` and `HEX(MAX(col))`
+  must be `1`, otherwise `create_partition` fails with `rows do not look like UUID_TO_BIN(UUID(), 1): the
+  time-swapped v1 layout is required`. Node and clock-sequence bits are ignored. v1 on a text column is refused.
+- **v7 text** must be lowercase canonical text (`019b...-....-7...-....-............`). The column collation must be
+  case-insensitive (not `_bin`, not `_cs`), otherwise mixed-case hex sorts wrong:
+  `uuid v7 on a text column needs a case-insensitive collation`. Rows are checked the same way: character 15 of the
+  smallest value must be `7`.
+- Bounds have a precision of 1 second, which is fine because the smallest interval is one second.
 
 ### TIMESTAMP columns and time zones
 
@@ -805,7 +829,7 @@ One row per managed table.
 | `control_column` | VARCHAR(64) | | 0.1.0 | |
 | `control_type` | VARCHAR(64) | | 0.1.0 | `DATA_TYPE` of the column at registration (`datetime`, `timestamp`, `bigint`) |
 | `partition_type` | ENUM('time','id') | | 0.1.0 | |
-| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `list_columns` |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `list_columns` |
 | `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
 | `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch` |
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
@@ -880,7 +904,7 @@ is_pmax`. Bounds are text, never quoted. The format depends on the table:
 | `range_columns`, `DATE` column | `'YYYY-MM-DD'` |
 | `range_to_days`, `range_to_seconds`, `range_year` | `'YYYY-MM-DD hh:mm:ss'`, built with `DATE_FORMAT` from the integer bound (a `DATE` column also shows `00:00:00`) |
 | `range_unix_timestamp` (`TIMESTAMP`) | `'YYYY-MM-DD hh:mm:ss'` in the zone of the table (`part_config.time_zone`), converted from the session zone with `CONVERT_TZ`; a named zone needs the time zone tables |
-| `range_int_epoch`, `range_columns_uuid7` | `'YYYY-MM-DD hh:mm:ss'` in UTC, not the integer or the `BINARY` value that is stored |
+| `range_int_epoch`, `range_columns_uuid7`, `range_columns_uuid1`, `range_columns_uuid7_text` | `'YYYY-MM-DD hh:mm:ss'` in UTC, not the integer or the `BINARY` value that is stored |
 | id (`range_columns` on an integer) | the integer |
 | `list_columns` | `lower_bound` is the id and `upper_bound` is the id + 1 |
 
