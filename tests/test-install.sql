@@ -1,0 +1,13 @@
+-- Objects installed by dist/mysql_partman--<version>.sql.
+-- Reinstall idempotency is checked by tests/run.sh (it installs twice).
+CALL tap.plan(4);
+
+CALL tap.query_is('SELECT CONCAT(EVENT_NAME, '' '', INTERVAL_VALUE, '' '', INTERVAL_FIELD)
+                     FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ''partman''',
+                  'run_maintenance_event 1 HOUR', 'event installed');
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ''partman''',
+                  '15', 'routines');
+CALL tap.query_is('SELECT partman.version()', '0.2.0', 'version');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_settings', '5', 'settings seeded');
+
+CALL tap.finish();

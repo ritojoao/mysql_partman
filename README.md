@@ -171,12 +171,13 @@ tests/run.sh
 MPM_IMAGES="mysql:8.4" tests/run.sh
 ```
 
-Each case creates tables, moves the clock with `SET timestamp` and inserts rows
-to simulate time passing, runs maintenance, and checks the layout in
-`information_schema.PARTITIONS`. Covered: daily time partitions, premake, DROP
-retention, rows in `pmax` (repair and the far-future guard), id partitions with
-EXCHANGE retention, dry run, adopting a monthly DATE layout, create_parent
-rejections, and lock wait retry against a held metadata lock.
+Tests are TAP files written in SQL on a small library (`tests/tap/tap.sql`):
+`tests/test-*.sql` run in one session with the clock fixed by `tap.set_now`, and
+`tests/shell/test-*.sh` cover cases that need a second session (lock retry).
+`MPM_TESTS="tests/test-time-*.sql"` picks files. Covered: daily time partitions,
+premake, DROP retention, rows in `pmax`, id partitions with EXCHANGE retention,
+dry run, adopting a monthly DATE layout, create_parent rejections, settings and
+lock wait retry. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around
 
