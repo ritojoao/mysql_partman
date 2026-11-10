@@ -50,6 +50,8 @@ BEGIN
   DECLARE v_sm VARCHAR(8);
   DECLARE v_sx, v_dd VARCHAR(255);
   DECLARE v_dts VARCHAR(32);
+  DECLARE v_tf VARCHAR(16);
+  DECLARE v_tw, v_tlen BIGINT;
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
@@ -97,6 +99,18 @@ BEGIN
       CALL _fail('option epoch must be one of none, seconds, milliseconds, microseconds, nanoseconds');
     END IF;
   END IF;
+  -- Option text_format: a CHAR or VARCHAR column that holds a time as fixed-width text. It decides the type too.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.text_format') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.text_format'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' AND JSON_UNQUOTE(v_val) COLLATE utf8mb4_bin IN ('datetime', 'date', 'compact', 'iso8601', 'yyyymmdd') THEN
+      SET v_tf = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option text_format must be one of datetime, date, compact, iso8601, yyyymmdd');
+    END IF;
+  END IF;
+  IF v_tf IS NOT NULL AND v_epoch <> 'none' THEN
+    CALL _fail('options text_format, epoch and uuid are exclusive');
+  END IF;
   IF v_epoch <> 'none' AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
     CALL _fail(CONCAT('option epoch needs an integer column, ', p_column, ' is ', v_ctype));
   END IF;
@@ -113,6 +127,9 @@ BEGIN
   IF v_uuid IS NOT NULL AND v_epoch <> 'none' THEN
     CALL _fail('options uuid and epoch cannot be used together');
   END IF;
+  IF v_tf IS NOT NULL AND v_uuid IS NOT NULL THEN
+    CALL _fail('options text_format, epoch and uuid are exclusive');
+  END IF;
   IF v_uuid IS NOT NULL AND NOT (v_ctype = 'binary' AND v_coltype = 'binary(16)') THEN
     CALL _fail(CONCAT('option uuid needs a BINARY(16) column, ', p_column, ' is ', v_coltype));
   END IF;
@@ -121,6 +138,18 @@ BEGIN
   IF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
     SET v_type = 'time', v_pm = 'range_columns_uuid7';
+  ELSEIF v_tf IS NOT NULL THEN
+    -- plain RANGE COLUMNS on the string; the key text_<format> goes in part_config.epoch (see _text_format)
+    IF v_ctype NOT IN ('char', 'varchar') THEN
+      CALL _fail('option text_format needs a CHAR or VARCHAR column');
+    END IF;
+    SET v_tw = CASE v_tf WHEN 'datetime' THEN 19 WHEN 'date' THEN 10 WHEN 'compact' THEN 14 WHEN 'iso8601' THEN 19 ELSE 8 END;
+    SET v_tlen = (SELECT MAX(CHARACTER_MAXIMUM_LENGTH) FROM information_schema.COLUMNS
+                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND COLUMN_NAME = p_column);
+    IF v_tlen < v_tw THEN
+      CALL _fail(CONCAT('column is shorter than text_format ', v_tf));
+    END IF;
+    SET v_type = 'time', v_pm = 'range_columns_text', v_epoch = CONCAT('text_', v_tf);
   ELSEIF v_epoch <> 'none' THEN
     SET v_type = 'time', v_pm = 'range_int_epoch';
     -- every value up to the year 2100 must fit the column
@@ -154,7 +183,7 @@ BEGIN
     CALL _fail('id partitioning needs an integer column');
   END IF;
   IF v_type IS NULL THEN
-    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use a DATE, DATETIME or TIMESTAMP column, integer, or BINARY(16) with uuid'));
+    CALL _fail(CONCAT('column type ', v_ctype, ' is not supported: use DATE, DATETIME or TIMESTAMP, integer, uuid, or CHAR/VARCHAR text_format'));
   END IF;
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
@@ -162,6 +191,9 @@ BEGIN
   IF v_type = 'time' AND v_unit IN ('SECOND', 'MINUTE', 'HOUR') THEN
     IF v_ctype = 'date' THEN
       CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
+    END IF;
+    IF v_tf IN ('date', 'yyyymmdd') THEN
+      CALL _fail(CONCAT('text_format ', v_tf, ' cannot be partitioned by ', LOWER(v_unit), 's; use datetime, compact or iso8601'));
     END IF;
     IF v_unit = 'SECOND' THEN
       IF 86400 MOD v_n <> 0 THEN
@@ -180,7 +212,7 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'text_format', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
                            'partition_data_directory', 'datetime_string') THEN
@@ -649,6 +681,19 @@ BEGIN
                        AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
       IF v_badn > 0 THEN
         CALL _fail('uuid7 control columns are not supported on this server version');
+      END IF;
+    END IF;
+    IF v_pm = 'range_columns_text' THEN
+      -- every existing bound must be a string of exactly that format (fixed width, zero padded): it parses and
+      -- formats back to itself. MAXVALUE is the catch-all.
+      SELECT COUNT(*), MIN(PARTITION_DESCRIPTION) INTO v_badn, v_txt
+        FROM information_schema.PARTITIONS
+       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+         AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+         AND COALESCE(DATE_FORMAT(STR_TO_DATE(TRIM(BOTH '''' FROM PARTITION_DESCRIPTION), _text_format(v_epoch)), _text_format(v_epoch))
+                      <> TRIM(BOTH '''' FROM PARTITION_DESCRIPTION), TRUE);
+      IF v_badn > 0 THEN
+        CALL _fail(CONCAT('existing bound ', LEFT(v_txt, 30), ' does not match text_format ', v_tf));
       END IF;
     END IF;
 

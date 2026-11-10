@@ -15,6 +15,8 @@ DELIMITER $$
 --   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
 --                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
 --                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
+--   range_columns_text     '2026-11-10 00:00:00' and the like (with the quotes): a string in the format that
+--                          _text_format gives for the key in p_epoch (text_<format>), the session time zone
 -- Inverse of _time_to_bound.
 CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
@@ -37,6 +39,8 @@ RETURN CASE
     TIMESTAMPADD(SECOND,
                  CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
+  WHEN p_method = 'range_columns_text' THEN
+    STR_TO_DATE(TRIM(BOTH '''' FROM p_desc), _text_format(p_epoch))
   ELSE CAST(TRIM(BOTH '''' FROM p_desc) AS DATETIME)
 END$$
 

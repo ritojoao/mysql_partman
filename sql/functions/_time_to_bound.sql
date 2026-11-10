@@ -10,6 +10,7 @@ DELIMITER $$
 --   range_to_days          TO_DAYS(p_t), range_to_seconds TO_SECONDS(p_t), range_year YEAR(p_t)
 --   range_columns_uuid7    X'<12 hex digits of the milliseconds since 1970-01-01 00:00:00 UTC, 20 zeros>':
 --                          the smallest UUID of the instant p_t (UTC)
+--   range_columns_text     QUOTE(DATE_FORMAT(p_t, _text_format(p_epoch))): a quoted string, session time zone
 CREATE FUNCTION _time_to_bound(p_t DATETIME, p_method VARCHAR(32), p_epoch VARCHAR(16), p_ctype VARCHAR(16))
   RETURNS VARCHAR(40)
   NOT DETERMINISTIC NO SQL
@@ -33,6 +34,8 @@ BEGIN
   ELSEIF p_method = 'range_columns_uuid7' THEN
     RETURN CONCAT('X''', LPAD(HEX(TIMESTAMPDIFF(SECOND, CAST('1970-01-01 00:00:00' AS DATETIME), p_t) * 1000), 12, '0'),
                   REPEAT('0', 20), '''');
+  ELSEIF p_method = 'range_columns_text' THEN
+    RETURN QUOTE(DATE_FORMAT(p_t, _text_format(p_epoch)));
   END IF;
   RETURN _time_literal(p_t, p_ctype);
 END$$

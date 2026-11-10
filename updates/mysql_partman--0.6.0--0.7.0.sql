@@ -40,3 +40,9 @@ ALTER TABLE part_config
 -- one installed before that fix does not.
 ALTER TABLE part_log
   MODIFY COLUMN status VARCHAR(16) NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip, skipped';
+
+-- Option text_format: range_columns_text is a new partition_method, and epoch carries the key text_<format>.
+-- Comments only (no layout change).
+ALTER TABLE part_config
+  MODIFY COLUMN partition_method VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_text, list_columns',
+  MODIFY COLUMN epoch VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds; text_<format> for range_columns_text';

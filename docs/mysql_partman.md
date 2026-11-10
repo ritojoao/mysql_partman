@@ -144,6 +144,7 @@ Options:
 | `pmax` | true | false (*since 0.5.0*): no catch-all partition; the layout is grown with `ADD PARTITION` and an insert beyond the last partition fails; see [Layouts without pmax](#layouts-without-pmax). `part_config.has_pmax` records it |
 | `list` | false | `true` (*since 0.5.0*), id columns with interval `'1'` only: `LIST COLUMNS(col)`, one partition per id value, no catch-all; see [LIST layouts](#list-layouts). Cannot be combined with `"pmax": true` |
 | `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). The only accepted value is `"v7"`; not with `epoch` or `list` |
+| `text_format` | none | `"datetime"`, `"date"`, `"compact"`, `"iso8601"` or `"yyyymmdd"` (*since 0.7.0*): a `CHAR`/`VARCHAR` column holds a time as fixed-width text; see [Text time columns](#text-time-columns). Not with `epoch` or `uuid` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
@@ -171,6 +172,7 @@ The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
 | integer + `epoch` | time | `RANGE COLUMNS(col)` with integer bounds | 0.5.0 |
 | integer, interval `'1'`, option `"list": true` | id | `LIST COLUMNS(col)` | 0.5.0 |
 | `BINARY(16)`, option `"uuid": "v7"` | time | `RANGE COLUMNS(col)` with `BINARY` bounds | 0.5.0, experimental |
+| `CHAR(n)`/`VARCHAR(n)`, option `text_format` | time | `RANGE COLUMNS(col)` with string bounds | 0.7.0 |
 
 New tables get the method in the table, except that a `DATE` or `DATETIME` column is always
 `RANGE COLUMNS` and `TIMESTAMP` is always `RANGE (UNIX_TIMESTAMP(col))`.
@@ -190,6 +192,7 @@ detected from the table and stored in `part_config.partition_method`:
 | `RANGE (TO_SECONDS(col))` | `range_to_seconds` | `DATE`, `DATETIME` | any (also hours and minutes) |
 | `RANGE (YEAR(col))` | `range_year` | `DATE`, `DATETIME` | whole years (`'1 year'`, `'2 year'`) |
 | `RANGE COLUMNS(col)` with `BINARY` bounds and option `uuid` | `range_columns_uuid7` | `BINARY(16)` | any |
+| `RANGE COLUMNS(col)` with string bounds and option `text_format` | `range_columns_text` | `CHAR`, `VARCHAR` | any the format allows; every bound must be a string of that format |
 | `LIST COLUMNS(col)`, one value per partition, and option `list` | `list_columns` | integer | `'1'` |
 
 Rules:
@@ -199,7 +202,9 @@ Rules:
   has a `MAXVALUE` partition (`partman: option pmax false: the table has a MAXVALUE partition ...`).
 - The partitions must be a single kind: a table partitioned by another expression (`DIV`, `MONTH`, ...), by
   `HASH` or `KEY`, or a `LIST COLUMNS` table adopted without option `list` is refused and nothing is
-  registered. `epoch` and `uuid` are never detected from the table: pass them.
+  registered. `epoch`, `uuid` and `text_format` are never detected from the table: pass them. A `CHAR`/`VARCHAR`
+  column is adopted only with `text_format`, and every existing bound but `MAXVALUE` must be a string of exactly
+  that format, else `partman: existing bound '...' does not match text_format <name>`.
 - `TO_DAYS` and `TO_SECONDS` bounds are integers (`TO_DAYS('2026-11-11')` is 740296); `YEAR` bounds are the
   year after the partition's. All three work on a `DATE` or `DATETIME` column and show date-time bounds in
   `show_partitions` and the `partitions` view. An interval finer than the layout (`'1 hour'` on `TO_DAYS`)
@@ -302,6 +307,39 @@ Naming, premake, retention, `infinite_time_partitions = 0` (`MAX(col)` converted
 and the manual procedures work as for `DATETIME`; `p_until` of `create_partition_time` is a UTC date-time.
 Capacity: values up to the year 2100 are 4102444800 seconds, so `INT` (signed) is too small even for
 seconds; `INT UNSIGNED` holds seconds, `BIGINT` holds every unit (nanoseconds up to the year 2262).
+
+### Text time columns
+
+*Since 0.7.0.* `{"text_format": "<name>"}` makes a `CHAR`/`VARCHAR` column that holds a time as text a time
+column: `partition_type` is `time`, `partition_method` is `range_columns_text`, the layout is
+`RANGE COLUMNS(col)` and the bound of a partition is the quoted string of its upper boundary. Every format is
+fixed width and zero padded, so the string order of the values is their time order. Boundaries and "now" are in
+the session time zone, as for `DATETIME`. `part_config.epoch` holds the key `text_<name>`.
+
+| `text_format` | example | width (column at least) | smallest interval |
+|---|---|---|---|
+| `datetime` | `2026-11-10 12:00:00` | 19 | second |
+| `date` | `2026-11-10` | 10 | day |
+| `compact` | `20261110120000` | 14 | second |
+| `iso8601` | `2026-11-10T12:00:00` | 19 | second |
+| `yyyymmdd` | `20261110` | 8 | day |
+
+Rules:
+
+- Write values in exactly that format (fixed width, zero padded). MySQL does not check it: a string that does
+  not match goes to the partition its string sorts into, which need not be the one of its time (`'2026-11-1
+  08:00:00'` sorts as if it were later than `'2026-11-09 ...'`). Keep a `CHECK` constraint or validate in the
+  application.
+- Invalid data: `STR_TO_DATE` returns NULL for garbage. Maintenance reads `MAX(col)`, and a maximum that does not
+  parse is treated as no data (the clock decides the premake). Retention uses the partition bounds, never the
+  values.
+- `text_format` cannot be combined with `epoch` or `uuid`, and needs a column at least as wide as the format
+  (`partman: column is shorter than text_format datetime`). `date` and `yyyymmdd` accept intervals of a day or
+  longer.
+- A `CHAR`/`VARCHAR` column without the option is refused (`column type varchar is not supported`).
+- pg_partman 5 takes a `time_encoder` and a `time_decoder` function for a text control column, so any format
+  works there. MySQL stored functions cannot be passed by name and cannot run dynamic SQL, so mysql_partman
+  offers this fixed set of formats instead.
 
 ### Subpartitions
 
