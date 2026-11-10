@@ -29,7 +29,7 @@ proc: BEGIN
   DECLARE v_ok BOOL;
   DECLARE v_haspmax TINYINT;
   DECLARE v_sn BIGINT;
-  DECLARE v_ts VARCHAR(64);
+
   DECLARE v_dd VARCHAR(255);
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -42,9 +42,9 @@ proc: BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax,
-         sub_partitions, partition_tablespace, partition_data_directory
+         sub_partitions, partition_data_directory
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
-         v_sn, v_ts, v_dd
+         v_sn, v_dd
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -120,13 +120,13 @@ proc: BEGIN
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
                             _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
                             IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
                                CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
-                            _part_place(CONCAT('p', v_i_lo), v_sn, v_ts, v_dd), ', ');
+                            _part_place(CONCAT('p', v_i_lo), v_sn, v_dd), ', ');
       END IF;
       SET v_j = v_j + 1;
     END WHILE;
@@ -134,7 +134,7 @@ proc: BEGIN
 
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd), ')');
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');
     ELSE
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
     END IF;

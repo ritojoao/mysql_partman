@@ -138,7 +138,7 @@ Options:
 | `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). The only accepted value is `"v7"`; not with `epoch` or `list` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
-| `partition_tablespace`, `partition_data_directory` | none | placement of new partitions (*since 0.7.0*); see [Tablespace and data directory](#tablespace-and-data-directory) |
+| `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
 
 ### Supported control columns
 
@@ -322,21 +322,23 @@ retention by `DROP`, gap fill, `create_partition_time`, `create_partition_id`, `
 - The `part_config` columns `sub_partition_method`, `sub_partition_expr` and `sub_partitions` hold the layout.
   Do not edit them.
 
-### Tablespace and data directory
+### Data directory
 
-*Since 0.7.0.* Two options place the partitions created from then on, by the manager or by hand with
-`create_partition_*`:
+*Since 0.7.0.* The option `partition_data_directory` places the partitions created from then on, by the manager or by
+hand with `create_partition_*`:
 
 | option | meaning |
 |---|---|
-| `partition_tablespace` | `TABLESPACE = <name>` on every new partition (and subpartition), `pmax` included; the tablespace must exist |
-| `partition_data_directory` | `DATA DIRECTORY = '<path>'` on every new partition; the path must be listed in `innodb_directories` |
+| `partition_data_directory` | `DATA DIRECTORY = '<path>'` on every new partition, `pmax` included; the path must exist and be listed in the server's `innodb_directories` |
 
-Partitions that exist keep their placement. With subpartitions the options are written on explicit
-`SUBPARTITION` definitions (`<partition>sp0 ... spN-1`, the default names). Both options are stored in
-`part_config` (`partition_tablespace`, `partition_data_directory`), can be changed with `UPDATE`, and the dump
-carries them in the `create_partition` options. `DATA DIRECTORY` and `TABLESPACE` cannot be combined by MySQL
-for the same partition; MySQL's error is passed through.
+Partitions that exist keep their placement. With subpartitions the option is written on explicit
+`SUBPARTITION` definitions (`<partition>sp0 ... spN-1`, the default names). The option is stored in
+`part_config.partition_data_directory`, can be changed with `UPDATE`, and the dump carries it in the
+`create_partition` options. MySQL's error for an unusable directory is passed through and nothing is created.
+
+There is no per-partition `TABLESPACE` option: MySQL 8.0 and later refuse a general tablespace for a partitioned
+table (`A partitioned table is not allowed in a shared tablespace`). Passing `partition_tablespace` gives the usual
+`unknown option` error.
 
 ### create_partition_time, create_partition_id
 
@@ -762,7 +764,7 @@ One row per managed table.
 | `lock_retry_sleep` | INT | 2 | 0.1.0 | seconds |
 | `long_trx_threshold` | INT | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | VARCHAR(8), VARCHAR(255), INT UNSIGNED | NULL | 0.7.0 | subpartitioning; see [Subpartitions](#subpartitions) |
-| `partition_tablespace`, `partition_data_directory` | VARCHAR(64), VARCHAR(255) | NULL | 0.7.0 | placement of new partitions |
+| `partition_data_directory` | VARCHAR(255) | NULL | 0.7.0 | `DATA DIRECTORY` of new partitions |
 | `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_position` | JSON | NULL | 0.6.0 | |

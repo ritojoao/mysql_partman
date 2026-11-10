@@ -129,7 +129,7 @@ Status: not started. `create_sub_parent` and the `sub_partition_*` columns do no
 | # | task |
 |---|---|
 | 6.1 | `sub_partition_*` columns and `create_partition` options; adoption of subpartitioned layouts; 8192 accounting. Tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-adopt`, `test-subpart-id`. Done. |
-| 6.2 | Per-partition `TABLESPACE` / `DATA DIRECTORY` options for new partitions. `test-tablespace`. Docs, CHANGELOG, 0.7.0. Done. |
+| 6.2 | Per-partition `DATA DIRECTORY` option for new partitions (`TABLESPACE` dropped: MySQL refuses shared tablespaces for partitioned tables). `test-data-directory`. Docs, CHANGELOG, 0.7.0. Done. |
 
 ### M7 — 0.8.0 Operations
 

@@ -14,13 +14,13 @@ to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines
   row per partition with rows and sizes summed over its subpartitions.
 - `retention_keep_table = 1` is refused on subpartitioned tables (`EXCHANGE` fails there): at registration, in
   `drop_partition_time` and `drop_partition_id`, and as a logged retention error in maintenance.
-- `partition_tablespace` and `partition_data_directory` options: `TABLESPACE` and `DATA DIRECTORY` on new partitions.
-- `part_config` gets `sub_partition_method`, `sub_partition_expr`, `sub_partitions`, `partition_tablespace`,
-  `partition_data_directory`.
-- New tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-adopt`, `test-subpart-id`, `test-tablespace`;
+- `partition_data_directory` option: `DATA DIRECTORY` on new partitions (the directory must be listed in the server's
+  `innodb_directories`). There is no per-partition `TABLESPACE` option: MySQL refuses shared tablespaces for
+  partitioned tables (`A partitioned table is not allowed in a shared tablespace`), so `partition_tablespace` is an unknown option.
+- `part_config` gets `sub_partition_method`, `sub_partition_expr`, `sub_partitions`, `partition_data_directory`.
+- New tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-adopt`, `test-subpart-id`, `test-data-directory`;
   `tests/shell/test-upgrade.sh` covers 0.6.0 to 0.7.0.
 - Adopting a KEY subpartitioned table with no expression text no longer makes the dumped `partition_by` NULL.
-- `partition_data_directory` together with `partition_tablespace` is refused up front.
 - `_bounds` restores `information_schema_stats_expiry` when it fails.
 - Wording fixes: install header (the event is created only if missing), EXCHANGE validation in
   `docs/architecture.md`, view security in `docs/monitoring.md`.
@@ -32,8 +32,10 @@ to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines
   filename encoding through the new `_innodb_name`: tables and schemas with a space, dash or other special
   character are now checked. Names with accented letters or characters outside the BMP are not checked (as without
   `PROCESS`). New test `test-innodb-name`.
-- Test fixes: expected counts in `test-subpart-id`, `test-subpart-key`, `test-tablespace`; reset also drops
-  `partman.tap_boom` and a leftover `mpm_ts` tablespace. CI: timeout, concurrency, read-only permissions.
+- Test fixes: expected counts in `test-subpart-id`, `test-subpart-key`, `test-subpart-adopt`; `tap.has_partition` counts a
+  subpartitioned partition once; reset also drops `partman.tap_boom`. CI: timeout, concurrency, read-only permissions.
+- `_time_add` returns NULL on overflow in strict mode too (error 1441 is handled), so every guard reports `partman: partition
+  boundary is past the supported DATETIME range`; `show_partition_name` refuses such a value.
 
 ## 0.6.0
 

@@ -49,7 +49,7 @@ BEGIN
   DECLARE v_nullable VARCHAR(3);
   DECLARE v_sm VARCHAR(8);
   DECLARE v_sx, v_dd VARCHAR(255);
-  DECLARE v_ts VARCHAR(64);
+
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
   -- a failure must not leave the caller's session with the values maintenance sets
@@ -178,7 +178,7 @@ BEGIN
       IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
-                           'partition_tablespace', 'partition_data_directory') THEN
+                           'partition_data_directory') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
@@ -353,14 +353,6 @@ BEGIN
       SET v_sx = v_list, v_list = '';
     END IF;
   END IF;
-  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.partition_tablespace') THEN
-    SET v_val = JSON_EXTRACT(p_options, '$.partition_tablespace'), v_jt = JSON_TYPE(v_val);
-    IF v_jt = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) BETWEEN 1 AND 64 THEN
-      SET v_ts = JSON_UNQUOTE(v_val);
-    ELSEIF v_jt <> 'NULL' THEN
-      CALL _fail('option partition_tablespace must be a tablespace name of 1 to 64 characters, or null');
-    END IF;
-  END IF;
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.partition_data_directory') THEN
     SET v_val = JSON_EXTRACT(p_options, '$.partition_data_directory'), v_jt = JSON_TYPE(v_val);
     IF v_jt = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) BETWEEN 1 AND 255 THEN
@@ -368,9 +360,6 @@ BEGIN
     ELSEIF v_jt <> 'NULL' THEN
       CALL _fail('option partition_data_directory must be an absolute directory path, or null');
     END IF;
-  END IF;
-  IF v_ts IS NOT NULL AND v_dd IS NOT NULL THEN
-    CALL _fail('partition_data_directory cannot be combined with partition_tablespace');
   END IF;
   SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
   IF v_sn IS NOT NULL THEN
@@ -444,7 +433,7 @@ BEGIN
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)),
                             ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
@@ -461,7 +450,7 @@ BEGIN
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_first + v_k * v_n)),
                             IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_first + v_k * v_n, ')'),
                                CONCAT(' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, ')')),
-                            _part_place(CONCAT('p', v_i_first + v_k * v_n), v_sn, v_ts, v_dd), ', ');
+                            _part_place(CONCAT('p', v_i_first + v_k * v_n), v_sn, v_dd), ', ');
         SET v_k = v_k + 1;
       END WHILE;
     END IF;
@@ -472,11 +461,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_tablespace, partition_data_directory)
+                             partition_data_directory)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_ts, v_dd);
+            v_sm, v_sx, v_sn, v_dd);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -488,7 +477,7 @@ BEGIN
                  ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
     SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by,
                        IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', COALESCE(v_sx, ''), ') SUBPARTITIONS ', v_sn)), ' (',
-                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd)),
+                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd)),
                           LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
@@ -633,11 +622,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_tablespace, partition_data_directory)
+                             partition_data_directory)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_ts, v_dd);
+            v_sm, v_sx, v_sn, v_dd);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, NULL, FALSE);

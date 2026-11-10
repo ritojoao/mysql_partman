@@ -9,11 +9,11 @@ DELIMITER $$
 --                   integer bounds; LIST tables: PARTITION BY LIST COLUMNS(`col`) (PARTITION `p5` VALUES IN (5), ...))
 --                   with the bounds as stored; append it to the CREATE TABLE or run it after ALTER TABLE <t>
 --                   (a subpartitioned table: ... SUBPARTITION BY HASH(expr) SUBPARTITIONS n (...); the subpartitions
---                   take their default names, and TABLESPACE and DATA DIRECTORY of single partitions are not part of it)
+--                   take their default names, and DATA DIRECTORY of single partitions is not part of it)
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
 --                   the options that are not the default (premake at least 1, as create_partition requires);
 --                   no start_partition: run it on a table already carrying the PARTITION BY clause (the subpartitioning
---                   is read from the table, so it has no option here; partition_tablespace and partition_data_directory do)
+--                   is read from the table, so it has no option here; partition_data_directory does)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
 --                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
@@ -82,7 +82,6 @@ BEGIN
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,
-           'partition_tablespace', partition_tablespace,
            'partition_data_directory', partition_data_directory)),
          CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,

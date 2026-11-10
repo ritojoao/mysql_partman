@@ -54,6 +54,7 @@ Companion documents:
 | pg_jobmon | Nothing equivalent | `part_log` and status views are built in |
 | Constraint exclusion on extra columns (`constraint_cols`, `optimize_constraint`) | Pruning only uses the partition key | Not applicable |
 | Sub-partitioning of any type, any depth | One level; subpartitions only HASH or KEY | `create_partition` options `sub_partition_*` (0.7.0) |
+| Per-partition tablespaces (`TABLESPACE` on a partition) | MySQL 8.0 and later refuse a shared (general) tablespace for a partitioned table: `A partitioned table is not allowed in a shared tablespace`. Only `DATA DIRECTORY` (a file-per-table `.ibd` in a directory listed in `innodb_directories`) places a partition | `partition_data_directory` only (0.7.0); there is no `partition_tablespace` option |
 | pgTAP | myTAP is dormant and cannot check RANGE COLUMNS | Small vendored TAP library in `tests/tap` plus a docker matrix |
 
 ## Parity matrix
@@ -81,7 +82,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
 | `create_partition_time`, `create_partition_id` | same names; create every partition up to the one holding `p_until`, by splitting `pmax` (`ADD PARTITION` without `pmax`) | done (0.4.0; no-`pmax` and LIST in 0.5.0) |
 | `create_sub_partition` / `create_sub_parent` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` (HASH/KEY only), adoption of subpartitioned tables; `retention_keep_table` refused | done (0.7.0) |
-| per-partition tablespace | `partition_tablespace` and `partition_data_directory` options | done (0.7.0) |
+| per-partition tablespace | `partition_data_directory` option (`DATA DIRECTORY`); `TABLESPACE` is out: MySQL refuses shared tablespaces for partitioned tables | `DATA DIRECTORY` done (0.7.0) |
 | name length limit handling | partition names are short by construction; archive table names are cut to 64 as `<table prefix>_<8 hex SHA-256>_<partition>` | done (0.3.0) |
 | adopt an existing partitioned table | supported when the layout is compatible, including legacy `TO_DAYS`, `TO_SECONDS`, `YEAR` and `UNIX_TIMESTAMP` layouts, epoch, UUIDv7 and one-id `LIST COLUMNS` | done (0.5.0) |
 
@@ -228,7 +229,7 @@ spirit command lines, `max_lag` (replica lag pause; `sleep` is the substitute).
 ### M6 — 0.7.0 Sub-partitioning and partition options
 
 Done. `sub_partition_*` options (HASH/KEY), adoption of subpartitioned layouts, 8192 limit
-accounting with subpartitions, per-partition `TABLESPACE` / `DATA DIRECTORY`.
+accounting with subpartitions, per-partition `DATA DIRECTORY` (`TABLESPACE` is not possible, see MySQL limits).
 
 ### M7 — 0.8.0 Operations
 

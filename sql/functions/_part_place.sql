@@ -2,18 +2,18 @@ DROP FUNCTION IF EXISTS _part_place;
 
 DELIMITER $$
 
--- The placement clauses that follow VALUES ... of one new partition: ' DATA DIRECTORY = ''/path'' TABLESPACE = `ts`'.
--- With subpartitions the options belong to the subpartitions, so they are written out as an explicit list named
+-- The placement clause that follows VALUES ... of one new partition: ' DATA DIRECTORY = ''/path'''.
+-- With subpartitions the option belongs to the subpartitions, so it is written out as an explicit list named
 -- like the server names them (<partition>sp0, <partition>sp1, ...). No placement: '' (the server's defaults).
+-- (A per-partition TABLESPACE is not offered: MySQL refuses shared tablespaces for partitioned tables.)
 --   p_subs   subpartitions per partition; NULL or 0 = none
-CREATE FUNCTION _part_place(p_name VARCHAR(64), p_subs INT, p_tablespace VARCHAR(64), p_data_dir VARCHAR(255))
+CREATE FUNCTION _part_place(p_name VARCHAR(64), p_subs INT, p_data_dir VARCHAR(255))
   RETURNS TEXT DETERMINISTIC NO SQL
 BEGIN
   DECLARE v_opt, v_out TEXT DEFAULT '';
   DECLARE v_i INT DEFAULT 0;
 
-  SET v_opt = CONCAT(IF(p_data_dir IS NULL, '', CONCAT(' DATA DIRECTORY = ', QUOTE(p_data_dir))),
-                     IF(p_tablespace IS NULL, '', CONCAT(' TABLESPACE = ', _qi(p_tablespace))));
+  SET v_opt = IF(p_data_dir IS NULL, '', CONCAT(' DATA DIRECTORY = ', QUOTE(p_data_dir)));
   IF v_opt = '' THEN
     RETURN '';
   END IF;

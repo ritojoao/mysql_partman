@@ -379,8 +379,8 @@ The control column and the subpartition expression columns must be in every uniq
 Retention is a `DROP` (no archive table: `EXCHANGE` is refused on subpartitions, so `retention_keep_table` stays 0).
 Count the limit in subpartitions: 8192 / 8 leaves 1024 partitions, about 2.8 years of daily ones.
 To take over a table that already has `SUBPARTITION BY HASH|KEY`, call `create_parent` as for any adoption; the
-method and count are read from the table. To place new partitions in a tablespace, add
-`"partition_tablespace": "fast_ts"` to the options.
+method and count are read from the table. To place new partitions in another directory, add
+`"partition_data_directory": "/fast/mysql"` to the options (the directory must be in `innodb_directories`).
 
 ## Backfilling old data
 

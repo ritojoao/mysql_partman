@@ -23,7 +23,7 @@ BEGIN
   WHILE _time_add(p_last, (v_k + 1) * p_n, p_unit) <= p_ts DO
     SET v_k = v_k + 1;
   END WHILE;
-  WHILE v_k > 0 AND _time_add(p_last, v_k * p_n, p_unit) > p_ts DO
+  WHILE v_k > 0 AND (_time_add(p_last, v_k * p_n, p_unit) IS NULL OR _time_add(p_last, v_k * p_n, p_unit) > p_ts) DO
     SET v_k = v_k - 1;
   END WHILE;
   RETURN v_k;

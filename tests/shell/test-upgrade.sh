@@ -185,8 +185,8 @@ out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.6.0 after the update
 eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
 eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg060"
 eq "new columns hold their defaults" "$(q "SELECT CONCAT_WS(',', IFNULL(sub_partition_method, 'NULL'), IFNULL(sub_partition_expr, 'NULL'),
-     IFNULL(sub_partitions, 'NULL'), IFNULL(partition_tablespace, 'NULL'), IFNULL(partition_data_directory, 'NULL'))
-     FROM partman.part_config WHERE table_name = 'up'")" "NULL,NULL,NULL,NULL,NULL"
+     IFNULL(sub_partitions, 'NULL'), IFNULL(partition_data_directory, 'NULL'))
+     FROM partman.part_config WHERE table_name = 'up'")" "NULL,NULL,NULL,NULL"
 eq "status view works on the upgraded install" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
 do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
 eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"

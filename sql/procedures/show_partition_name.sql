@@ -72,6 +72,9 @@ BEGIN
           v_name = _time_name(v_t_lo, v_unit),
           v_lo = DATE_FORMAT(v_t_lo, v_fmt),
           v_hi = DATE_FORMAT(v_t_hi, v_fmt);
+      IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
     END IF;
   ELSE
     SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi

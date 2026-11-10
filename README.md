@@ -18,7 +18,7 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 mysql -u root -p < dist/mysql_partman--0.7.0.sql
 ```
 
-Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds five columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
+Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
 Upgrading from 0.5.0: apply `updates/mysql_partman--0.5.0--0.6.0.sql` first (it adds the
 `undo_in_progress`, `partition_data_in_progress` and `partition_data_position` columns to `part_config`;
@@ -378,7 +378,7 @@ premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
 create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
 10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, the least-privilege install and the archive dump tool, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0), `allow_copy`, `partition_data_proc`, `undo_partition` and `undo_partition_proc` (0.6.0), HASH and KEY subpartitions and partition tablespaces (0.7.0). CI runs
+ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, the least-privilege install and the archive dump tool, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0), `allow_copy`, `partition_data_proc`, `undo_partition` and `undo_partition_proc` (0.6.0), HASH and KEY subpartitions and partition data directories (0.7.0). CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around

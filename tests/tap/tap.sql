@@ -140,7 +140,7 @@ CREATE PROCEDURE has_partition(IN p_schema VARCHAR(64), IN p_table VARCHAR(64), 
 BEGIN
   DECLARE v_n INT;
   SELECT COUNT(*) INTO v_n FROM information_schema.PARTITIONS
-   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_table AND PARTITION_NAME = p_part;
+   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_table AND PARTITION_NAME = p_part AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
   CALL tap._emit(v_n = 1, p_desc, CONCAT(p_schema, '.', p_table, ' has no partition ', p_part), p_part, 1);
 END$$
 
@@ -148,7 +148,7 @@ CREATE PROCEDURE hasnt_partition(IN p_schema VARCHAR(64), IN p_table VARCHAR(64)
 BEGIN
   DECLARE v_n INT;
   SELECT COUNT(*) INTO v_n FROM information_schema.PARTITIONS
-   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_table AND PARTITION_NAME = p_part;
+   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_table AND PARTITION_NAME = p_part AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
   CALL tap._emit(v_n = 0, p_desc, CONCAT(p_schema, '.', p_table, ' has partition ', p_part),
                  CONCAT('no partition ', p_part), 1);
 END$$

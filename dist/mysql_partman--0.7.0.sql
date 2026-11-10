@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS part_config (
   sub_partition_method     VARCHAR(8)   NULL COMMENT 'hash or key: SUBPARTITION BY this; NULL = no subpartitions',
   sub_partition_expr       VARCHAR(255) NULL COMMENT 'expression for hash, column list for key',
   sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
-  partition_tablespace     VARCHAR(64)  NULL COMMENT 'TABLESPACE clause of new partitions; NULL = none',
   partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_table (table_schema, table_name)
@@ -233,18 +232,18 @@ DROP FUNCTION IF EXISTS _part_place;
 
 DELIMITER $$
 
--- The placement clauses that follow VALUES ... of one new partition: ' DATA DIRECTORY = ''/path'' TABLESPACE = `ts`'.
--- With subpartitions the options belong to the subpartitions, so they are written out as an explicit list named
+-- The placement clause that follows VALUES ... of one new partition: ' DATA DIRECTORY = ''/path'''.
+-- With subpartitions the option belongs to the subpartitions, so it is written out as an explicit list named
 -- like the server names them (<partition>sp0, <partition>sp1, ...). No placement: '' (the server's defaults).
+-- (A per-partition TABLESPACE is not offered: MySQL refuses shared tablespaces for partitioned tables.)
 --   p_subs   subpartitions per partition; NULL or 0 = none
-CREATE FUNCTION _part_place(p_name VARCHAR(64), p_subs INT, p_tablespace VARCHAR(64), p_data_dir VARCHAR(255))
+CREATE FUNCTION _part_place(p_name VARCHAR(64), p_subs INT, p_data_dir VARCHAR(255))
   RETURNS TEXT DETERMINISTIC NO SQL
 BEGIN
   DECLARE v_opt, v_out TEXT DEFAULT '';
   DECLARE v_i INT DEFAULT 0;
 
-  SET v_opt = CONCAT(IF(p_data_dir IS NULL, '', CONCAT(' DATA DIRECTORY = ', QUOTE(p_data_dir))),
-                     IF(p_tablespace IS NULL, '', CONCAT(' TABLESPACE = ', _qi(p_tablespace))));
+  SET v_opt = IF(p_data_dir IS NULL, '', CONCAT(' DATA DIRECTORY = ', QUOTE(p_data_dir)));
   IF v_opt = '' THEN
     RETURN '';
   END IF;
@@ -306,15 +305,20 @@ DROP FUNCTION IF EXISTS _time_add;
 
 DELIMITER $$
 
+-- NULL when the result is past the DATETIME range: a warning (NULL result) in non-strict modes, error 1441
+-- ("datetime field overflow") in strict mode; the handler makes both behave the same
 CREATE FUNCTION _time_add(p_ts DATETIME, p_n BIGINT, p_unit VARCHAR(8)) RETURNS DATETIME
   DETERMINISTIC NO SQL
-RETURN CASE p_unit
-  WHEN 'MINUTE' THEN p_ts + INTERVAL p_n MINUTE
-  WHEN 'HOUR'   THEN p_ts + INTERVAL p_n HOUR
-  WHEN 'DAY'    THEN p_ts + INTERVAL p_n DAY
-  WHEN 'WEEK'   THEN p_ts + INTERVAL p_n WEEK
-  WHEN 'MONTH'  THEN p_ts + INTERVAL p_n MONTH
-  WHEN 'YEAR'   THEN p_ts + INTERVAL p_n YEAR
+BEGIN
+  DECLARE EXIT HANDLER FOR 1441, 1292 RETURN NULL;
+  RETURN CASE p_unit
+    WHEN 'MINUTE' THEN p_ts + INTERVAL p_n MINUTE
+    WHEN 'HOUR'   THEN p_ts + INTERVAL p_n HOUR
+    WHEN 'DAY'    THEN p_ts + INTERVAL p_n DAY
+    WHEN 'WEEK'   THEN p_ts + INTERVAL p_n WEEK
+    WHEN 'MONTH'  THEN p_ts + INTERVAL p_n MONTH
+    WHEN 'YEAR'   THEN p_ts + INTERVAL p_n YEAR
+  END;
 END$$
 
 DELIMITER ;
@@ -401,7 +405,7 @@ BEGIN
   WHILE _time_add(p_last, (v_k + 1) * p_n, p_unit) <= p_ts DO
     SET v_k = v_k + 1;
   END WHILE;
-  WHILE v_k > 0 AND _time_add(p_last, v_k * p_n, p_unit) > p_ts DO
+  WHILE v_k > 0 AND (_time_add(p_last, v_k * p_n, p_unit) IS NULL OR _time_add(p_last, v_k * p_n, p_unit) > p_ts) DO
     SET v_k = v_k - 1;
   END WHILE;
   RETURN v_k;
@@ -747,7 +751,7 @@ BEGIN
   DECLARE v_nullable VARCHAR(3);
   DECLARE v_sm VARCHAR(8);
   DECLARE v_sx, v_dd VARCHAR(255);
-  DECLARE v_ts VARCHAR(64);
+
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
   -- a failure must not leave the caller's session with the values maintenance sets
@@ -876,7 +880,7 @@ BEGIN
       IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
-                           'partition_tablespace', 'partition_data_directory') THEN
+                           'partition_data_directory') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
@@ -1051,14 +1055,6 @@ BEGIN
       SET v_sx = v_list, v_list = '';
     END IF;
   END IF;
-  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.partition_tablespace') THEN
-    SET v_val = JSON_EXTRACT(p_options, '$.partition_tablespace'), v_jt = JSON_TYPE(v_val);
-    IF v_jt = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) BETWEEN 1 AND 64 THEN
-      SET v_ts = JSON_UNQUOTE(v_val);
-    ELSEIF v_jt <> 'NULL' THEN
-      CALL _fail('option partition_tablespace must be a tablespace name of 1 to 64 characters, or null');
-    END IF;
-  END IF;
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.partition_data_directory') THEN
     SET v_val = JSON_EXTRACT(p_options, '$.partition_data_directory'), v_jt = JSON_TYPE(v_val);
     IF v_jt = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) BETWEEN 1 AND 255 THEN
@@ -1066,9 +1062,6 @@ BEGIN
     ELSEIF v_jt <> 'NULL' THEN
       CALL _fail('option partition_data_directory must be an absolute directory path, or null');
     END IF;
-  END IF;
-  IF v_ts IS NOT NULL AND v_dd IS NOT NULL THEN
-    CALL _fail('partition_data_directory cannot be combined with partition_tablespace');
   END IF;
   SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
   IF v_sn IS NOT NULL THEN
@@ -1142,7 +1135,7 @@ BEGIN
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)),
                             ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
@@ -1159,7 +1152,7 @@ BEGIN
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_first + v_k * v_n)),
                             IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_first + v_k * v_n, ')'),
                                CONCAT(' VALUES LESS THAN (', v_i_first + (v_k + 1) * v_n, ')')),
-                            _part_place(CONCAT('p', v_i_first + v_k * v_n), v_sn, v_ts, v_dd), ', ');
+                            _part_place(CONCAT('p', v_i_first + v_k * v_n), v_sn, v_dd), ', ');
         SET v_k = v_k + 1;
       END WHILE;
     END IF;
@@ -1170,11 +1163,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_tablespace, partition_data_directory)
+                             partition_data_directory)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_ts, v_dd);
+            v_sm, v_sx, v_sn, v_dd);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -1186,7 +1179,7 @@ BEGIN
                  ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
     SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by,
                        IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', COALESCE(v_sx, ''), ') SUBPARTITIONS ', v_sn)), ' (',
-                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd)),
+                       IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd)),
                           LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
@@ -1331,11 +1324,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_tablespace, partition_data_directory)
+                             partition_data_directory)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_ts, v_dd);
+            v_sm, v_sx, v_sn, v_dd);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, NULL, FALSE);
@@ -1375,7 +1368,7 @@ proc: BEGIN
   DECLARE v_ok BOOL;
   DECLARE v_haspmax TINYINT;
   DECLARE v_sn BIGINT;
-  DECLARE v_ts VARCHAR(64);
+
   DECLARE v_dd VARCHAR(255);
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -1388,9 +1381,9 @@ proc: BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax,
-         sub_partitions, partition_tablespace, partition_data_directory
+         sub_partitions, partition_data_directory
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
-         v_sn, v_ts, v_dd
+         v_sn, v_dd
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -1466,13 +1459,13 @@ proc: BEGIN
         END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
                             _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
                             IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
                                CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
-                            _part_place(CONCAT('p', v_i_lo), v_sn, v_ts, v_dd), ', ');
+                            _part_place(CONCAT('p', v_i_lo), v_sn, v_dd), ', ');
       END IF;
       SET v_j = v_j + 1;
     END WHILE;
@@ -1480,7 +1473,7 @@ proc: BEGIN
 
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd), ')');
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');
     ELSE
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
     END IF;
@@ -1776,19 +1769,19 @@ proc: BEGIN
   DECLARE v_t_last, v_t_target, v_t_lo, v_t_hi, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
   DECLARE v_sn BIGINT;
-  DECLARE v_ts VARCHAR(64);
+
   DECLARE v_dd VARCHAR(255);
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
          pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax,
-         sub_partitions, partition_tablespace, partition_data_directory
+         sub_partitions, partition_data_directory
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
          v_offset, v_infinite, v_anp,
          v_pmax_limit, v_trx, v_keepidx, v_haspmax,
-         v_sn, v_ts, v_dd
+         v_sn, v_dd
     FROM part_config WHERE id = p_id;
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
@@ -1927,7 +1920,7 @@ proc: BEGIN
       END IF;
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
                           _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                          _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+                          _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
@@ -1952,7 +1945,7 @@ proc: BEGIN
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
                           IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
                              CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
-                          _part_place(CONCAT('p', v_i_lo), v_sn, v_ts, v_dd), ', ');
+                          _part_place(CONCAT('p', v_i_lo), v_sn, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
   END IF;
@@ -1970,7 +1963,7 @@ proc: BEGIN
   ELSEIF v_k > 0 THEN
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd), ')');
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');
     ELSE
       -- no pmax: the new partitions are appended (v_list ends with ', ')
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
@@ -2901,11 +2894,11 @@ DELIMITER $$
 --                   integer bounds; LIST tables: PARTITION BY LIST COLUMNS(`col`) (PARTITION `p5` VALUES IN (5), ...))
 --                   with the bounds as stored; append it to the CREATE TABLE or run it after ALTER TABLE <t>
 --                   (a subpartitioned table: ... SUBPARTITION BY HASH(expr) SUBPARTITIONS n (...); the subpartitions
---                   take their default names, and TABLESPACE and DATA DIRECTORY of single partitions are not part of it)
+--                   take their default names, and DATA DIRECTORY of single partitions is not part of it)
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
 --                   the options that are not the default (premake at least 1, as create_partition requires);
 --                   no start_partition: run it on a table already carrying the PARTITION BY clause (the subpartitioning
---                   is read from the table, so it has no option here; partition_tablespace and partition_data_directory do)
+--                   is read from the table, so it has no option here; partition_data_directory does)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
 --                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
@@ -2974,7 +2967,6 @@ BEGIN
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,
-           'partition_tablespace', partition_tablespace,
            'partition_data_directory', partition_data_directory)),
          CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,
@@ -3270,7 +3262,7 @@ BEGIN
   DECLARE v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_ok, v_found BOOL;
   DECLARE v_sn BIGINT;
-  DECLARE v_ts VARCHAR(64);
+
   DECLARE v_dd VARCHAR(255);
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -3292,9 +3284,9 @@ BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch,
-         sub_partitions, partition_tablespace, partition_data_directory
+         sub_partitions, partition_data_directory
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
-         v_sn, v_ts, v_dd
+         v_sn, v_dd
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
@@ -3369,12 +3361,12 @@ BEGIN
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit)),
                               ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
-                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit), v_sn, v_ts, v_dd));
+                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit), v_sn, v_dd));
         ELSE
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(CONCAT('p', v_i_lo + v_j * v_n)), ' VALUES LESS THAN (',
                               LEAST(v_i_lo + (v_j + 1) * v_n, v_i_hi), ')',
-                              _part_place(CONCAT('p', v_i_lo + v_j * v_n), v_sn, v_ts, v_dd));
+                              _part_place(CONCAT('p', v_i_lo + v_j * v_n), v_sn, v_dd));
         END IF;
         SET v_j = v_j + 1;
       END WHILE;
@@ -3622,6 +3614,9 @@ BEGIN
           v_name = _time_name(v_t_lo, v_unit),
           v_lo = DATE_FORMAT(v_t_lo, v_fmt),
           v_hi = DATE_FORMAT(v_t_hi, v_fmt);
+      IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
     END IF;
   ELSE
     SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi

@@ -34,7 +34,6 @@ CREATE TABLE IF NOT EXISTS part_config (
   sub_partition_method     VARCHAR(8)   NULL COMMENT 'hash or key: SUBPARTITION BY this; NULL = no subpartitions',
   sub_partition_expr       VARCHAR(255) NULL COMMENT 'expression for hash, column list for key',
   sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
-  partition_tablespace     VARCHAR(64)  NULL COMMENT 'TABLESPACE clause of new partitions; NULL = none',
   partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_table (table_schema, table_name)
