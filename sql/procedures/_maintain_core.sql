@@ -20,7 +20,8 @@ proc: BEGIN
   DECLARE v_analyze BOOL;
   DECLARE v_failed, v_rfail BOOL DEFAULT FALSE;
   DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows, v_offset BIGINT;
-  DECLARE v_fq, v_afq, v_qcol, v_list, v_sql, v_msg, v_last_desc, v_prev_desc, v_drop TEXT;
+  DECLARE v_fq, v_afq, v_qcol, v_msg, v_last_desc, v_prev_desc, v_drop TEXT;
+  DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_pmax_max VARCHAR(64);  -- MAX(control column) of the rows in pmax, as text
   DECLARE v_aschema, v_aname VARCHAR(64);
   DECLARE v_blk VARCHAR(80);

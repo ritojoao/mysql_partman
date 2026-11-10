@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS part_config (
   maintenance_order        INT          NULL COMMENT 'lower runs first; NULL runs last',
   analyze_new_partition    TINYINT(1)   NULL COMMENT 'NULL = follow the analyze setting',
   maintenance_last_run     DATETIME     NULL,
+  undo_in_progress         TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '1 = undo_partition_proc has not finished; maintenance skips the table',
+  partition_data_in_progress TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = partition_data_proc has not finished; maintenance skips the table',
+  partition_data_position  JSON         NULL COMMENT 'partition_data_proc: source table and last copied key, for resume',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_table (table_schema, table_name)
 ) ENGINE = InnoDB;

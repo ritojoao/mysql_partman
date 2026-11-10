@@ -4,7 +4,7 @@ DELIMITER $$
 
 -- Run one DDL statement, retrying on lock wait timeout and deadlock.
 -- The caller sets lock_wait_timeout. Every attempt is logged.
-CREATE PROCEDURE _exec(IN p_id INT UNSIGNED, IN p_action VARCHAR(32), IN p_sql TEXT,
+CREATE PROCEDURE _exec(IN p_id INT UNSIGNED, IN p_action VARCHAR(32), IN p_sql LONGTEXT,
                        IN p_dry_run BOOL, OUT p_ok BOOL, OUT p_msg TEXT)
 BEGIN
   DECLARE v_try INT UNSIGNED DEFAULT 0;

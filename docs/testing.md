@@ -136,7 +136,7 @@ File names mirror pg_partman where the case is the same.
 | `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql` | M4 |
 | `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
 | `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | M3, done |
-| `test-*-undo*.sql` | `test-undo-partition.sql`, `test-undo-partition-proc.sql` | M5 |
+| `test-*-undo*.sql` | `test-undo-partition-time.sql` (52), `test-undo-partition-id.sql` (23): `undo_partition` and `undo_partition_proc` | M5, done |
 | `test-*-subpart-*.sql` | `test-subpart-hash.sql`, `test-subpart-key.sql`, `test-subpart-limit.sql` | M6 |
 | `test-dump-definition.sql` | `test-dump-definition.sql` | M3, done |
 | `test-*-template*`, `-inherit-*`, `-constraint-cols`, `-publication`, `-privileges` | no counterpart (n/a features) | |
@@ -145,12 +145,12 @@ File names mirror pg_partman where the case is the same.
 
 | pg_partman | mysql_partman | milestone |
 |---|---|---|
-| `test-time-procedure-source-table-part*.sql` | `test-partition-data-source-time.sql` | M5 |
-| `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` | M5 |
-| `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` | M5 |
-| `test-*-procedure-undo-part*.sql` | `test-undo-partition-proc.sql` | M5 |
+| `test-time-procedure-source-table-part*.sql` | `test-partition-data-source-time.sql` (40) | M5, done |
+| `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` (25) | M5, done |
+| `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` (34) | M5, done |
+| `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |
 | `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
-| resume after interruption | `test-partition-data-resume.sql` | M5 |
+| resume after interruption | `test-partition-data-resume.sql` (38) | M5, done |
 
 ### Background worker (pg_partman `test/test_bgw`)
 
@@ -182,6 +182,9 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | M1 |
 | `shell/test-long-trx.sh` | pre-check skips the table | M2 |
 | `shell/test-concurrent-run.sh` | second run skips | M1 |
+| `shell/test-concurrent-data.sh` (9) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released | M5, done |
+| `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | M5, done |
+| `test-long-statement.sql` (8) | statements over 64 KB are logged and executed (`LONGTEXT`) | M5, done |
 | `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
 | `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
 | `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
@@ -192,7 +195,7 @@ File names mirror pg_partman where the case is the same.
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
 | `test-tap.sql` | the TAP library itself | M1 |
 | `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
-| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 chain, 0.3.0 to 0.4.0 direct and 0.4.0 to 0.5.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.5.0 file refuses the 0.2.0 and 0.4.0 layouts), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 |
+| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 chain (95 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.6.0 file refuses the 0.5.0 layout), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 / M5 |
 | `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | M4, done (4.2) |
 | `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | M4, done (4.4) |
 | `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | M4, done (4.4) |

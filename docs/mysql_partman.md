@@ -530,7 +530,8 @@ column. Counterpart of pg_partman's `check_unique_constraint.py`.
 
 ## Data movement
 
-All *since 0.6.0*.
+All *since 0.6.0*. The three paths to partition an existing table, in full, are in
+[migrate_to_partman.md](migrate_to_partman.md).
 
 ### partition_data_proc
 
@@ -538,31 +539,59 @@ All *since 0.6.0*.
 CALL partman.partition_data_proc(p_table, p_source_table, p_options);
 ```
 
-Moves rows into a managed table in batches, one transaction per batch.
+Moves rows into a managed table in batches, one transaction per batch. It is
+explicit and blocking for the session that calls it, and maintenance never starts
+it.
 
-- With `p_source_table`: copies from a plain table with the same columns, in
-  primary key order, creating partitions as needed. This is how an existing table
-  is partitioned without a long lock.
-- With `p_source_table` NULL: empties `pmax` by creating the partitions its rows
-  need. This is a blocking REORGANIZE and is meant for a maintenance window.
+- With `p_source_table` (`schema.table`): copies from a plain table with the same
+  columns and a primary key. Rows are read in primary key order (a composite key
+  included) by keyset pagination: each batch is `WHERE key > last key ORDER BY key
+  LIMIT batch_size`, so the cost of a batch does not grow with the position. Before
+  each batch the partitions it needs are created, so no row ever lands in `pmax`.
+  This is how an existing table is partitioned without a long lock. The primary
+  key of the source cannot have BINARY, VARBINARY, BLOB, FLOAT, DOUBLE, ENUM or SET
+  columns (a clean refusal). The target may have any layout: time, id, epoch,
+  `TIMESTAMP`, adopted `TO_DAYS`/`TO_SECONDS`/`YEAR`, uuid7 and LIST COLUMNS, with
+  or without `pmax`.
+- With `p_source_table` NULL: drains `pmax`. It finds the control value `batch_size`
+  rows into `pmax` (or its last value), creates the partitions up to it with one
+  REORGANIZE, and repeats until `pmax` is empty. Each slice is a blocking
+  REORGANIZE of the rows it moves, so use a window; a smaller `batch_size` means
+  smaller slices. Rows sharing one control value always go in the same slice. A
+  table without `pmax` (including LIST COLUMNS) is refused.
 
 | option | default | meaning |
 |---|---|---|
-| `batch_size` | 10000 | rows per transaction |
-| `batches` | NULL | stop after this many batches; NULL = until done |
-| `sleep` | 0 | seconds between batches |
-| `delete_source` | false | delete each batch from the source after copying it |
-| `max_lag` | NULL | pause while `Seconds_Behind_Source` of the named replica check exceeds this (needs a monitoring table; see howto) |
+| `batch_size` | 10000 | rows per transaction (a slice in the pmax mode), 1 to 10000000 |
+| `batches` | NULL | stop after this many batches or slices; NULL = until done |
+| `sleep` | 0 | seconds between batches, 0 to 3600 |
+| `delete_source` | false | delete each batch from the source in the same transaction; needs a source table |
+| `lock_wait_timeout` | the table's `lock_wait_timeout` | seconds, 1 to 3600, for the session while it runs |
 
-Progress is logged, and stored in `part_config.partition_data_position`, so a
-stopped run resumes where it left off. Scheduled maintenance skips the table
-while a run is in progress.
+An unknown option is refused (`partman: unknown option ...`). Replica lag is not
+checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
+
+While a run is not finished, `part_config.partition_data_in_progress` is 1 and
+`partition_data_position` holds the last key and the rows copied. The marker stays
+after an error or a stop by `batches`: call the procedure again with the same
+arguments to resume where it left off. A batch that fails is rolled back whole. A
+run for another source, or in the other mode, is refused until the first one is
+finished. Scheduled maintenance skips the table meanwhile (log action
+`maintenance`, status `skipped`), and `undo_partition`, `undo_partition_proc` are
+refused. Only one run per table at a time (`GET_LOCK`).
+
+Log action `partition_data`: `started`, one row per batch or slice, `resumed after
+N rows`, `stopped after N batches`, `done: N rows` or `done: pmax is empty`, and an
+`error` row.
 
 ### Partitioning an existing table
 
-Three supported paths, all in the howto:
+Three supported paths, all in [migrate_to_partman.md](migrate_to_partman.md):
 
-1. Offline, one statement: `create_partition(..., '{"allow_copy": true}')`.
+1. Offline, one statement: `create_partition(..., '{"allow_copy": true}')`. The
+   first partition starts at the day of the oldest row (or `start_partition`) and
+   the last one is `premake` past the newest row. More than 8191 partitions is
+   refused.
 2. Online with mysql_partman only: new partitioned table, `partition_data_proc`,
    `RENAME TABLE` swap.
 3. Online with gh-ost, pt-online-schema-change or spirit, using the clause from
@@ -578,8 +607,10 @@ Three supported paths, all in the howto:
 CALL partman.undo_partition(p_table, p_keep_config);
 ```
 
-`ALTER TABLE ... REMOVE PARTITIONING`: one blocking table copy. Removes the table
-from `part_config` unless `p_keep_config = 1`.
+`ALTER TABLE ... REMOVE PARTITIONING`: one blocking table copy, all rows kept.
+Removes the table from `part_config` unless `p_keep_config = 1`. Refused when the
+table is not partitioned or while `partition_data_proc` or `undo_partition_proc`
+is unfinished. Log action `undo`.
 
 ### undo_partition_proc
 
@@ -590,9 +621,26 @@ CALL partman.undo_partition_proc(p_table, p_target_table, p_options);
 ```
 
 Batched alternative: moves rows from the managed table into an unpartitioned
-`p_target_table`, oldest partition first, dropping each partition as it empties.
-Options as in `partition_data_proc`. Sets `undo_in_progress`, which suspends
-maintenance for the table.
+`p_target_table` (same columns, a primary key, `schema.table`), oldest partition
+first and in primary key order inside a partition, deleting each batch from the
+partition in the same transaction. A batch never spans two partitions. Each
+emptied partition is dropped, except the last one. At the end `REMOVE
+PARTITIONING` runs on the empty table (a metadata change) and the `part_config`
+row is deleted. A NULL target is accepted for an empty table and just removes the
+partitioning.
+
+| option | default | meaning |
+|---|---|---|
+| `batch_size`, `batches`, `sleep`, `lock_wait_timeout` | as in `partition_data_proc` | |
+| `delete_source` | true | the only accepted value: undo moves the rows out |
+| `keep_partitions` | false | true: do not drop the emptied partitions or remove the partitioning; the table stays partitioned and empty, only unmanaged |
+
+`undo_in_progress` stays 1 until the run finishes, also after an error or a stop by
+`batches`; run it again to resume. Maintenance skips the table meanwhile. Stop the
+writers first: a row that arrives after its partition was emptied makes the final
+check stop with `rows arrived while moving` and the table is kept. The data of
+the target is not checked: rows already there with the same key fail the batch.
+Log action `undo`.
 
 ### drop_partition_time, drop_partition_id
 

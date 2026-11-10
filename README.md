@@ -3,7 +3,7 @@
 Partition management for MySQL, in the spirit of PostgreSQL's
 [pg_partman](https://github.com/pgpartman/pg_partman).
 
-Status: version 0.5.0 (unreleased; 0.4.0 is the last release). Pure SQL (stored procedures and one EVENT), tested on
+Status: version 0.6.0 (unreleased; 0.4.0 is the last release). Pure SQL (stored procedures and one EVENT), tested on
 MySQL 8.0.39, 8.4 and the current `mysql:latest` image. Not used in production yet.
 
 ## Why
@@ -15,18 +15,22 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.5.0.sql
+mysql -u root -p < dist/mysql_partman--0.6.0.sql
 ```
 
-Upgrading from 0.4.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` first (it adds
+Upgrading from 0.5.0: apply `updates/mysql_partman--0.5.0--0.6.0.sql` first (it adds the
+`undo_in_progress`, `partition_data_in_progress` and `partition_data_position` columns to `part_config`;
+existing tables keep working unchanged), then the install file. The install file refuses to run on the 0.5.0 layout.
+
+Upgrading from 0.4.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and then `updates/mysql_partman--0.5.0--0.6.0.sql` (the first adds
 `partition_method`, `epoch`, `has_pmax` and `time_zone` to `part_config`; existing tables keep
 working unchanged), then the install file. The install file refuses to run on the 0.4.0 layout.
 
-Upgrading from 0.3.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` (the 0.3.0 to 0.4.0
+Upgrading from 0.3.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and `updates/mysql_partman--0.5.0--0.6.0.sql` (the 0.3.0 to 0.4.0
 step has no table changes; `updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder),
 then the install file.
 
-Upgrading from 0.2.0: apply `updates/mysql_partman--0.2.0--0.3.0.sql` first (it
+Upgrading from 0.2.0: apply the update files in order (`0.2.0--0.3.0`, `0.3.0--0.4.0`, `0.4.0--0.5.0`, `0.5.0--0.6.0`); the first (it
 changes `part_config` and `part_log`), then the install file. The install file
 refuses to run on the old table layout.
 
@@ -100,12 +104,12 @@ CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offse
 | `pmax` | both | `false`: no catch-all partition; maintenance grows the layout with `ADD PARTITION`, and an insert beyond the last partition fails |
 | `list` | `id` | `true`, interval `'1'` only: `LIST COLUMNS`, one partition per id, no catch-all |
 | `uuid` | `time` | `'v7'` (experimental): a `BINARY(16)` column of UUIDv7 values, bounds are the smallest UUID of each boundary instant in UTC |
+| `allow_copy` | both | `true`: partition a table that has rows with one blocking `ALTER TABLE`; the partitions cover the existing rows (see [docs/migrate_to_partman.md](docs/migrate_to_partman.md)) |
 | `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
 | `maintenance_order` | both | integer or `null` |
 
 `NULL` options mean all defaults. A key that is unknown, a wrong type or an
-out-of-range value is an error that names the key; `allow_copy` is reserved for a later
-version and says so.
+out-of-range value is an error that names the key.
 
 ### Layouts and adoption
 
@@ -266,6 +270,28 @@ SELECT logged_at, table_schema, table_name, action, status, message
 | `skip` | another run holds the maintenance lock |
 | `skipped` | server is read-only, or a long transaction holds a metadata lock on the table |
 
+### Existing tables: moving data in and out
+
+```sql
+-- offline, one blocking copy: the partitions cover the rows already there
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"allow_copy": true}');
+
+-- online: an empty partitioned table filled in batches from the old one, then a RENAME swap
+CALL partman.create_partition('app.events_new', 'created_at', '1 day', '{"start_partition": "2024-01-01"}');
+CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "sleep": 1}');
+
+-- rows waiting in pmax: create their partitions in bounded slices
+CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 50000}');
+
+-- the way back
+CALL partman.undo_partition('app.events', 0);                                    -- one blocking copy
+CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size": 5000}');
+```
+
+Batches are keyset pages by the primary key, one transaction each, and a stopped or failed run resumes
+where it left off. Maintenance skips the table meanwhile. All three migration paths, with the swap and the
+checks, are in [docs/migrate_to_partman.md](docs/migrate_to_partman.md).
+
 ### Inspect and operate by hand
 
 Version 0.4.0 adds procedures for looking at the tables and for doing once what
@@ -319,7 +345,7 @@ premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
 create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
 10 minute intervals, archive names over 64 characters, interrupted archives,
-ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0). CI runs
+ANALYZE, `part_log` purge, INSTANT columns, the long-transaction pre-check, and the inspection and manual-operation procedures and views of 0.4.0, `TIMESTAMP` tables with fixed-offset time zones and integer epoch columns (0.5.0), `allow_copy`, `partition_data_proc`, `undo_partition` and `undo_partition_proc` (0.6.0). CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around
@@ -334,16 +360,14 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 
 ## Known limits of this cut
 
-- Only empty tables can be partitioned. Existing data needs a manual migration.
+- A table with rows is partitioned only on request: `allow_copy` (one blocking copy) or an empty partitioned table filled by `partition_data_proc`. See [docs/migrate_to_partman.md](docs/migrate_to_partman.md).
 - `id` maintenance reads `MAX(column)`, so the column should lead an index.
 - Checking `pmax` runs `COUNT(*)` on it, which is cheap only while it stays empty.
 - `time` boundaries follow `NOW()` in the session time zone (the stored `time_zone` for a `TIMESTAMP` table, UTC for an epoch table).
 
 ## Later
 
-- Partition an existing table in batches (via gh-ost or pt-online-schema-change).
 - HASH subpartitions.
-- `undo_partition()`.
 - Prometheus metrics.
 - Run only on the primary in a replication topology.
 - MariaDB in the test matrix.

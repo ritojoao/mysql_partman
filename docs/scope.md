@@ -123,12 +123,12 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
-| `partition_data_time`, `partition_data_id`, `partition_data_proc` with `p_source_table` | `partition_data_proc(table, source_table, options)`: batched copy/move by primary key from a plain table into the managed one | M5 |
-| moving rows out of the default | `partition_data_proc` with no source: creates the missing partitions under `pmax`'s rows (blocking, explicit) | M5 |
+| `partition_data_time`, `partition_data_id`, `partition_data_proc` with `p_source_table` | `partition_data_proc(table, source_table, options)`: batched copy/move by primary key from a plain table into the managed one | done (0.6.0) |
+| moving rows out of the default | `partition_data_proc` with no source: creates the missing partitions under `pmax`'s rows, in slices of `batch_size` rows | done (0.6.0) |
 | `partition_data_async` | not needed: the source-table path never hides rows | n/a |
-| offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | M5 |
-| online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | M5 |
-| `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | M5 |
+| offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | done (0.6.0) |
+| online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | howto and `docs/migrate_to_partman.md` (0.6.0); generated command lines not done |
+| `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | done (0.6.0) |
 | `config_cleanup` | same | done (0.4.0) |
 
 ### Sub-partitioning
@@ -219,9 +219,10 @@ of legacy `RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(col))` layouts;
 
 ### M5 — 0.6.0 Data movement
 
-`partition_data_proc`, offline partitioning (`allow_copy`), the online recipe and
-generated gh-ost / pt-osc / spirit commands, `undo_partition`,
-`undo_partition_proc`.
+Done. `partition_data_proc` (source table and pmax drain), offline partitioning
+(`allow_copy`), the online recipe (howto and `docs/migrate_to_partman.md`),
+`undo_partition`, `undo_partition_proc`. Not done: generated gh-ost / pt-osc /
+spirit command lines, `max_lag` (replica lag pause; `sleep` is the substitute).
 
 ### M6 — 0.7.0 Sub-partitioning and partition options
 

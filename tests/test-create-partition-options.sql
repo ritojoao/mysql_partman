@@ -92,8 +92,8 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.ei'', ''ts'', ''1 day'', '
                    '^partman: option epoch: nanoseconds values up to the year 2100 .* do not fit', 'INT too small for nanoseconds');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"pmax": "no"}'')',
                    '^partman: option pmax', 'pmax as string');
-CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"allow_copy": true}'')',
-                   '^partman: option allow_copy is not available in this version', 'allow_copy is for a later version');
+CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"allow_copy": "yes"}'')',
+                   '^partman: option allow_copy must be true, false', 'allow_copy as string (the option is accepted since 0.6.0)');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"premake": 0}'')', '^partman: option premake', 'premake 0');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"premake": -1}'')', '^partman: option premake', 'premake negative');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"premake": "4"}'')', '^partman: option premake', 'premake as string');

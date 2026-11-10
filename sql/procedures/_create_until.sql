@@ -9,8 +9,10 @@ DELIMITER $$
 -- nothing, when more than max_partitions_per_run partitions are needed, when the table would pass 8192
 -- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), when the
 -- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
+--   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
+--           pmax_repair_max_rows check do not apply; the 8192 limit still does
 -- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch.
-CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT)
+CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT, IN p_bulk BOOL)
 proc: BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
@@ -21,7 +23,7 @@ proc: BEGIN
   DECLARE v_interval VARCHAR(32);
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
-  DECLARE v_n, v_k, v_j, v_nparts, v_i_last, v_i_lo BIGINT;
+  DECLARE v_n, v_k, v_j, v_done, v_nparts, v_i_last, v_i_lo BIGINT;
   DECLARE v_pos INT;
   DECLARE v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_ok BOOL;
@@ -76,7 +78,7 @@ proc: BEGIN
     SET v_k = (p_i - v_i_last) DIV v_n + 1;
   END IF;
 
-  IF v_k > v_maxrun THEN
+  IF v_k > v_maxrun AND NOT p_bulk THEN
     CALL _fail(CONCAT(v_k, ' partitions needed, more than max_partitions_per_run (', v_maxrun, '); nothing created'));
   END IF;
   IF v_nparts + v_k > 8192 THEN
@@ -84,7 +86,7 @@ proc: BEGIN
   END IF;
 
   -- Splitting pmax copies its rows: refuse when there are more than maintenance would repair.
-  IF v_haspmax THEN
+  IF v_haspmax AND NOT p_bulk THEN
     SET @partman_rows = NULL;
     SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq,
                             ' PARTITION (pmax) LIMIT ', v_limit + 1, ') AS x');
@@ -96,31 +98,39 @@ proc: BEGIN
     END IF;
   END IF;
 
-  SET v_j = 0, v_list = '';
-  WHILE v_j < v_k DO
-    IF p_kind = 'time' THEN
-      SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
-          v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
-                          _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), '), ');
-    ELSE
-      SET v_i_lo = v_i_last + v_j * v_n;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
-                          IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
-                             CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
-    END IF;
-    SET v_j = v_j + 1;
-  END WHILE;
+  -- At most 400 partitions per statement (keeps the statement text small); each one leaves pmax in place.
+  SET v_done = 0;
+  chunk: WHILE v_done < v_k DO
+    SET v_j = v_done, v_list = '';
+    WHILE v_j < v_k AND v_j < v_done + 400 DO
+      IF p_kind = 'time' THEN
+        SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
+            v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
+                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), '), ');
+      ELSE
+        SET v_i_lo = v_i_last + v_j * v_n;
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
+                            IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, '), '),
+                               CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, '), ')));
+      END IF;
+      SET v_j = v_j + 1;
+    END WHILE;
+    SET v_done = v_j;
 
-  IF v_haspmax THEN
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
-                       'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
-  ELSE
-    SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
-  END IF;
-  SET SESSION lock_wait_timeout = v_lwt;
-  CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
-  SET SESSION lock_wait_timeout = v_old_lwt;
+    IF v_haspmax THEN
+      SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
+                         'PARTITION pmax VALUES LESS THAN (MAXVALUE))');
+    ELSE
+      SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
+    END IF;
+    SET SESSION lock_wait_timeout = v_lwt;
+    CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    IF NOT v_ok THEN
+      LEAVE chunk;
+    END IF;
+  END WHILE;
   CALL _tz_leave(v_old_tz);
   IF NOT v_ok THEN
     CALL _fail(v_msg);

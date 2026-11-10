@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Upgrades: 0.2.0 -> 0.3.0 (guard, data kept, layout), 0.3.0 -> 0.4.0 (no table change), 0.4.0 -> 0.5.0
-# (partition_method, epoch, has_pmax, time_zone), and the chain 0.2.0 -> 0.3.0 -> 0.4.0 -> 0.5.0.
+# (partition_method, epoch, has_pmax, time_zone), 0.5.0 -> 0.6.0 (undo and partition_data markers), and the chain 0.2.0 -> 0.6.0.
 # The upgraded layout must equal a fresh install of the same version.
 # Drops and reinstalls schema partman; leaves a fresh install of the current version.
 # Usage: test-upgrade.sh <container>   (PW in the environment)
@@ -16,6 +16,8 @@ UPD23="$ROOT/updates/mysql_partman--0.2.0--0.3.0.sql"
 FIX4="$ROOT/tests/fixtures/mysql_partman--0.4.0.sql"
 UPD34="$ROOT/updates/mysql_partman--0.3.0--0.4.0.sql"
 UPD45="$ROOT/updates/mysql_partman--0.4.0--0.5.0.sql"
+FIX5="$ROOT/tests/fixtures/mysql_partman--0.5.0.sql"
+UPD56="$ROOT/updates/mysql_partman--0.5.0--0.6.0.sql"
 
 # has desc text pattern: text must contain pattern (fixed string).
 has() {
@@ -50,7 +52,7 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 65
+tap_plan 95
 q "DROP DATABASE IF EXISTS partman"
 
 # ---- 0.2.0 -> 0.3.0 -> 0.4.0 (the chain) ------------------------------------------------------
@@ -101,7 +103,7 @@ eq "refused update changed nothing" "$(q "SELECT COUNT(*) FROM partman.part_conf
 snapshot cols_chain_030
 eq "0.3.0 layout recorded" "$(q "SELECT COUNT(*) > 40 FROM tap.cols_chain_030")" "1"
 
-# 0.3.0 -> 0.4.0 (the 0.4.0 file comes from tests/fixtures: dist now holds 0.5.0)
+# 0.3.0 -> 0.4.0 (the 0.4.0 file comes from tests/fixtures)
 cfg030=$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table_name = 'up'")
 log030=$(q "SELECT COUNT(*) FROM partman.part_log")
 out=$(sql < "$UPD34" 2>&1) && pass "update 0.3.0--0.4.0 applies" || fail "update 0.3.0--0.4.0 applies" "$out"
@@ -115,8 +117,8 @@ snapshot cols_chain_040
 same_layout "0.4.0 layout equals the 0.3.0 layout" cols_chain_030 cols_chain_040
 
 # 0.4.0 -> 0.5.0
-out=$(sql < "$DIST" 2>&1); rc=$?
-(( rc != 0 )) && pass "$VERSION install fails on the 0.4.0 layout" || fail "$VERSION install fails on the 0.4.0 layout" "$out"
+out=$(sql < "$FIX5" 2>&1); rc=$?
+(( rc != 0 )) && pass "0.5.0 install fails on the 0.4.0 layout" || fail "0.5.0 install fails on the 0.4.0 layout" "$out"
 has "install guard message" "$out" "partman: part_config has an older layout; apply updates/mysql_partman--0.4.0--0.5.0.sql first"
 eq "failed install left version alone" "$(q 'SELECT partman.version()')" "0.4.0"
 do_sql "maintenance on 0.4.0" "CALL partman.run_maintenance()"
@@ -124,27 +126,55 @@ cfg040=$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table
 log040=$(q "SELECT COUNT(*) FROM partman.part_log")
 out=$(sql < "$UPD45" 2>&1) && pass "update 0.4.0--0.5.0 applies" || fail "update 0.4.0--0.5.0 applies" "$out"
 eq "update 0.4.0--0.5.0 kept the log" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log040"
-out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.4.0 after the update" || fail "$VERSION installs over 0.4.0 after the update" "$out"
-eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+out=$(sql < "$FIX5" 2>&1) && pass "0.5.0 installs over 0.4.0 after the update" || fail "0.5.0 installs over 0.4.0 after the update" "$out"
+eq "version 0.5.0" "$(q 'SELECT partman.version()')" "0.5.0"
 eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table_name = 'up'")" "$cfg040"
 eq "new columns hold their defaults" "$(q "SELECT CONCAT_WS(',', partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'))
      FROM partman.part_config WHERE table_name = 'up'")" "range_columns,none,1,NULL"
 eq "status view works on the upgraded install" "$(q "SELECT CONCAT(table_name, ' ', partitions) FROM partman.status")" "up 7"
 eq "partitions view lists the table" "$(q "SELECT COUNT(*) FROM partman.\`partitions\` WHERE table_name = 'up'")" "7"
 do_sql "new procedures run" "SET @partman_quiet = 1; CALL partman.show_partitions('t.up', 'ASC'); CALL partman.check_default(0)"
-do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
-eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
-eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
+do_sql "run_maintenance on 0.5.0" "CALL partman.run_maintenance()"
+eq "no errors logged on 0.5.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on 0.5.0" "$(parts t up)" "$parts_before"
 out=$(sql < "$UPD45" 2>&1); rc=$?
 if (( rc != 0 )); then has "update 0.4.0--0.5.0 twice is refused" "$out" "partman: update 0.4.0--0.5.0 already applied"
 else fail "update 0.4.0--0.5.0 twice is refused" "$out"; fi
 eq "refused update changed nothing" "$(q "SELECT COUNT(*) FROM partman.part_config")" "1"
 
 snapshot cols_chain_050
+
+# 0.5.0 -> 0.6.0
+out=$(sql < "$DIST" 2>&1); rc=$?
+(( rc != 0 )) && pass "$VERSION install fails on the 0.5.0 layout" || fail "$VERSION install fails on the 0.5.0 layout" "$out"
+has "install guard message" "$out" "partman: part_config has an older layout; apply updates/mysql_partman--0.5.0--0.6.0.sql first"
+eq "failed install left version alone" "$(q 'SELECT partman.version()')" "0.5.0"
+cfg050=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL')) FROM partman.part_config WHERE table_name = 'up'")
+log050=$(q "SELECT COUNT(*) FROM partman.part_log")
+out=$(sql < "$UPD56" 2>&1) && pass "update 0.5.0--0.6.0 applies" || fail "update 0.5.0--0.6.0 applies" "$out"
+eq "update 0.5.0--0.6.0 kept the log" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log050"
+out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.5.0 after the update" || fail "$VERSION installs over 0.5.0 after the update" "$out"
+eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL')) FROM partman.part_config WHERE table_name = 'up'")" "$cfg050"
+eq "new columns hold their defaults" "$(q "SELECT CONCAT_WS(',', undo_in_progress, partition_data_in_progress, IFNULL(partition_data_position, 'NULL'))
+     FROM partman.part_config WHERE table_name = 'up'")" "0,0,NULL"
+eq "status view works on the upgraded install" "$(q "SELECT CONCAT(table_name, ' ', partitions) FROM partman.status")" "up 7"
+do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
+eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
+out=$(sql < "$UPD56" 2>&1); rc=$?
+if (( rc != 0 )); then has "update 0.5.0--0.6.0 twice is refused" "$out" "partman: update 0.5.0--0.6.0 already applied"
+else fail "update 0.5.0--0.6.0 twice is refused" "$out"; fi
+eq "refused update changed nothing" "$(q "SELECT COUNT(*) FROM partman.part_config")" "1"
+snapshot cols_chain_060
+q "DROP DATABASE partman"
+out=$(sql < "$FIX5" 2>&1) && pass "fresh 0.5.0 install" || fail "fresh 0.5.0 install" "$out"
+snapshot cols_fresh_050
+same_layout "chain layout equals fresh 0.5.0 layout" cols_chain_050 cols_fresh_050
 q "DROP DATABASE partman"
 out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
-snapshot cols_fresh_050
-same_layout "chain layout equals fresh $VERSION layout" cols_chain_050 cols_fresh_050
+snapshot cols_fresh_060
+same_layout "full chain 0.2.0 to $VERSION equals the fresh $VERSION layout" cols_chain_060 cols_fresh_060
 
 # ---- 0.3.0 -> 0.4.0 on a fresh 0.3.0 install ------------------------------------------------
 q "DROP DATABASE partman"
@@ -165,14 +195,34 @@ do_sql "create_partition on 0.4.0" "CALL partman.create_partition('t.up2', 'id',
 cfg=$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table_name = 'up2'")
 parts2=$(parts t up2)
 out=$(sql < "$UPD45" 2>&1) && pass "update applies on a fresh 0.4.0" || fail "update applies on a fresh 0.4.0" "$out"
-out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over a fresh 0.4.0" || fail "$VERSION installs over a fresh 0.4.0" "$out"
-eq "direct upgrade: version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+out=$(sql < "$FIX5" 2>&1) && pass "0.5.0 installs over a fresh 0.4.0" || fail "0.5.0 installs over a fresh 0.4.0" "$out"
+eq "direct upgrade: version 0.5.0" "$(q 'SELECT partman.version()')" "0.5.0"
 eq "direct upgrade: config row unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table_name = 'up2'")" "$cfg"
 eq "direct upgrade: id table keeps its method" "$(q "SELECT CONCAT_WS(',', partition_method, epoch, has_pmax) FROM partman.part_config WHERE table_name = 'up2'")" "range_columns,none,1"
 do_sql "maintenance on the upgraded id table" "CALL partman.run_maintenance()"
 eq "direct upgrade: partitions unchanged" "$(parts t up2)" "$parts2"
 snapshot cols_direct_050
-same_layout "direct upgrade layout equals fresh $VERSION layout" cols_direct_050 cols_fresh_050
+same_layout "direct upgrade layout equals fresh 0.5.0 layout" cols_direct_050 cols_fresh_050
 
-q "DROP TABLE tap.cols_chain_030; DROP TABLE tap.cols_chain_040; DROP TABLE tap.cols_chain_050; DROP TABLE tap.cols_fresh_050; DROP TABLE tap.cols_direct_040; DROP TABLE tap.cols_direct_050"
+# ---- 0.5.0 -> 0.6.0 directly -----------------------------------------------------------------
+q "DROP DATABASE partman"
+out=$(sql < "$FIX5" 2>&1) && pass "fresh 0.5.0 install" || fail "fresh 0.5.0 install" "$out"
+eq "version 0.5.0 (direct)" "$(q 'SELECT partman.version()')" "0.5.0"
+do_sql "create_partition on 0.5.0" "CALL partman.create_partition('t.up2', 'id', '1000', '{\"premake\": 2, \"retention\": \"5000\"}')"
+cfg=$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table_name = 'up2'")
+parts2=$(parts t up2)
+out=$(sql < "$UPD56" 2>&1) && pass "update applies on a fresh 0.5.0" || fail "update applies on a fresh 0.5.0" "$out"
+out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over a fresh 0.5.0" || fail "$VERSION installs over a fresh 0.5.0" "$out"
+eq "direct upgrade: version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+eq "direct upgrade: config row unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS) FROM partman.part_config WHERE table_name = 'up2'")" "$cfg"
+do_sql "maintenance on the upgraded table" "CALL partman.run_maintenance()"
+eq "direct upgrade: partitions unchanged" "$(parts t up2)" "$parts2"
+q "CREATE TABLE t.up2_src (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id)); INSERT INTO t.up2_src VALUES (10, 1), (1500, 2), (2500, 3)"
+do_sql "partition_data_proc works on the upgraded table" "CALL partman.partition_data_proc('t.up2', 't.up2_src', '{\"batch_size\": 2}')"
+eq "partition_data_proc copied the rows" "$(q "SELECT COUNT(*) FROM t.up2")" "3"
+eq "partition_data_proc cleared its marker" "$(q "SELECT partition_data_in_progress FROM partman.part_config WHERE table_name = 'up2'")" "0"
+snapshot cols_direct_060
+same_layout "direct 0.5.0 upgrade layout equals fresh $VERSION layout" cols_direct_060 cols_fresh_060
+
+q "DROP TABLE tap.cols_chain_030; DROP TABLE tap.cols_chain_040; DROP TABLE tap.cols_chain_050; DROP TABLE tap.cols_chain_060; DROP TABLE tap.cols_fresh_050; DROP TABLE tap.cols_fresh_060; DROP TABLE tap.cols_direct_040; DROP TABLE tap.cols_direct_050; DROP TABLE tap.cols_direct_060"
 tap_finish

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0
+
+Table change: apply `updates/mysql_partman--0.5.0--0.6.0.sql` to a 0.5.0 install, then install
+`dist/mysql_partman--0.6.0.sql`. The install file refuses to run on the 0.5.0 layout, and the update refuses
+to run twice.
+
+- `part_config` gets `partition_data_in_progress`, `partition_data_position` and `undo_in_progress`.
+  Scheduled maintenance logs `skipped` for a table whose copy or undo is unfinished.
+- `partition_data_proc(table, source_table, options)`: copies or moves rows from a plain table into the managed
+  one in keyset-paged batches on the primary key (composite keys included), one transaction per batch, creating
+  the partitions each batch needs first. Resumable from the stored position. With a NULL source it drains `pmax`
+  into new partitions in slices. Options `batch_size`, `batches`, `sleep`, `delete_source`, `lock_wait_timeout`.
+  An advisory lock (`GET_LOCK`) refuses a second concurrent run for the same table.
+- `undo_partition(table, keep_config)`: blocking `REMOVE PARTITIONING`.
+- `undo_partition_proc(table, target_table, options)`: moves the rows out partition by partition in batches,
+  drops each emptied partition, then removes the partitioning and the config row. Option `keep_partitions`.
+  Resumable; refuses when rows arrive in an emptied partition.
+- `create_partition` option `allow_copy`: partitions a table that has rows with one `ALTER TABLE ... PARTITION BY`,
+  from the oldest row (or `start_partition`) to `premake` intervals past the newest. More than 8191 partitions
+  is refused before any change.
+- Internal helpers `_option_keys`, `_option_int`, `_pk_columns`, `_key_literals`, `_move_columns`,
+  `_batch_range`, `_batch_copy`.
+- `max_lag` is not implemented (an unknown option is refused); use `sleep`. Binary, float, enum and set primary
+  key columns cannot be paged and are refused, so a table whose only key is a `BINARY(16)` UUIDv7 can use
+  `undo_partition` but not the batched procedures.
+- Docs: new `docs/migrate_to_partman.md` (in place, new table plus swap, adopt; coming from
+  yahoo/mysql_partition_manager and Zabbix scripts; going back), README, reference and howto updated.
+- Fixed: statements longer than 64 KB (a big `allow_copy` or `REORGANIZE`) were truncated or failed in `_exec`,
+  `_log` and the maintenance core; the columns are now `LONGTEXT`. The new exit handlers did not release a lock
+  that was never taken (`RELEASE_LOCK(NULL)` raised error 3057 and hid the real message); fixed and covered by
+  the refusal tests.
+- Tests: `test-create-partition-allow-copy` (37), `test-long-statement` (8), `test-partition-data-source-time`
+  (40), `test-partition-data-source-id` (25), `test-partition-data-resume` (38), `test-partition-data-pmax` (34),
+  `test-undo-partition-time` (52), `test-undo-partition-id` (23), `shell/test-concurrent-data.sh` (9);
+  `shell/test-upgrade.sh` now 95 assertions with the 0.5.0 to 0.6.0 steps and a 0.5.0 fixture.
+  `test-create-partition-options` no longer expects `allow_copy` to be rejected.
+
 ## 0.5.0
 
 Table change: apply `updates/mysql_partman--0.4.0--0.5.0.sql` to a 0.4.0 install, then install

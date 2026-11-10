@@ -27,13 +27,19 @@ BEGIN
   DECLARE v_type VARCHAR(8);
   DECLARE v_unit, v_runit VARCHAR(8);
   DECLARE v_norm, v_retention VARCHAR(32);
-  DECLARE v_expr, v_last_desc, v_fq, v_list, v_sql, v_msg, v_txt TEXT;
+  DECLARE v_expr, v_last_desc, v_fq, v_msg, v_txt TEXT;
+  DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_keys, v_val JSON;
   DECLARE v_key VARCHAR(64);
   DECLARE v_jt VARCHAR(16);
   DECLARE v_premake INT DEFAULT COALESCE(CAST(_setting('default_premake') AS UNSIGNED), 4);
   DECLARE v_n, v_rn, v_k, v_i, v_nk, v_nparts, v_offset, v_start_i, v_order BIGINT;
   DECLARE v_i_first, v_i_cur, v_i_ref, v_i_target BIGINT;
+  DECLARE v_allow_copy TINYINT DEFAULT 0;
+  DECLARE v_copy BOOL DEFAULT FALSE;
+  DECLARE v_min_t, v_max_t DATETIME;
+  DECLARE v_min_i, v_max_i BIGINT;
+  DECLARE v_qcol VARCHAR(140);
   DECLARE v_id INT UNSIGNED;
   DECLARE v_ok, v_has_start BOOL DEFAULT FALSE;
   DECLARE v_auto, v_infinite, v_keep_table, v_keep_index TINYINT;
@@ -153,9 +159,7 @@ BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin = 'allow_copy' THEN
-        CALL _fail(CONCAT('option ', v_key, ' is not available in this version'));
-      ELSEIF v_key COLLATE utf8mb4_bin NOT IN ('epoch', 'uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
@@ -167,6 +171,7 @@ BEGIN
   -- Option list: LIST COLUMNS, one partition per id, no catch-all. Option pmax: false = no MAXVALUE partition.
   CALL _option_bool(p_options, 'list', 0, FALSE, v_list_opt);
   CALL _option_bool(p_options, 'pmax', 1, FALSE, v_haspmax);
+  CALL _option_bool(p_options, 'allow_copy', 0, FALSE, v_allow_copy);
   IF v_list_opt THEN
     IF v_type <> 'id' OR v_n <> 1 THEN
       CALL _fail('option list needs an integer control column (id partitioning) and interval 1: one partition per id value');
@@ -305,14 +310,31 @@ BEGIN
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
 
   IF v_method IS NULL THEN
-    -- Unpartitioned: must be empty, so PARTITION BY copies nothing.
+    -- Unpartitioned: must be empty, so PARTITION BY copies nothing, unless allow_copy accepts one blocking copy.
     SET @partman_rows = NULL;
     SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM (SELECT 1 FROM ', v_fq, ' LIMIT 1) AS t');
     PREPARE partman_q FROM @partman_q;
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     IF @partman_rows > 0 THEN
-      CALL _fail('table is not empty; partitioning existing data is not supported yet');
+      IF NOT v_allow_copy THEN
+        CALL _fail('table is not empty; option allow_copy accepts one blocking table copy');
+      END IF;
+      -- The partitions must cover the data: from the smallest to the largest value of the control column.
+      SET v_copy = TRUE, v_qcol = _qi(v_col), v_min_t = NULL, v_max_t = NULL, v_min_i = NULL, v_max_i = NULL;
+      SET @partman_min = NULL, @partman_max = NULL;
+      SET @partman_q = CONCAT('SELECT ', IF(v_pm = 'range_columns_uuid7', CONCAT('HEX(MIN(', v_qcol, ')), HEX(MAX(', v_qcol, '))'),
+                                            CONCAT('MIN(', v_qcol, '), MAX(', v_qcol, ')')),
+                              ' INTO @partman_min, @partman_max FROM ', v_fq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      IF v_type = 'time' THEN
+        SET v_min_t = _value_to_time(CAST(@partman_min AS CHAR), v_pm, v_epoch),
+            v_max_t = _value_to_time(CAST(@partman_max AS CHAR), v_pm, v_epoch);
+      ELSE
+        SET v_min_i = CAST(@partman_min AS SIGNED), v_max_i = CAST(@partman_max AS SIGNED);
+      END IF;
     END IF;
 
     -- First boundary, then everything up to the target maintenance would use: premake periods past the
@@ -320,9 +342,9 @@ BEGIN
     SET v_k = 0, v_list = '';
     IF v_type = 'time' THEN
       -- "now" is UTC for epoch tables, the session time zone for the others
-      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, _time_now(v_pm)), v_trunc),
-                                              _time_floor(COALESCE(v_start_t, _time_now(v_pm)), v_n, v_unit)),
-          v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit)),
+      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, v_min_t, _time_now(v_pm)), v_trunc),
+                                              _time_floor(COALESCE(v_start_t, v_min_t, _time_now(v_pm)), v_n, v_unit)),
+          v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit), COALESCE(_time_floor(v_max_t, v_n, v_unit), v_t_first)),
           v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
       WHILE _time_add(v_t_first, v_k * v_n, v_unit) < v_t_target DO
         IF v_k >= 8191 THEN
@@ -333,8 +355,9 @@ BEGIN
         SET v_k = v_k + 1;
       END WHILE;
     ELSE
-      SET v_i_first = IF(v_has_start, v_offset + FLOOR((v_start_i - v_offset) / v_n) * v_n, v_offset),
-          v_i_cur = v_offset + FLOOR((0 - v_offset) / v_n) * v_n,
+      SET v_i_first = IF(v_has_start, v_offset + FLOOR((v_start_i - v_offset) / v_n) * v_n,
+                         IF(v_min_i IS NOT NULL, v_offset + FLOOR((v_min_i - v_offset) / v_n) * v_n, v_offset)),
+          v_i_cur = v_offset + FLOOR((COALESCE(v_max_i, 0) - v_offset) / v_n) * v_n,
           v_i_ref = GREATEST(v_i_first, v_i_cur),
           v_i_target = v_i_ref + (v_premake + 1) * v_n;
       WHILE v_i_first + v_k * v_n < v_i_target DO

@@ -11,7 +11,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _create_until(v_id, 'id', NULL, p_until);
+  CALL _create_until(v_id, 'id', NULL, p_until, FALSE);
 END$$
 
 DELIMITER ;

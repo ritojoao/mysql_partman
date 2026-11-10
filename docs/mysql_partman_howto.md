@@ -146,6 +146,10 @@ when a row arrives with a date in the future.
   CALL partman.partition_data_proc('app.events', NULL, NULL);
   ```
 
+  It works in slices (`batch_size` rows each, 10000 by default): every slice is one
+  REORGANIZE that blocks writes while it moves its rows. Stop with `"batches": N` and
+  call it again to resume; the table is not touched by maintenance until it finishes.
+
 - A row far in the future (say year 2099) would need thousands of partitions.
   Maintenance refuses (`max_partitions_per_run`) and alerts. Fix or delete the row.
 
@@ -187,8 +191,8 @@ CALL partman.create_partition('app.events', 'created_at', '1 month',
      '{"allow_copy": true, "start_partition": "2024-01-01"}');
 ```
 
-`start_partition` should be at or before the oldest row; everything older lands
-in the first partition.
+Without `start_partition` the first partition is the one of the oldest row, and
+the last one is `premake` intervals past the newest row. More than 8191 partitions is refused: raise the interval or start later (older rows then land in the first partition).
 
 ### 2. Online with an online schema change tool
 
@@ -221,26 +225,31 @@ DROP TABLE scratch.events;
 
 ### 3. Online with mysql_partman only
 
-*0.6.0.* Works when the application only inserts into the table, or can tolerate
-a short write pause at the swap.
+*0.6.0.* Works when the application only inserts into the table (or can tolerate
+a short write pause at the swap). The full recipe, with the checks, is in
+[migrate_to_partman.md](migrate_to_partman.md).
 
 ```sql
 CREATE TABLE app.events_new LIKE app.events;
 ALTER TABLE app.events_new DROP PRIMARY KEY, ADD PRIMARY KEY (id, created_at);
 CALL partman.create_partition('app.events_new', 'created_at', '1 month', '{"start_partition": "2024-01-01"}');
 
--- copy in batches; repeatable and resumable
+-- copy in batches; stops and resumes where it left off, partitions are created ahead of each batch
 CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "sleep": 1}');
 
--- catch up the tail and swap
+-- a short pause: copy what arrived meanwhile, then swap
+SELECT MAX(id) INTO @copied FROM app.events_new;
 LOCK TABLES app.events WRITE, app.events_new WRITE;
-CALL partman.partition_data_proc('app.events_new', 'app.events', NULL);
+INSERT INTO app.events_new SELECT * FROM app.events WHERE id > @copied;
 RENAME TABLE app.events TO app.events_old, app.events_new TO app.events;
 UNLOCK TABLES;
 
 UPDATE partman.part_config SET table_name = 'events' WHERE table_schema = 'app' AND table_name = 'events_new';
 ```
 
+A finished `partition_data_proc` starts from the beginning of the source when called
+again, and rows that are already in the new table fail the batch with a duplicate
+key. That is why the tail is a plain `INSERT ... SELECT` past the last key copied.
 Rows updated or deleted in the source during the copy are not tracked; if the
 table sees updates, use option 2.
 
