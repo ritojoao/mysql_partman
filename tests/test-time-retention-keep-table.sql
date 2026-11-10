@@ -38,11 +38,12 @@ CALL tap.log_count_is('t.events', 'retention', 'ok', 12, 'create, remove partiti
 
 -- an archive table that already exists: retention logs an error and keeps the partition
 CREATE TABLE t.events_p20261113 (id INT);
+INSERT INTO t.events_p20261113 VALUES (1);
 CALL tap.set_now('2026-11-16 12:00:00');
 CALL partman.run_maintenance();
 CALL tap.has_partition('t', 'events', 'p20261113', 'partition kept');
 CALL tap.log_count_is('t.events', 'retention', 'error', 1, 'one retention error');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''error'' AND message LIKE ''%errno 1050%''',
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''error'' AND message LIKE ''%already exists and holds rows%''',
                   '1', 'error is table exists');
 CALL tap.partition_rows_is('t', 'events', 'p20261113', 1, 'partition still holds its row');
 CALL tap.has_partition('t', 'events', 'p20261119', 'premake still ran');

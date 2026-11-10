@@ -182,7 +182,17 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | M1 |
 | `shell/test-long-trx.sh` | pre-check skips the table | M2 |
 | `shell/test-concurrent-run.sh` | second run skips | M1 |
-| `shell/test-read-only.sh` | no-op on a read-only server | M2 |
+| `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
+| `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
+| `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
+| `test-analyze.sql` | ANALYZE of the previous current partition, setting, column and argument precedence | M2 |
+| `shell/test-event-scheduler.sh` | the event fires every second and maintains; schedule restored | M2 |
+| `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
+| `test-create-partition-options.sql` | every option key and its validation | M2 |
+| `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
+| `test-tap.sql` | the TAP library itself | M1 |
+| `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
+| `shell/test-upgrade.sh` | 0.2.0 install upgraded, layout equals a fresh install | M2 |
 | `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end | M4 |
 | `test-adopt-to-days.sql`, `test-adopt-unix-timestamp.sql` | legacy layouts | M4 |
 | `test-no-pmax.sql` | strict layout with `ADD PARTITION` | M4 |

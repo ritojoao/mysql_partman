@@ -8,15 +8,18 @@ DELIMITER $$
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
+-- Returns at once, logging one 'skipped' row, while the server is read only and setting skip_read_only is on.
+-- A run over every table ends by purging part_log rows older than setting log_retention_days.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(130), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
-BEGIN
+proc: BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
   DECLARE v_first BOOL DEFAULT TRUE;
   DECLARE v_id INT UNSIGNED;
   DECLARE v_run BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE v_wait DECIMAL(10,3) DEFAULT GREATEST(COALESCE(p_wait, CAST(_setting('maintenance_wait') AS DECIMAL(10,3)), 0), 0);
+  DECLARE v_days BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE cur CURSOR FOR
@@ -32,6 +35,18 @@ BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
+  IF COALESCE(_setting('skip_read_only'), 'on') = 'on' AND (@@GLOBAL.read_only = 1 OR @@GLOBAL.super_read_only = 1) THEN
+    BEGIN
+      -- super_read_only refuses even this INSERT; then there is nothing to do but return
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+      CALL _log(NULL, 'maintenance', 'skipped', NULL, 'server is read only (setting skip_read_only is on); nothing done');
+    END;
+    IF v_dry THEN
+      SELECT action, statement, message FROM part_log WHERE FALSE;
+    END IF;
+    LEAVE proc;
+  END IF;
+
   IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
   ELSE
@@ -65,6 +80,17 @@ BEGIN
     CLOSE cur;
 
     SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+
+    IF p_table IS NULL AND NOT v_dry THEN
+      BEGIN
+        -- a failed purge must not fail the run
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        SET v_days = COALESCE(CAST(_setting('log_retention_days') AS UNSIGNED), 0);
+        IF v_days > 0 THEN
+          DELETE FROM part_log WHERE logged_at < NOW(3) - INTERVAL v_days DAY ORDER BY logged_at LIMIT 10000;
+        END IF;
+      END;
+    END IF;
     DO RELEASE_LOCK('partman.maintenance');
     SET @partman_run_id = NULL;
   END IF;

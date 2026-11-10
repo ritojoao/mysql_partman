@@ -179,7 +179,16 @@ CALL partman.run_maintenance();
 
 Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
 Never raises: failures are logged per table, `maintenance_last_run` becomes NULL for that table, and the run continues. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables. Returns
-immediately when the server is read-only or when another run is in progress.
+immediately when the server is read-only (`read_only` or `super_read_only`) and the setting `skip_read_only`
+is `on`, logging one `skipped` row, or when another run is in progress (`skip`). A table is skipped, with a
+`skipped` row naming the session id and its age, while a transaction older than `long_trx_threshold`
+seconds holds a metadata lock on it (needs `performance_schema`; any failure of the check is silent
+and the table is maintained). At the end it deletes `part_log` rows older than `log_retention_days`
+(at most 10000 per run; `0` keeps everything).
+
+ANALYZE returns a result set. Events discard it, but a client that calls maintenance must
+accept multiple results (`CLIENT_MULTI_RESULTS`, on by default in the `mysql` client), or
+MySQL raises error 1312.
 
 ### run_maintenance_table
 
@@ -192,7 +201,9 @@ CALL partman.run_maintenance_table(p_table, p_analyze, p_dry_run);
 Maintains one table regardless of `automatic_maintenance`. With `p_dry_run = 1`
 it writes the statements it would run to `part_log` with status `dry_run`,
 returns them as a result set (`action`, `statement`, `message`), and changes nothing,
-including `maintenance_last_run`. `p_analyze` is accepted and has no effect yet.
+including `maintenance_last_run`. `p_analyze` overrides the analyze decision for
+this call: `1` analyzes, `0` does not, `NULL` follows `part_config.analyze_new_partition`
+and then the setting `analyze`. A run of one table does not purge `part_log`.
 
 ### run_maintenance_proc
 
@@ -203,7 +214,7 @@ CALL partman.run_maintenance_proc(p_wait, p_analyze);
 ```
 
 Same as `run_maintenance()` with explicit seconds to wait between tables (`p_wait` NULL = setting `maintenance_wait`, 0 = no pause, negative = 0) and an
-analyze override (accepted, no effect yet). Name kept for pg_partman familiarity.
+analyze override (as in `run_maintenance_table`). It purges `part_log` at the end, like `run_maintenance()`. Name kept for pg_partman familiarity.
 
 ### What a run does
 
@@ -219,11 +230,19 @@ Retention is off until `retention` is set in `part_config`.
 | `retention` | time: an interval; id: an integer. A partition expires when its upper bound is at or below `NOW() - retention` or `MAX(control) - retention` |
 | `retention_keep_table` | 1: exchange the partition into a standalone table, then drop the empty partition. 0: drop the partition and its data |
 | `retention_schema` | schema for the standalone tables; NULL = same schema |
-| `retention_keep_index` | 0: drop secondary indexes on the standalone table |
+| `retention_keep_index` | 0: drop secondary indexes on the standalone table (the primary key stays); default 1 |
 
-Standalone tables are named `<table>_<partition>`. The newest partition is never
-removed. If a standalone table of that name already exists and is not empty,
-retention stops with an error rather than overwrite it.
+Standalone tables are named `<table>_<partition>`. When that is longer than 64
+characters the name becomes `<table prefix>_<8 hex of SHA2('schema.table', 256)>_<partition>`,
+cut to exactly 64: the hash keeps two long tables with the same prefix apart and is
+the same on every run. The newest partition is never removed.
+
+An archive table left by an interrupted run is handled by what it holds. An empty
+one is reused (it is made plain with `REMOVE PARTITIONING` if needed). One with rows
+while the partition is empty means the run stopped after `EXCHANGE`; only the
+`DROP PARTITION` is left. One with rows while the partition also has rows is never
+overwritten: retention logs an `error` naming the table and the partition, keeps the
+partition and goes on with the next one.
 
 `retention_keep_table = 1` uses `EXCHANGE PARTITION`, which MySQL refuses when the
 table has columns added with `ALGORITHM=INSTANT`. Maintenance detects this and

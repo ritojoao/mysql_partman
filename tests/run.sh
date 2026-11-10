@@ -27,7 +27,7 @@ for image in "${IMAGES[@]}"; do
   docker rm -f "$C" >/dev/null 2>&1
   echo "== $image ($C)"
   docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" "$image" \
-    --innodb-buffer-pool-size=64M --performance-schema=OFF >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
+    --innodb-buffer-pool-size=64M --performance-schema=ON >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
 
   # The entrypoint runs a socket-only server first; wait for TCP on the real one.
   for _ in $(seq 1 120); do

@@ -1,0 +1,55 @@
+-- part_log purge: setting log_retention_days, at the end of run_maintenance and run_maintenance_proc, one bounded DELETE
+CALL tap.plan(13);
+CALL tap.set_now('2026-11-10 12:00:00');
+
+CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CALL partman.create_parent('t.events', 'created_at', 'time', '1 day', 3);
+
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES
+  ('maintenance', 'ok', 'old-100', NOW(3) - INTERVAL 100 DAY),
+  ('maintenance', 'ok', 'old-91',  NOW(3) - INTERVAL 91 DAY),
+  ('maintenance', 'ok', 'old-89',  NOW(3) - INTERVAL 89 DAY),
+  ('maintenance', 'ok', 'old-10',  NOW(3) - INTERVAL 10 DAY);
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message LIKE ''old-%''', '4', 'four marker rows');
+CALL tap.query_is('SELECT value FROM partman.part_settings WHERE name = ''log_retention_days''', '90', 'default is 90 days');
+
+CALL tap.set_now('2026-11-11 00:00:00');
+CALL tap.lives_ok('CALL partman.run_maintenance()', 'run_maintenance');
+CALL tap.query_is('SELECT GROUP_CONCAT(message ORDER BY message) FROM partman.part_log WHERE message LIKE ''old-%''',
+                  'old-10,old-89', 'rows older than 90 days are gone, the others stay');
+CALL tap.query_is('SELECT COUNT(*) > 0 FROM partman.part_log WHERE run_id IS NOT NULL', '1', 'rows of the run itself stay');
+
+-- a run of one table does not purge
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maintenance', 'ok', 'old-200', NOW(3) - INTERVAL 200 DAY);
+CALL partman.run_maintenance_table('t.events', NULL, FALSE);
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-200''', '1', 'run_maintenance_table does not purge');
+
+-- log_retention_days = 0 keeps everything
+UPDATE partman.part_settings SET value = '0' WHERE name = 'log_retention_days';
+CALL partman.run_maintenance();
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-200''', '1', '0 keeps rows forever');
+
+-- run_maintenance_proc purges too; shorter horizon
+UPDATE partman.part_settings SET value = '30' WHERE name = 'log_retention_days';
+CALL partman.run_maintenance_proc(0, NULL);
+CALL tap.query_is('SELECT GROUP_CONCAT(message ORDER BY message) FROM partman.part_log WHERE message LIKE ''old-%''',
+                  'old-10', 'run_maintenance_proc purges with 30 days');
+
+-- a dry run purges nothing
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maintenance', 'ok', 'old-40', NOW(3) - INTERVAL 40 DAY);
+CALL partman.run_maintenance_table('t.events', NULL, TRUE);
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-40''', '1', 'dry run does not purge');
+
+-- one DELETE of at most 10000 rows per run
+SET SESSION cte_max_recursion_depth = 20000;
+INSERT INTO partman.part_log (action, status, message, logged_at)
+  WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10005)
+  SELECT 'maintenance', 'ok', 'bulk', NOW(3) - INTERVAL 300 DAY FROM n;
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''bulk''', '10005', 'bulk rows inserted');
+CALL partman.run_maintenance();
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''bulk''', '5', 'first run deletes 10000');
+CALL partman.run_maintenance();
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''bulk''', '0', 'second run finishes');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-10''', '1', 'recent rows survive');
+
+CALL tap.finish();

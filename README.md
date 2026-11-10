@@ -114,7 +114,7 @@ CALL partman.run_maintenance_proc(2, NULL);              -- same as run_maintena
 ```
 
 `run_maintenance_table(table, analyze, dry_run)` and `run_maintenance_proc(wait, analyze)`
-accept `analyze` for the coming ANALYZE support; it has no effect yet. `run_maintenance()` and
+accept `analyze`: `1` analyzes, `0` does not, `NULL` follows the table column and the setting. `run_maintenance()` and
 `run_maintenance_proc` run tables one at a time in `maintenance_order` (lowest first, `NULL`
 last, then schema and name) and pause `wait` seconds between tables (`NULL` uses the
 `maintenance_wait` setting, 0 does not pause). Every `part_log` row of one call shares a
@@ -128,21 +128,23 @@ For each table, maintenance:
    past the one holding `NOW()` (or `MAX(column)` when `infinite_time_partitions` is 0); for `id` it is `premake` intervals past the one
    holding `MAX(column)`. If `pmax` had rows, the new partitions also cover them,
    which moves those rows once.
-3. Applies retention, if set.
+3. When partitions were added and analyze is on (the `analyze` argument, else `analyze_new_partition`,
+   else the `analyze` setting), runs `ANALYZE PARTITION` on the one that stopped being current.
+4. Applies retention, if set.
 
 A dry run writes every statement it would run to `part_log` with status `dry_run`,
 returns them as a result set (`action`, `statement`, `message`) and changes nothing. Runs are serialized with `GET_LOCK('partman.maintenance')`;
 a second concurrent run logs `skip` and returns. An error on one table is logged
 and the run moves on to the next.
 
-The installed event calls `run_maintenance()` every hour, but `event_scheduler`
-is off by default:
+`run_maintenance()` returns at once on a `read_only` or `super_read_only` server (setting
+`skip_read_only`), skips a table while a transaction older than `long_trx_threshold`
+seconds holds a metadata lock on it (it needs `performance_schema`), and at the end purges
+`part_log` rows older than `log_retention_days`.
 
-```sql
-SET PERSIST event_scheduler = ON;
-```
-
-Or skip the event and call `run_maintenance()` from cron. On replicas, events
+The installed event calls `run_maintenance()` every hour. It needs `event_scheduler = ON`,
+which is the default since MySQL 8.0 but not on RDS and Aurora, where it is set in the
+parameter group (elsewhere: `SET PERSIST event_scheduler = ON;`). Or skip the event and call `run_maintenance()` from cron. On replicas, events
 replicated from the primary are disabled, so only the primary runs them.
 
 ### Retention
@@ -161,8 +163,11 @@ A partition expires when its upper bound is at or below `NOW() - retention`
 (`time`) or `MAX(column) - retention` (`id`). The last partition before `pmax` is
 never dropped. Archive tables are named `<table>_<partition>` (for example
 `archive.events_p20260801`) in `retention_schema`, or in the table's own schema
-when it is `NULL`. If an archive table already exists, retention stops and logs
-an error instead of overwriting it.
+when it is `NULL`. Names over 64 characters become `<table prefix>_<8 hex of SHA-256>_<partition>`.
+An empty archive table left by an interrupted run is reused; one that holds rows while the
+partition also has rows is never overwritten: retention logs an error for that partition and
+goes on. Tables with columns added by `ALGORITHM=INSTANT` cannot use `EXCHANGE`: retention logs
+an `alert` and is skipped (premake continues) until the table is rebuilt.
 
 ### Settings
 
@@ -181,6 +186,13 @@ All per table, in `partman.part_config`:
 | `automatic_maintenance` | 1 | 0 = skipped by `run_maintenance()` |
 | `infinite_time_partitions` | 1 | 0 = premake from `MAX(column)` instead of `NOW()` |
 | `maintenance_order` | `NULL` | lower runs first; `NULL` last |
+| `retention_keep_index` | 1 | 0 = drop the archive table's secondary indexes |
+| `pmax_repair_max_rows` | 100000 | more rows than this in `pmax`: alert, no reorganize |
+| `long_trx_threshold` | 60 | seconds; a transaction this old holding a metadata lock makes the table be skipped; 0 disables |
+| `analyze_new_partition` | `NULL` | 1 or 0 overrides the `analyze` setting for this table |
+
+Global settings are in `partman.part_settings`: `maintenance_wait`, `analyze` (`off`),
+`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything) and `default_premake`.
 
 ### Monitoring
 
@@ -201,6 +213,7 @@ SELECT logged_at, table_schema, table_name, action, status, message
 | `error` | gave up; `message` has the errno |
 | `alert` | rows in `pmax`, or more partitions needed than `max_partitions_per_run` or 8192 |
 | `skip` | another run holds the maintenance lock |
+| `skipped` | server is read-only, or a long transaction holds a metadata lock on the table |
 
 ## Tests
 
@@ -215,14 +228,16 @@ MPM_IMAGES="mysql:8.4" tests/run.sh
 Tests are TAP files written in SQL on a small library (`tests/tap/tap.sql`):
 `tests/test-*.sql` run in one session with the clock fixed by `tap.set_now`, and
 `tests/shell/test-*.sh` cover cases that need a second session (lock retry,
-concurrent runs).
+concurrent runs, long transactions, read-only servers, the event scheduler).
 `MPM_TESTS="tests/test-time-*.sql"` picks files. `tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]`
 runs the same files against an existing server (it drops schemas `t`, `t_archive`
 and `tap` and truncates the partman tables). Covered: daily, weekly, monthly,
 quarterly and yearly time partitions, id partitions (including values above 2^32),
 premake, DROP and EXCHANGE retention, rows in `pmax`, `max_partitions_per_run`,
 error isolation between tables, dry run, adopting a monthly DATE layout,
-create_parent rejections, settings, lock wait retry and concurrent runs. CI runs
+create_parent rejections, settings, lock wait retry, concurrent runs, hourly and
+10 minute intervals, archive names over 64 characters, interrupted archives,
+ANALYZE, `part_log` purge, INSTANT columns and the long-transaction pre-check. CI runs
 the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testing.md](docs/testing.md).
 
 ## MySQL constraints the design works around
@@ -232,7 +247,7 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 - Partitioned tables cannot have foreign keys.
 - Partition ALTERs take a metadata lock.
 - At most 8192 partitions per table.
-- `event_scheduler` is off by default.
+- `event_scheduler` is ON by default since MySQL 8.0, but OFF in the default RDS and Aurora parameter groups.
 - `RANGE COLUMNS` does not accept `TIMESTAMP`, so `time` needs `DATE` or `DATETIME`.
 
 ## Known limits of this cut

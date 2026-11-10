@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 BREAKING CHANGES
 
@@ -37,10 +37,39 @@ NEW FEATURES
   :00/:15/:30/:45, `6 hour` gives 00/06/12/18); intervals must divide 1440 minutes.
   Partition names are `pYYYYMMDD_HHMISS`.
 - Plural units for every unit and the alias `quarterly` (`3 month`).
-- New `part_config` columns for the coming maintenance features: `offset_id`,
-  `date_trunc_interval`, `infinite_time_partitions`, `pmax_repair_max_rows`,
-  `retention_keep_index`, `maintenance_order`, `analyze_new_partition`,
-  `long_trx_threshold`; `part_log.run_id`; `control_type` widened to 64.
+- New `part_config` columns: `offset_id`, `date_trunc_interval`, `infinite_time_partitions`,
+  `pmax_repair_max_rows`, `retention_keep_index`, `maintenance_order`,
+  `analyze_new_partition`, `long_trx_threshold`; `part_log.run_id`;
+  `control_type` widened to 64.
+- Read-only servers: `run_maintenance`, `run_maintenance_proc` and `run_maintenance_table`
+  return at once on `read_only` or `super_read_only` while the setting `skip_read_only`
+  is `on`, logging one `skipped` row.
+- Long-transaction pre-check: a table is skipped (`skipped` row with the processlist id and
+  the age) while a transaction older than `long_trx_threshold` seconds holds a metadata lock
+  on it, found through `performance_schema.metadata_locks`, `threads` and `INNODB_TRX`.
+  0 disables it; any failure of the check is silent.
+- `pmax_repair_max_rows` is enforced with a bounded count: above it, an `alert` and no reorganize.
+- INSTANT columns: with `retention_keep_table = 1`, a table whose `TOTAL_ROW_VERSIONS` is above 0
+  (MySQL refuses `EXCHANGE PARTITION`) gets an `alert` and no retention; premake still runs.
+- `retention_keep_index = 0` drops the archive table's secondary indexes (the primary key stays).
+- Archive names over 64 characters become `<table prefix>_<8 hex of SHA2('schema.table', 256)>_<partition>`.
+- Interrupted archives resume: an empty archive table is reused, one filled by an interrupted
+  `EXCHANGE` only needs the `DROP PARTITION`, and one with rows next to a partition with rows
+  logs an `error` for that partition and the run goes on.
+- ANALYZE of the partition that stopped being current, after new partitions were created
+  (argument `p_analyze`, then `analyze_new_partition`, then the setting `analyze`), logged as
+  action `analyze`. The statement returns a result set; events discard it, and clients need
+  `CLIENT_MULTI_RESULTS` (the `mysql` client has it).
+- `part_log` purge by `log_retention_days` (0 keeps everything): one `DELETE ... LIMIT 10000`
+  at the end of `run_maintenance` and `run_maintenance_proc`.
+- Test runner starts the containers with `performance_schema=ON`. New tests: read-only, long
+  transaction, instant column, `retention_keep_index`, archive name length, archive resume,
+  log purge, ANALYZE and event scheduler (event every second, schedule restored).
+
+FIXES
+
+- The README said `event_scheduler` is off by default; it is ON since MySQL 8.0 (OFF in RDS and
+  Aurora parameter groups).
 - Tests: hourly, 10 and 15 minute, `2 week`, `2 month` and boundary cases (month
   end, leap day, year end, Monday week start, midnight, retention across midnight);
   `tests/shell/test-upgrade.sh` upgrades a 0.2.0 install and compares the layout

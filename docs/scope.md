@@ -65,56 +65,56 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
-| `create_partition` / `create_parent` | `create_parent(table, control, type, interval, premake)` and `create_partition(table, control, interval, options)` | done (basic) / M2 (options) |
+| `create_partition` / `create_parent` | `create_parent(table, control, type, interval, premake)` and `create_partition(table, control, interval, options)` | done (0.3.0) |
 | time control: date, timestamp, timestamptz | DATE, DATETIME via RANGE COLUMNS; TIMESTAMP via `RANGE (UNIX_TIMESTAMP())` | done / M4 |
 | id control with interval | integer columns, RANGE COLUMNS | done |
-| `p_offset_id` | `offset_id` option | M2 |
+| `p_offset_id` | `offset_id` option | done (0.3.0) |
 | epoch: seconds, milliseconds, microseconds, nanoseconds | `epoch` option on integer columns | M4 |
 | text/uuid control with encoder/decoder (UUIDv7) | BINARY(16)/CHAR UUIDv7 with built-in encoder/decoder | M4 (experimental) |
 | list partitioning for id interval 1 | `LIST COLUMNS`, no catch-all | M4 |
 | numeric control (experimental) | not allowed by RANGE COLUMNS | n/a |
-| intervals from 1 second up | minute, hour, day, week, month, year multiples | done (day+) / M2 (sub-day) |
-| `p_date_trunc_interval` | `date_trunc_interval` option | M2 |
-| `p_start_partition` | `start_partition` option | M2 |
+| intervals from 1 second up | minute, hour, day, week, month, year multiples | done (0.3.0) |
+| `p_date_trunc_interval` | `date_trunc_interval` option | done (0.3.0) |
+| `p_start_partition` | `start_partition` option | done (0.3.0) |
 | `p_default_table` | `pmax` is always created; `pmax` option `false` for a strict layout with no catch-all | M4 |
 | `p_template_table`, property inheritance | partitions share the table definition | n/a |
 | `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
 | `create_partition_time`, `create_partition_id` | same names; split the partition that covers the value | M3 |
 | `create_sub_partition` / `create_sub_parent` | `create_sub_parent(table, method, expr, count)`: HASH/KEY only | M6 |
-| name length limit handling | partition names are short by construction; archive table names are truncated to 64 keeping the suffix | M2 |
+| name length limit handling | partition names are short by construction; archive table names are cut to 64 as `<table prefix>_<8 hex SHA-256>_<partition>` | done (0.3.0) |
 | adopt an existing partitioned table | supported when the layout is compatible, including legacy `RANGE (TO_DAYS(col))` | done (RANGE COLUMNS) / M4 (legacy) |
 
 ### Maintenance
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
-| `run_maintenance(p_parent_table, p_analyze, p_jobmon)` | `run_maintenance()` and `run_maintenance_table(table, analyze, dry_run)` | done (basic) / M2 |
-| `run_maintenance_proc(p_wait, ...)` | `run_maintenance_proc(wait, analyze)` | M2 |
+| `run_maintenance(p_parent_table, p_analyze, p_jobmon)` | `run_maintenance()` and `run_maintenance_table(table, analyze, dry_run)` | done (0.3.0) |
+| `run_maintenance_proc(p_wait, ...)` | `run_maintenance_proc(wait, analyze)` | done (0.3.0) |
 | background worker, `pg_partman_bgw.*` GUCs | `run_maintenance_event`, `part_settings` | done (event) / M1 (settings) |
 | premake with catch-up after missed runs | same | done |
-| `infinite_time_partitions` | same column; **default on** because an outgrown `pmax` is expensive in MySQL | M2 (differs) |
+| `infinite_time_partitions` | same column; **default on** because an outgrown `pmax` is expensive in MySQL | done (0.3.0, differs) |
 | `automatic_maintenance` | same | done |
-| `maintenance_order` | same | M2 |
-| `maintenance_last_run` | same | M2 |
+| `maintenance_order` | same | done (0.3.0) |
+| `maintenance_last_run` | same | done (0.3.0) |
 | advisory lock against concurrent runs | `GET_LOCK` | done |
-| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check | M2 / M7 |
+| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check | done (0.3.0) / M7 |
 | per-set error isolation | same | done |
-| `p_analyze`, `run_analyze` | `ANALYZE TABLE ... ANALYZE PARTITION` on the partition that just became current; `run_analyze` | M2 / M3 |
+| `p_analyze`, `run_analyze` | `ANALYZE TABLE ... ANALYZE PARTITION` on the partition that stopped being current (the one before it, when new partitions were created); `run_analyze` | done (0.3.0) / M3 |
 | `check_default` | `check_default(exact_count)`: rows in `pmax` per table | M3 |
 | `partition_gap_fill` | splits partitions wider than the interval | M3 (differs) |
 | `show_partitions`, `show_partition_info`, `show_partition_name` | same names, result sets; plus view `partitions` | M3 |
 | `dump_partitioned_table_definition` | same | M3 |
 | dry run (pg_partman has it only in `reapply_constraints_proc`) | on every maintenance and data-movement entry point | done / ongoing |
-| lock wait handling (`p_lock_wait`, `p_lock_wait_tries`) | per-table `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`; pre-check for long transactions holding metadata locks | done / M2 |
+| lock wait handling (`p_lock_wait`, `p_lock_wait_tries`) | per-table `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`; pre-check for long transactions holding metadata locks | done (0.3.0) |
 
 ### Retention
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
 | `retention` (interval or id count) | same | done |
-| `retention_keep_table` (default true: detach) | same; default true: exchange into `<table>_<partition>` | done; default changes in M2 |
+| `retention_keep_table` (default true: detach) | same; default true: exchange into `<table>_<partition>` | done (default changed in 0.3.0) |
 | `retention_schema` | same | done |
-| `retention_keep_index` | drop secondary indexes of the archive table when false | M2 |
+| `retention_keep_index` | drop secondary indexes of the archive table when false | done (0.3.0) |
 | `retention_keep_publication`, `detach_before_drop`, `maintenance_role`, `inherit_privileges` | no equivalent mechanism | n/a |
 | `drop_partition_time`, `drop_partition_id` | same names | M3 |
 | never drop the newest partition | same | done |
@@ -142,7 +142,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
-| pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done / M2 / M3 |
+| pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done (log purge 0.3.0) / M3 |
 | `dump_partition.py` | `bin/dump_partition.sh`: dump archive tables with a SHA-512 file, then drop | M7 |
 | `check_unique_constraint.py` | `check_unique(table, columns)` | M3 |
 | `vacuum_maintenance.py` | `run_analyze` covers the MySQL need | M3 |
@@ -191,7 +191,7 @@ dry run, lock wait retry, hourly event, shell test harness on three images.
 - GitHub Actions workflow running the matrix.
 - CHANGELOG.
 
-### M2 — 0.3.0 Maintenance engine parity
+### M2 — 0.3.0 Maintenance engine parity (delivered)
 
 - `create_partition(table, control, interval, options)` with `premake`,
   `start_partition`, `offset_id`, `date_trunc_interval`, `automatic_maintenance`,

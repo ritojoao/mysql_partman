@@ -135,7 +135,9 @@ from `information_schema.PARTITIONS.PARTITION_DESCRIPTION`, so adopted tables wi
 any naming scheme work.
 
 Archive tables created by retention are named `<table>_<partition>`, truncated on
-the table part so the result fits 64 characters and keeps the suffix.
+the table part so the result fits 64 characters and keeps the suffix: the form is
+`<table prefix>_<first 8 hex of SHA2('schema.table', 256)>_<partition>`, deterministic, so
+long names sharing a prefix stay distinct and a rerun finds its own archive.
 
 ### Boundaries
 
@@ -172,13 +174,16 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
 
 `run_maintenance()`:
 
-1. Return immediately, logging `skip`, if the server is read-only (replica) and
-   `skip_read_only` is on, or if another run holds `GET_LOCK('partman.maintenance')`.
-2. Purge old `part_log` rows.
-3. For each `part_config` row with `automatic_maintenance = 1`, ordered by
+1. Return immediately if the server is `read_only` or `super_read_only` and
+   `skip_read_only` is on (one `skipped` row), or if another run holds
+   `GET_LOCK('partman.maintenance')` (one `skip` row).
+2. For each `part_config` row with `automatic_maintenance = 1`, ordered by
    `maintenance_order` (NULLs last) then name, call `_maintain_one` inside an
    error handler, so one broken table never stops the rest. Sleep
    `maintenance_wait` between tables.
+3. Purge `part_log` rows older than `log_retention_days` (0 = keep all): one
+   `DELETE ... LIMIT 10000`, never in a dry run, silent if it fails.
+   `run_maintenance_proc` does the same; `run_maintenance_table` does not.
 
 `_maintain_one(config_id, analyze, dry_run)`:
 
@@ -186,23 +191,35 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
 2. Read the layout from `information_schema.PARTITIONS`; verify it still matches
    the config (method, expression, catch-all). A mismatch is an `error`, no DDL.
 3. Pre-check locks: if a transaction older than `long_trx_threshold` holds a
-   metadata lock on the table (`performance_schema.metadata_locks`), log `skip`
-   and return. The ALTER would queue behind it and stall every new query.
-4. Check `pmax` (see above).
+   metadata lock on the table (`performance_schema.metadata_locks` joined with
+   `threads` and `information_schema.INNODB_TRX`), log `skipped` with the
+   processlist id and the age, and return without touching `maintenance_last_run`.
+   The ALTER would queue behind it and stall every new query. Threshold 0 disables
+   the check; if the check itself fails (no `performance_schema`, no privilege) it
+   is silent and the table is maintained.
+4. Count the rows in `pmax`, bounded by `LIMIT pmax_repair_max_rows + 1`. Above the
+   limit: `alert`, no reorganize, no new partitions (retention still runs).
 5. Premake. Target upper bound:
    - time, `infinite_time_partitions = 1`: start of the current period + (`premake` + 1) intervals.
    - time, `infinite_time_partitions = 0`: same, from the period of `MAX(control)`; nothing when the table is empty.
    - id: from the interval that holds `MAX(control)`.
    Build the missing partitions from the current last bound to the target, capped
    by `max_partitions_per_run` and the 8192 limit, and run one REORGANIZE (or ADD).
-6. Retention. Partitions whose upper bound is at or below the cutoff
+6. If this run created partitions and analyze is on (argument, else
+   `analyze_new_partition`, else setting `analyze`), `ALTER TABLE ... ANALYZE PARTITION`
+   the partition before the one holding `NOW()` (or `MAX(control)` for id), logged
+   as action `analyze`.
+7. Retention. Partitions whose upper bound is at or below the cutoff
    (`NOW() - retention`, or `MAX(control) - retention` for id), never the newest
-   one before `pmax`. With `retention_keep_table = 1`, per partition:
+   one before `pmax`. With `retention_keep_table = 1`, first the instant-column
+   guard: if `INNODB_TABLES.TOTAL_ROW_VERSIONS` is above 0 (MySQL refuses EXCHANGE),
+   an `alert` is logged and retention is skipped. Then per partition:
    `CREATE TABLE archive LIKE parent`, `REMOVE PARTITIONING`, `EXCHANGE`,
-   `DROP PARTITION`, optionally drop the archive's secondary indexes. Otherwise a
-   single `DROP PARTITION p1, p2, ...`. ADD and DROP are never in one statement.
-7. If a new partition became current since the last run and analyze is on,
-   `ALTER TABLE ... ANALYZE PARTITION` the previous current partition.
+   `DROP PARTITION`, and with `retention_keep_index = 0` the archive's secondary
+   indexes are dropped. An existing archive is reused when empty; one holding rows
+   next to a partition that also has rows is an `error` for that partition and the
+   loop goes on. Otherwise a single `DROP PARTITION p1, p2, ...`. ADD and DROP are
+   never in one statement.
 8. Set `maintenance_last_run`. On error it is set to NULL, which monitoring picks up.
 
 Every DDL goes through `_exec`, which applies `lock_wait_timeout`, retries on
@@ -255,8 +272,9 @@ shows how to get the target `PARTITION BY` clause from
 
 Routines are `SQL SECURITY DEFINER`. The definer needs, on managed schemas:
 `SELECT, INSERT, DELETE, ALTER, CREATE, DROP`; on archive schemas: `CREATE, ALTER,
-DROP, INSERT`; `SELECT` on `performance_schema.metadata_locks` for the lock
-pre-check (optional); `EVENT` on `partman`. Callers only need `EXECUTE` on the
+DROP, INSERT`; `SELECT` on `performance_schema.metadata_locks` and `threads`, plus `PROCESS`
+(for `INNODB_TRX`), for the lock pre-check (optional: without them it is silent
+and skipped); `EVENT` on `partman`. Callers only need `EXECUTE` on the
 routines they use. M7 ships a script that creates such a definer.
 
 ## Compatibility
