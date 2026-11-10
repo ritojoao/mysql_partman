@@ -206,13 +206,15 @@ no session setting left behind. It returns one result set with the columns
 |---|---|
 | `alter_sql` | the full `ALTER TABLE ... PARTITION BY ...` statement the call would run; NULL when the table would be adopted |
 | `partition_clause` | the same statement without `ALTER TABLE <table> `, the part an online schema change tool takes as its alter |
-| `gh_ost` | `gh-ost --database=<schema> --table=<table> --alter=<partition_clause quoted> --execute` |
-| `pt_osc` | `pt-online-schema-change --alter <partition_clause quoted> D=<schema>,t=<table> --execute` |
-| `note` | `table would be adopted; no ALTER needed` when the table is already partitioned as expected, else NULL |
+| `gh_ost` | ``gh-ost --database='<schema>' --table='<table>' --alter='<partition_clause>' --execute`` |
+| `pt_osc` | ``pt-online-schema-change --alter '<partition_clause>' 'D=<schema>,t=<table>' --execute``; NULL when the schema or table name has a comma |
+| `note` | `table would be adopted; no ALTER needed` when the table is already partitioned as expected; a message that `pt_osc` is NULL when a name has a comma; else NULL |
 
-One `part_log` row is written with action `create_parent`, status `dry_run` and the statement. Both tool
-lines quote the clause with SQL `QUOTE()`; quoting for your shell is up to you, so review and edit the lines
-(add host, user, password options and the tool's own safety flags) before running them. Nothing in
+One `part_log` row is written with action `create_parent`, status `dry_run` and the statement. In both
+lines the names and the clause are single-quoted for a POSIX shell (a single quote inside becomes ``'\''``); a name with
+a comma gives no `pt_osc` line (it cannot be written in the DSN) and a `note`. Review and edit the lines (add
+host, user, password options and the tool's own safety flags) before running them. The lines are not run by CI:
+check them against your tool version (see the gh-ost and pt-online-schema-change docs for flags). Nothing in
 mysql_partman runs gh-ost or pt-online-schema-change.
 
 ```sql

@@ -157,7 +157,7 @@ prints the command lines, you run them.
    ```
 
    The result has `alter_sql`, `partition_clause`, `gh_ost` and `pt_osc`.
-2. Edit the `gh_ost` or `pt_osc` line (connection options, shell quoting, the tool's safety flags) and run it on a copy first, then on the table.
+2. Edit the `gh_ost` or `pt_osc` line (connection options, the tool's safety flags; names and clause are already single-quoted for a POSIX shell, and a name with a comma gives no `pt_osc` line and a `note`) and run it on a copy first, then on the table.
 3. Adopt the table. The same call without `dry_run` finds the table partitioned the way it would have been
    created and registers it; no `allow_copy` is needed because nothing is copied:
 

@@ -587,9 +587,11 @@ main: BEGIN
       DELETE FROM part_config WHERE id = v_id;
       SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
       SELECT v_sql AS alter_sql, v_clause AS partition_clause,
-             CONCAT('gh-ost --database=', v_schema, ' --table=', v_table, ' --alter=', QUOTE(v_clause), ' --execute') AS gh_ost,
-             CONCAT('pt-online-schema-change --alter ', QUOTE(v_clause), ' D=', v_schema, ',t=', v_table, ' --execute') AS pt_osc,
-             CAST(NULL AS CHAR) AS note;
+             _gh_ost_cmd(v_schema, v_table, v_clause) AS gh_ost,
+             _pt_osc_cmd(v_schema, v_table, v_clause) AS pt_osc,
+             IF(LOCATE(',', v_schema) > 0 OR LOCATE(',', v_table) > 0,
+                'pt_osc is NULL: a comma in the schema or table name cannot be written in the DSN; write it by hand',
+                CAST(NULL AS CHAR)) AS note;
       LEAVE main;
     END IF;
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
