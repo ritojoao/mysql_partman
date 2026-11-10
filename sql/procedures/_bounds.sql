@@ -27,11 +27,17 @@ BEGIN
   DECLARE v_fmt VARCHAR(32);
   DECLARE v_pos, v_cur INT;
   DECLARE v_fq TEXT;
-  DECLARE v_old_exp BIGINT DEFAULT @@SESSION.information_schema_stats_expiry;
+  -- information_schema_stats_expiry is MySQL 8 only; NULL = not read (MariaDB, or nothing to restore yet)
+  DECLARE v_old_exp BIGINT DEFAULT NULL;
   -- a failure must not leave the caller's session with statistics caching off
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
-    SET SESSION information_schema_stats_expiry = v_old_exp;
+    IF v_old_exp IS NOT NULL THEN
+      SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
     RESIGNAL;
   END;
 
@@ -61,7 +67,17 @@ BEGIN
     is_current  TINYINT NOT NULL DEFAULT 0
   );
 
-  SET SESSION information_schema_stats_expiry = 0;
+  IF _server_flavor() = 'mysql' THEN
+    SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    SET v_old_exp = @partman_v;
+    SET @partman_q = 'SET SESSION information_schema_stats_expiry = 0';
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+  END IF;
   IF v_ptype = 'time' THEN
     -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, table_rows, data_bytes, index_bytes)
@@ -109,7 +125,12 @@ BEGIN
     SET v_cur = COALESCE(v_cur, (SELECT MIN(pos) FROM _partition_bounds));
     UPDATE _partition_bounds SET is_current = 1 WHERE pos = v_cur;
   END IF;
-  SET SESSION information_schema_stats_expiry = v_old_exp;
+  IF v_old_exp IS NOT NULL THEN
+    SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+  END IF;
 END$$
 
 DELIMITER ;

@@ -57,7 +57,15 @@ proc: BEGIN
       SET v_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members
                      WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1);
     END;
-    SET v_skip = _skip_reason(@@GLOBAL.read_only, @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only, v_role);
+    -- super_read_only and innodb_read_only are read dynamically, on MySQL only (MariaDB: 0)
+    SET @partman_sro = 0, @partman_iro = 0;
+    IF _server_flavor() = 'mysql' THEN
+      SET @partman_q = 'SELECT @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only INTO @partman_sro, @partman_iro';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
+    SET v_skip = _skip_reason(@@GLOBAL.read_only, @partman_sro, @partman_iro, v_role);
   END IF;
   IF v_skip IS NOT NULL THEN
     BEGIN
