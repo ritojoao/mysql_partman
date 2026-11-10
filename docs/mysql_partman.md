@@ -1,0 +1,514 @@
+# mysql_partman reference
+
+This is the reference for every object in the `partman` schema. It describes the
+target API for 1.0; each object carries the version that introduces it. Anything
+marked later than the installed `partman.version()` is not there yet. See
+[scope.md](scope.md) for the roadmap and [mysql_partman_howto.md](mysql_partman_howto.md)
+for worked examples.
+
+- [About](#about)
+- [Conventions](#conventions)
+- [Scheduling](#scheduling)
+- [Creation](#creation)
+- [Maintenance](#maintenance)
+- [Inspection](#inspection)
+- [Data movement](#data-movement)
+- [Destruction](#destruction)
+- [Tables](#tables)
+- [Views](#views)
+- [Scripts](#scripts)
+
+## About
+
+mysql_partman creates and maintains RANGE (and LIST) partitions on MySQL tables,
+by time or by integer id. A table is registered once; after that a scheduled
+procedure keeps partitions created ahead of the data and applies retention.
+
+Key properties:
+
+- Partitions are premade, so inserts never wait for DDL. Premake works by
+  splitting an empty catch-all partition, `pmax`, which is a metadata-only change.
+- If maintenance falls behind, rows land in `pmax` instead of failing. That is
+  reported, and repaired automatically while it is small.
+- Retention drops old partitions or exchanges them into standalone archive tables.
+- Everything is logged in `partman.part_log`. Every maintenance entry point has a
+  dry run.
+- No table copy is ever started by scheduled maintenance.
+
+## Conventions
+
+- **Table names** are always passed as `'schema.table'`. Backticks are accepted
+  and required when a name contains a dot.
+- **NULL means default** for every parameter.
+- **Intervals** are strings: `'<n> <unit>'` with unit `minute`, `hour`, `day`,
+  `week`, `month`, `year` (plural accepted), or the aliases `hourly`, `daily`,
+  `weekly`, `monthly`, `quarterly`, `yearly`. For id partitioning the interval is
+  an integer in a string, for example `'1000000'`.
+- **Options** are passed as a JSON object: `'{"premake": 8, "retention": "90 day"}'`.
+  Unknown keys raise an error.
+- **Booleans** are `TINYINT(1)`: 1 or 0.
+- **Results** come back as result sets, since a MySQL procedure cannot return a
+  value. Procedures that are useful to compose also have OUT-parameter variants,
+  named with the suffix `_out`.
+- **Errors** in arguments raise `SQLSTATE '45000'` with a message starting with
+  `partman: `.
+- Objects whose name starts with `_` are internal.
+
+## Scheduling
+
+Maintenance must be called regularly. Two ways:
+
+- The event `partman.run_maintenance_event` calls `run_maintenance()` every hour.
+  It needs `event_scheduler = ON` (the default from MySQL 8.0; off by default on
+  RDS/Aurora, where it is set in the parameter group).
+- Any external scheduler: `mysql -e "CALL partman.run_maintenance()"`.
+
+Choose an interval of at most half the smallest partition interval. For hourly
+partitions run it every 10 or 15 minutes:
+
+```sql
+ALTER EVENT partman.run_maintenance_event ON SCHEDULE EVERY 15 MINUTE;
+```
+
+Running more often is harmless; a run with nothing to do executes no DDL.
+
+## Creation
+
+### create_parent
+
+*Since 0.1.0.*
+
+```sql
+CALL partman.create_parent(p_table, p_control, p_type, p_interval, p_premake);
+```
+
+The short form. Registers a table and creates its first partitions.
+
+| argument | meaning |
+|---|---|
+| `p_table` | `'schema.table'` |
+| `p_control` | partitioning column |
+| `p_type` | `'time'` or `'id'` |
+| `p_interval` | see Conventions |
+| `p_premake` | partitions to keep ahead of the current one; NULL = 4 |
+
+The table must be empty and unpartitioned, or already partitioned in a layout
+mysql_partman understands (it is then adopted unchanged). Validation done before
+any DDL:
+
+- the control column exists, is `NOT NULL`, and has a supported type;
+- every PRIMARY and UNIQUE key includes the control column;
+- the table has no foreign keys in either direction;
+- the table is InnoDB and has no FULLTEXT or SPATIAL index;
+- the table is not already managed.
+
+### create_partition
+
+*Since 0.3.0.*
+
+```sql
+CALL partman.create_partition(p_table, p_control, p_interval, p_options);
+```
+
+The full form. The partition type (`time` or `id`) is derived from the column
+type unless `epoch` is given. Options:
+
+| key | default | meaning |
+|---|---|---|
+| `premake` | setting `default_premake` (4) | partitions kept ahead |
+| `start_partition` | current period / 0 | first partition's lower bound: a date/time or an integer |
+| `offset_id` | 0 | shift id boundaries, e.g. interval 1000 and offset 1 give 1, 1001, 2001 |
+| `date_trunc_interval` | derived from interval | truncate boundaries to `'week'`, `'month'`, `'quarter'`, `'year'` for intervals that do not align by themselves, e.g. `'2 week'` |
+| `epoch` | `none` | integer column holds a Unix time in `seconds`, `milliseconds`, `microseconds` or `nanoseconds`; partitioning is then by time (0.5.0) |
+| `infinite_time_partitions` | 1 | 1: premake from the clock. 0: premake from the newest row, as pg_partman does by default |
+| `automatic_maintenance` | 1 | 0: only `run_maintenance_table` touches it |
+| `retention`, `retention_keep_table`, `retention_keep_index`, `retention_schema` | none, 1, 1, NULL | see [Retention](#retention) |
+| `maintenance_order` | NULL | lower runs first; NULL last |
+| `pmax` | true | false: no catch-all partition; inserts beyond the last partition fail (0.5.0) |
+| `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
+
+### Supported control columns
+
+| column type | partition type | method | since |
+|---|---|---|---|
+| `DATE`, `DATETIME[(n)]` | time | `RANGE COLUMNS(col)` | 0.1.0 |
+| `TINYINT` … `BIGINT` | id | `RANGE COLUMNS(col)` | 0.1.0 |
+| `TIMESTAMP[(n)]` | time | `RANGE (UNIX_TIMESTAMP(col))` | 0.5.0 |
+| integer + `epoch` | time | `RANGE COLUMNS(col)` with integer bounds | 0.5.0 |
+| integer, interval `'1'`, option `"type": "list"` | id | `LIST COLUMNS(col)` | 0.5.0 |
+| `BINARY(16)` / `CHAR(36)` UUIDv7 | time | `RANGE COLUMNS(col)` | 0.5.0, experimental |
+
+Existing layouts `RANGE (TO_DAYS(col))`, `RANGE (TO_SECONDS(col))`,
+`RANGE (YEAR(col))` and `RANGE (UNIX_TIMESTAMP(col))` are adopted and maintained
+(0.5.0); new tables never get them, except TIMESTAMP columns.
+
+### create_sub_parent
+
+*Since 0.7.0.*
+
+```sql
+CALL partman.create_sub_parent(p_table, p_method, p_expr, p_count);
+```
+
+Adds `SUBPARTITION BY HASH(expr)` or `KEY(columns)` with `p_count` subpartitions
+to a managed table. MySQL allows only these two methods and one level. On a
+non-empty table this is a blocking copy and needs `allow_copy`. The 8192 limit
+counts subpartitions, so the usable number of partitions is `8192 / p_count`.
+
+### create_partition_time, create_partition_id
+
+*Since 0.4.0.*
+
+```sql
+CALL partman.create_partition_time(p_table, p_time);
+CALL partman.create_partition_id(p_table, p_id);
+```
+
+Create the partition that would hold the given value if it does not exist yet,
+plus any between it and the current last partition. Used to prepare for a backfill.
+
+## Maintenance
+
+### run_maintenance
+
+*Since 0.1.0.*
+
+```sql
+CALL partman.run_maintenance();
+```
+
+Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
+Never raises: failures are logged per table and the run continues. Returns
+immediately when the server is read-only or when another run is in progress.
+
+### run_maintenance_table
+
+*Since 0.1.0; `p_analyze` since 0.3.0.*
+
+```sql
+CALL partman.run_maintenance_table(p_table, p_analyze, p_dry_run);
+```
+
+Maintains one table regardless of `automatic_maintenance`. With `p_dry_run = 1`
+it writes the statements it would run to `part_log` with status `dry_run`,
+returns them as a result set, and changes nothing.
+
+### run_maintenance_proc
+
+*Since 0.3.0.*
+
+```sql
+CALL partman.run_maintenance_proc(p_wait, p_analyze);
+```
+
+Same as `run_maintenance()` with explicit seconds to wait between tables and an
+analyze override. Name kept for pg_partman familiarity.
+
+### What a run does
+
+For each table: verify the layout, check for blocking long transactions, check
+`pmax`, premake, retention, analyze. See [architecture.md](architecture.md#maintenance-algorithm).
+
+### Retention
+
+Retention is off until `retention` is set in `part_config`.
+
+| column | meaning |
+|---|---|
+| `retention` | time: an interval; id: an integer. A partition expires when its upper bound is at or below `NOW() - retention` or `MAX(control) - retention` |
+| `retention_keep_table` | 1: exchange the partition into a standalone table, then drop the empty partition. 0: drop the partition and its data |
+| `retention_schema` | schema for the standalone tables; NULL = same schema |
+| `retention_keep_index` | 0: drop secondary indexes on the standalone table |
+
+Standalone tables are named `<table>_<partition>`. The newest partition is never
+removed. If a standalone table of that name already exists and is not empty,
+retention stops with an error rather than overwrite it.
+
+`retention_keep_table = 1` uses `EXCHANGE PARTITION`, which MySQL refuses when the
+table has columns added with `ALGORITHM=INSTANT`. Maintenance detects this and
+logs an `alert`; rebuild the table once (`ALTER TABLE t ENGINE=InnoDB`, or an
+online schema change tool) to clear it.
+
+### run_analyze
+
+*Since 0.4.0.*
+
+```sql
+CALL partman.run_analyze(p_table, p_partitions);
+```
+
+`ANALYZE TABLE ... ` limited to the listed partitions (`NULL`: the current and
+previous partition). `p_table` NULL runs over every managed table.
+
+### check_default
+
+*Since 0.4.0.*
+
+```sql
+CALL partman.check_default(p_exact_count);
+```
+
+Returns one row per managed table that has rows in `pmax`:
+`table_schema, table_name, row_count`. With `p_exact_count = 0` it stops at the
+first row and reports 1, which is cheap on any size. An empty result means healthy.
+The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
+
+### partition_gap_fill
+
+*Since 0.4.0.*
+
+```sql
+CALL partman.partition_gap_fill(p_table, p_dry_run);
+```
+
+A RANGE table cannot have holes, but an adopted or hand-edited table can have a
+partition that spans several intervals. This splits such partitions to the
+configured interval. Splitting a partition with rows copies them and blocks
+writes to it; use the dry run first.
+
+## Inspection
+
+All *since 0.4.0*.
+
+### show_partitions
+
+```sql
+CALL partman.show_partitions(p_table, p_order);   -- 'ASC' or 'DESC'
+```
+
+One row per partition: `partition_name, lower_bound, upper_bound, table_rows,
+data_bytes, index_bytes, is_current, is_catch_all`. Bounds are shown in the
+control column's terms (dates for time, integers for id) whatever the method.
+
+### show_partition_info
+
+```sql
+CALL partman.show_partition_info(p_table, p_partition);
+```
+
+The same columns for a single partition.
+
+### show_partition_name
+
+```sql
+CALL partman.show_partition_name(p_table, p_value);
+```
+
+For a value of the control column: `partition_name, lower_bound, upper_bound,
+partition_exists`. Works for partitions that do not exist yet.
+
+### dump_partitioned_table_definition
+
+```sql
+CALL partman.dump_partitioned_table_definition(p_table);
+```
+
+Returns SQL that recreates the management of the table elsewhere: a
+`create_partition` call with the current options and an `UPDATE part_config` for
+the remaining columns. Also returns the bare `PARTITION BY ...` clause, for use
+with `gh-ost --alter` or `pt-online-schema-change --alter`.
+
+### check_unique
+
+```sql
+CALL partman.check_unique(p_table, p_columns);
+```
+
+MySQL forces the control column into every unique key, so a key like
+`(id, created_at)` no longer guarantees that `id` alone is unique. This reports
+values of `p_columns` (comma separated) that appear more than once. It scans the
+table. Counterpart of pg_partman's `check_unique_constraint.py`.
+
+## Data movement
+
+All *since 0.6.0*.
+
+### partition_data_proc
+
+```sql
+CALL partman.partition_data_proc(p_table, p_source_table, p_options);
+```
+
+Moves rows into a managed table in batches, one transaction per batch.
+
+- With `p_source_table`: copies from a plain table with the same columns, in
+  primary key order, creating partitions as needed. This is how an existing table
+  is partitioned without a long lock.
+- With `p_source_table` NULL: empties `pmax` by creating the partitions its rows
+  need. This is a blocking REORGANIZE and is meant for a maintenance window.
+
+| option | default | meaning |
+|---|---|---|
+| `batch_size` | 10000 | rows per transaction |
+| `batches` | NULL | stop after this many batches; NULL = until done |
+| `sleep` | 0 | seconds between batches |
+| `delete_source` | false | delete each batch from the source after copying it |
+| `max_lag` | NULL | pause while `Seconds_Behind_Source` of the named replica check exceeds this (needs a monitoring table; see howto) |
+
+Progress is logged, and stored in `part_config.partition_data_position`, so a
+stopped run resumes where it left off. Scheduled maintenance skips the table
+while a run is in progress.
+
+### Partitioning an existing table
+
+Three supported paths, all in the howto:
+
+1. Offline, one statement: `create_partition(..., '{"allow_copy": true}')`.
+2. Online with mysql_partman only: new partitioned table, `partition_data_proc`,
+   `RENAME TABLE` swap.
+3. Online with gh-ost, pt-online-schema-change or spirit, using the clause from
+   `dump_partitioned_table_definition`, then `create_parent` to adopt the result.
+
+## Destruction
+
+### undo_partition
+
+*Since 0.6.0.*
+
+```sql
+CALL partman.undo_partition(p_table, p_keep_config);
+```
+
+`ALTER TABLE ... REMOVE PARTITIONING`: one blocking table copy. Removes the table
+from `part_config` unless `p_keep_config = 1`.
+
+### undo_partition_proc
+
+*Since 0.6.0.*
+
+```sql
+CALL partman.undo_partition_proc(p_table, p_target_table, p_options);
+```
+
+Batched alternative: moves rows from the managed table into an unpartitioned
+`p_target_table`, oldest partition first, dropping each partition as it empties.
+Options as in `partition_data_proc`. Sets `undo_in_progress`, which suspends
+maintenance for the table.
+
+### drop_partition_time, drop_partition_id
+
+*Since 0.4.0.*
+
+```sql
+CALL partman.drop_partition_time(p_table, p_retention, p_keep_table, p_retention_schema, p_dry_run);
+CALL partman.drop_partition_id(p_table, p_retention, p_keep_table, p_retention_schema, p_dry_run);
+```
+
+Apply retention once with explicit values, without storing them in `part_config`.
+NULL arguments fall back to the stored configuration.
+
+### config_cleanup
+
+*Since 0.4.0.*
+
+```sql
+CALL partman.config_cleanup(p_table);
+```
+
+Stops managing the table: removes its `part_config` row. The table and its
+partitions are left exactly as they are. Log rows are kept.
+
+## Tables
+
+### part_config
+
+One row per managed table.
+
+| column | type | default | since | meaning |
+|---|---|---|---|---|
+| `id` | BIGINT | auto | 0.1.0 | |
+| `table_schema`, `table_name` | VARCHAR(64) | | 0.1.0 | unique together |
+| `control_column` | VARCHAR(64) | | 0.1.0 | |
+| `control_type` | VARCHAR(64) | | 0.1.0 | column data type at registration |
+| `partition_type` | ENUM('time','id') | | 0.1.0 | |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_to_days`, `range_to_seconds`, `range_year`, `list_columns` |
+| `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
+| `epoch` | VARCHAR(16) | `none` | 0.5.0 | |
+| `offset_id` | BIGINT | 0 | 0.3.0 | |
+| `date_trunc_interval` | VARCHAR(16) | NULL | 0.3.0 | |
+| `has_pmax` | TINYINT(1) | 1 | 0.5.0 | |
+| `premake` | INT | 4 | 0.1.0 | |
+| `infinite_time_partitions` | TINYINT(1) | 1 | 0.3.0 | |
+| `max_partitions_per_run` | INT | 100 | 0.1.0 | |
+| `pmax_repair_max_rows` | BIGINT | 100000 | 0.3.0 | above this, rows in `pmax` are only alerted |
+| `retention` | VARCHAR(32) | NULL | 0.1.0 | |
+| `retention_keep_table` | TINYINT(1) | 1 (0 before 0.3.0) | 0.1.0 | |
+| `retention_keep_index` | TINYINT(1) | 1 | 0.3.0 | |
+| `retention_schema` | VARCHAR(64) | NULL | 0.1.0 | |
+| `automatic_maintenance` | TINYINT(1) | 1 | 0.1.0 | |
+| `maintenance_order` | INT | NULL | 0.3.0 | |
+| `maintenance_last_run` | DATETIME | NULL | 0.3.0 | NULL after a failed run (`last_run_at` before 0.3.0) |
+| `analyze_new_partition` | TINYINT(1) | NULL | 0.3.0 | NULL = global setting |
+| `lock_wait_timeout` | INT | 5 | 0.1.0 | seconds |
+| `lock_retries` | INT | 3 | 0.1.0 | |
+| `lock_retry_sleep` | INT | 2 | 0.1.0 | seconds |
+| `long_trx_threshold` | INT | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
+| `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | | NULL | 0.7.0 | |
+| `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
+| `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
+| `partition_data_position` | JSON | NULL | 0.6.0 | |
+| `created_at` | DATETIME | now | 0.1.0 | |
+
+Columns are meant to be edited with plain `UPDATE`. Changing `partition_interval`
+applies to partitions created from then on. Do not change `control_column`,
+`partition_type` or `partition_method`; unregister and register again.
+
+### part_settings
+
+*Since 0.2.0.* Global `name`/`value` settings.
+
+| name | default | meaning |
+|---|---|---|
+| `maintenance_wait` | `0` | seconds between tables |
+| `analyze` | `off` | analyze the partition that just stopped being current |
+| `skip_read_only` | `on` | do nothing on read-only servers |
+| `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
+| `default_premake` | `4` | |
+
+### part_log
+
+| column | meaning |
+|---|---|
+| `id`, `logged_at` | |
+| `run_id` | groups the rows of one call (0.3.0) |
+| `config_id`, `table_schema`, `table_name` | NULL for run-level rows |
+| `action` | `create_parent`, `premake`, `retention`, `check_pmax`, `maintenance`, `analyze`, `partition_data`, `undo`, `gap_fill` |
+| `status` | `ok`, `dry_run`, `retry`, `error`, `alert`, `skip` |
+| `statement` | SQL run or planned |
+| `message` | error text, counts, reason |
+
+## Views
+
+*Since 0.4.0.*
+
+### partitions
+
+Every partition of every managed table with decoded bounds; what
+`show_partitions` returns, for all tables at once.
+
+### status
+
+One row per managed table, made for monitoring and exporters:
+
+| column | meaning |
+|---|---|
+| `table_schema`, `table_name` | |
+| `partitions` | count |
+| `premade` | partitions ahead of the current one |
+| `premake` | configured value |
+| `pmax_rows_estimate` | from table statistics; use `check_default` for an exact answer |
+| `oldest_partition`, `newest_partition` | |
+| `maintenance_last_run` | |
+| `seconds_since_last_run` | |
+| `last_status` | worst status logged in the last run |
+| `errors_24h`, `alerts_24h` | |
+| `partitions_left` | distance to the 8192 limit |
+
+## Scripts
+
+*Since 0.8.0.*
+
+- `bin/dump_partition.sh`: dumps every standalone table in a schema produced by
+  `retention_keep_table` with `mysqldump`, writes a SHA-512 next to each dump, and
+  drops the table only after the dump verified. Counterpart of `dump_partition.py`.
+- `bin/create_definer.sql`: creates a least-privilege account to own the routines.

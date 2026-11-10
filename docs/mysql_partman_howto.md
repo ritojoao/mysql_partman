@@ -1,0 +1,311 @@
+# mysql_partman how-to
+
+Worked examples. Each section says which version it needs; check
+`SELECT partman.version();`. The reference is [mysql_partman.md](mysql_partman.md).
+
+- [Daily partitions by time](#daily-partitions-by-time)
+- [Partitions by id](#partitions-by-id)
+- [Retention](#retention)
+- [Preview before running](#preview-before-running)
+- [Monitoring](#monitoring)
+- [Rows ended up in pmax](#rows-ended-up-in-pmax)
+- [Adopting a table that is already partitioned](#adopting-a-table-that-is-already-partitioned)
+- [Partitioning an existing table](#partitioning-an-existing-table)
+- [TIMESTAMP columns](#timestamp-columns)
+- [Backfilling old data](#backfilling-old-data)
+- [Replication and failover](#replication-and-failover)
+- [RDS and Aurora](#rds-and-aurora)
+- [Removing partitioning](#removing-partitioning)
+
+## Daily partitions by time
+
+*0.1.0*
+
+```sql
+CREATE TABLE app.events (
+  id         BIGINT NOT NULL AUTO_INCREMENT,
+  created_at DATETIME NOT NULL,
+  payload    JSON,
+  PRIMARY KEY (id, created_at),
+  KEY (created_at)
+);
+
+CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 7);
+```
+
+The primary key includes `created_at` because MySQL requires the partition column
+in every unique key. On 2026-11-10 the table gets `p20261110` to `p20261117` and
+`pmax`. From here on the hourly event keeps seven days ahead.
+
+Other intervals: `'1 week'`, `'1 month'`, `'3 month'`, `'1 year'`; from 0.3.0 also
+`'1 hour'`, `'15 minute'`. For sub-day intervals lower the event interval:
+
+```sql
+ALTER EVENT partman.run_maintenance_event ON SCHEDULE EVERY 10 MINUTE;
+```
+
+## Partitions by id
+
+*0.1.0*
+
+```sql
+CREATE TABLE app.orders (
+  id       BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  customer INT NOT NULL,
+  total    DECIMAL(12,2) NOT NULL
+);
+
+CALL partman.create_parent('app.orders', 'id', 'id', '1000000', 4);
+```
+
+Partitions `p0`, `p1000000`, … each hold one million ids. Maintenance looks at
+`MAX(id)` and keeps four partitions beyond the one being filled. Size the interval
+so that four partitions take much longer to fill than the maintenance interval.
+
+## Retention
+
+*0.1.0*
+
+```sql
+-- keep 90 days, discard older data
+UPDATE partman.part_config
+   SET retention = '90 day', retention_keep_table = 0
+ WHERE table_schema = 'app' AND table_name = 'events';
+
+-- keep 90 days in the table, move older partitions to schema archive as plain tables
+CREATE DATABASE IF NOT EXISTS archive;
+UPDATE partman.part_config
+   SET retention = '90 day', retention_keep_table = 1, retention_schema = 'archive'
+ WHERE table_schema = 'app' AND table_name = 'events';
+```
+
+With `retention_keep_table = 1` each expired partition becomes a table such as
+`archive.events_p20260801`. Dump and drop those on your own schedule (from 0.8.0,
+`bin/dump_partition.sh` does both safely).
+
+For id tables retention is a count of ids: `retention = '50000000'` keeps the
+partitions that overlap the newest fifty million ids.
+
+## Preview before running
+
+*0.1.0*
+
+```sql
+CALL partman.run_maintenance_table('app.events', NULL, 1);   -- before 0.3.0: ('app.events', TRUE)
+
+SELECT action, statement, message
+  FROM partman.part_log
+ WHERE table_name = 'events' AND status = 'dry_run'
+ ORDER BY id DESC;
+```
+
+Do this after changing `retention`, to see exactly which partitions would go.
+
+## Monitoring
+
+*0.1.0 for the log; 0.4.0 for the view and check_default.*
+
+Three checks cover everything:
+
+```sql
+-- 1. errors and alerts in the last day
+SELECT logged_at, table_schema, table_name, action, status, message
+  FROM partman.part_log
+ WHERE status IN ('error', 'alert') AND logged_at > NOW() - INTERVAL 1 DAY;
+
+-- 2. maintenance is running, and each table has partitions ahead
+SELECT table_schema, table_name, premade, premake, seconds_since_last_run, partitions_left
+  FROM partman.status
+ WHERE premade < premake OR seconds_since_last_run > 7200 OR maintenance_last_run IS NULL;
+
+-- 3. nothing is in the catch-all
+CALL partman.check_default(0);
+```
+
+All three should return nothing. With a Prometheus SQL exporter, export
+`partman.status` as gauges labelled by schema and table.
+
+## Rows ended up in pmax
+
+*Automatic repair 0.1.0; threshold 0.3.0; manual procedure 0.6.0.*
+
+This happens when maintenance did not run for longer than `premake` intervals, or
+when a row arrives with a date in the future.
+
+- Up to `pmax_repair_max_rows` rows (default 100000): the next maintenance run
+  creates the partitions those rows belong to. The rows are copied once, with
+  writes to the table blocked for that moment.
+- More than that: maintenance only logs an `alert`. Pick a quiet time and run
+
+  ```sql
+  CALL partman.partition_data_proc('app.events', NULL, NULL);
+  ```
+
+- A row far in the future (say year 2099) would need thousands of partitions.
+  Maintenance refuses (`max_partitions_per_run`) and alerts. Fix or delete the row.
+
+## Adopting a table that is already partitioned
+
+*RANGE COLUMNS with a MAXVALUE partition: 0.1.0. Function-based layouts and
+layouts without MAXVALUE: 0.5.0.*
+
+```sql
+CALL partman.create_parent('app.metrics', 'day', 'time', '1 month', 3);
+```
+
+Existing partitions keep their names and data. mysql_partman reads boundaries
+from the data dictionary, so any naming scheme works. New partitions use
+mysql_partman's names. If the last partition is not `MAXVALUE`, add one first
+(a metadata-only change), or adopt in strict mode with `"pmax": false`:
+
+```sql
+ALTER TABLE app.metrics ADD PARTITION (PARTITION pmax VALUES LESS THAN (MAXVALUE));
+```
+
+Coming from yahoo/mysql_partition_manager or a Zabbix partitioning script: disable
+the old event or cron first, then adopt, then compare a dry run against what the
+old tool would have done.
+
+## Partitioning an existing table
+
+The table must end up with the partition column in its primary key, and without
+foreign keys. Three ways, from simplest to least disruptive.
+
+### 1. Offline, in one statement
+
+*0.6.0.* Blocks writes for the duration of a full table copy. Fine for small
+tables or a maintenance window.
+
+```sql
+ALTER TABLE app.events DROP PRIMARY KEY, ADD PRIMARY KEY (id, created_at);
+CALL partman.create_partition('app.events', 'created_at', '1 month',
+     '{"allow_copy": true, "start_partition": "2024-01-01"}');
+```
+
+`start_partition` should be at or before the oldest row; everything older lands
+in the first partition.
+
+### 2. Online with an online schema change tool
+
+*0.4.0 for the generated clause.* Best for large, busy tables.
+
+```sql
+-- on a scratch copy of the structure, to get the clause
+CREATE TABLE scratch.events LIKE app.events;
+ALTER TABLE scratch.events DROP PRIMARY KEY, ADD PRIMARY KEY (id, created_at);
+CALL partman.create_partition('scratch.events', 'created_at', '1 month', '{"start_partition": "2024-01-01"}');
+CALL partman.dump_partitioned_table_definition('scratch.events');
+```
+
+Use the returned `PARTITION BY ...` clause:
+
+```bash
+gh-ost --database=app --table=events \
+  --alter="DROP PRIMARY KEY, ADD PRIMARY KEY (id, created_at) PARTITION BY RANGE COLUMNS(created_at) (...)" \
+  --execute
+```
+
+(`pt-online-schema-change --alter "..." D=app,t=events --execute` and
+`spirit --alter "..."` take the same clause.) When the tool finishes:
+
+```sql
+CALL partman.create_parent('app.events', 'created_at', 'time', '1 month', 4);  -- adopts
+CALL partman.config_cleanup('scratch.events');
+DROP TABLE scratch.events;
+```
+
+### 3. Online with mysql_partman only
+
+*0.6.0.* Works when the application only inserts into the table, or can tolerate
+a short write pause at the swap.
+
+```sql
+CREATE TABLE app.events_new LIKE app.events;
+ALTER TABLE app.events_new DROP PRIMARY KEY, ADD PRIMARY KEY (id, created_at);
+CALL partman.create_partition('app.events_new', 'created_at', '1 month', '{"start_partition": "2024-01-01"}');
+
+-- copy in batches; repeatable and resumable
+CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "sleep": 1}');
+
+-- catch up the tail and swap
+LOCK TABLES app.events WRITE, app.events_new WRITE;
+CALL partman.partition_data_proc('app.events_new', 'app.events', NULL);
+RENAME TABLE app.events TO app.events_old, app.events_new TO app.events;
+UNLOCK TABLES;
+
+UPDATE partman.part_config SET table_name = 'events' WHERE table_schema = 'app' AND table_name = 'events_new';
+```
+
+Rows updated or deleted in the source during the copy are not tracked; if the
+table sees updates, use option 2.
+
+## TIMESTAMP columns
+
+*0.5.0.*
+
+```sql
+CREATE TABLE app.audit (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id, ts)
+);
+CALL partman.create_partition('app.audit', 'ts', '1 day', NULL);
+```
+
+MySQL cannot use TIMESTAMP in `RANGE COLUMNS`, so the table is created with
+`PARTITION BY RANGE (UNIX_TIMESTAMP(ts))` and integer bounds. Day boundaries are
+computed in the time zone of the session that runs maintenance. Keep that fixed
+(the event uses the server's `time_zone`); UTC is the simplest choice.
+`show_partitions` displays the bounds as date-times.
+
+## Backfilling old data
+
+*0.4.0.* Create the partitions first so the load does not go to the first
+partition or to `pmax`:
+
+```sql
+CALL partman.create_partition_time('app.events', '2027-03-01');   -- everything up to March 2027
+```
+
+Partitions for the past cannot be inserted before existing ones without a
+reorganize; set `start_partition` at creation, or use `partition_gap_fill` after
+creating a wide first partition.
+
+## Replication and failover
+
+- Run maintenance only on the primary. The event is replicated disabled, and
+  from 0.3.0 `run_maintenance()` returns at once on a read-only server, so a cron
+  job pointed at every node is safe.
+- After promoting a replica, enable the event there:
+
+  ```sql
+  ALTER EVENT partman.run_maintenance_event ENABLE;
+  ```
+
+- Managed failover (Aurora, InnoDB Cluster with a router): schedule externally
+  against the writer endpoint, or enable the event on every node and let the
+  read-only check sort it out.
+
+## RDS and Aurora
+
+- Install as the master user: `mysql -h <endpoint> -u admin -p < dist/mysql_partman--<version>.sql`.
+- Set `event_scheduler = ON` in the DB (cluster) parameter group, or call
+  `run_maintenance()` from EventBridge + Lambda, or any cron host.
+- Nothing in mysql_partman needs SUPER, `SET GLOBAL` or binary log control.
+
+## Removing partitioning
+
+*0.4.0 / 0.6.0.*
+
+```sql
+-- stop managing, keep the partitions as they are
+CALL partman.config_cleanup('app.events');
+
+-- back to a plain table, one blocking copy
+CALL partman.undo_partition('app.events', 0);
+
+-- back to a plain table in batches
+CREATE TABLE app.events_plain LIKE app.events;
+ALTER TABLE app.events_plain REMOVE PARTITIONING;
+CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size": 5000}');
+```

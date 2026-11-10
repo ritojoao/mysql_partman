@@ -1,0 +1,193 @@
+# Testing
+
+pg_partman is trusted because every behaviour has a pgTAP test that runs on every
+supported PostgreSQL version. mysql_partman follows the same model.
+
+## Why not myTAP
+
+[myTAP](https://github.com/hepabolu/mytap) is the closest thing to pgTAP for
+MySQL, but it has had no release since 2021, is untested on 8.4 and later, has no
+`throws_ok`, and its partition assertions do not understand `RANGE COLUMNS`.
+mysql_partman ships a small TAP library of its own in `tests/tap/tap.sql`. Its
+function names follow pgTAP so the tests read the same.
+
+## Layout
+
+```
+tests/
+  tap/tap.sql            the TAP library (schema `tap`)
+  test-*.sql             one behaviour per file, single session
+  shell/test-*.sh        cases that need two sessions or a server restart
+  run.sh                 matrix runner (docker)
+  run-local.sh           run against an already running server
+  lib.sh                 helpers for the shell cases
+```
+
+## TAP library
+
+Schema `tap`, installed by the runner, never in production.
+
+| procedure | meaning |
+|---|---|
+| `tap.plan(n)` | declare the number of assertions |
+| `tap.ok(condition, description)` | |
+| `tap.is(have, want, description)` | compared as strings; NULL equals NULL |
+| `tap.isnt(have, want, description)` | |
+| `tap.matches(have, regexp, description)` | |
+| `tap.query_is(sql, want, description)` | runs `sql`, which must return one value |
+| `tap.is_empty(sql, description)` | `sql` returns no rows |
+| `tap.lives_ok(sql, description)` | |
+| `tap.throws_ok(sql, pattern, description)` | fails unless `sql` raises an error whose message matches `pattern` |
+| `tap.has_partition(schema, table, partition, description)` | |
+| `tap.hasnt_partition(schema, table, partition, description)` | |
+| `tap.partitions_are(schema, table, csv, description)` | exact ordered list of names |
+| `tap.partition_bound_is(schema, table, partition, bound, description)` | `PARTITION_DESCRIPTION` |
+| `tap.partition_count_is(schema, table, n, description)` | |
+| `tap.partition_rows_is(schema, table, partition, n, description)` | exact, counts with `PARTITION (p)` |
+| `tap.has_table` / `tap.hasnt_table(schema, table, description)` | |
+| `tap.log_count_is(table, action, status, n, description)` | rows in `partman.part_log` since `tap.plan` |
+| `tap.set_now(datetime)` | `SET timestamp` for the session, so `NOW()` is fixed |
+| `tap.diag(message)` | |
+| `tap.finish()` | prints the plan line and fails on a count mismatch |
+
+Each assertion prints `ok N - description` or `not ok N - description` followed
+by `# have: ... want: ...` lines. Output is valid TAP 12, so `prove` can consume
+it; the runner does not require `prove`.
+
+## Anatomy of a test
+
+```sql
+-- tests/test-time-daily.sql
+CALL tap.plan(9);
+CALL tap.set_now('2026-11-10 12:00:00');
+
+CREATE TABLE t.events (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CALL partman.create_parent('t.events', 'created_at', 'time', '1 day', 4);
+
+CALL tap.partitions_are('t', 'events', 'p20261110,p20261111,p20261112,p20261113,p20261114,pmax', 'initial layout');
+CALL tap.partition_bound_is('t', 'events', 'p20261110', '''2026-11-11 00:00:00''', 'first bound');
+
+CALL tap.set_now('2026-11-12 03:00:00');
+CALL partman.run_maintenance();
+CALL tap.has_partition('t', 'events', 'p20261116', 'premake advanced two days');
+...
+CALL tap.finish();
+```
+
+Rules:
+
+- Every file uses its own schema or drops what it creates. The runner recreates
+  schema `t` and `t_archive` and truncates `partman.part_config` and
+  `partman.part_log` before each file. DDL cannot be rolled back in MySQL, so
+  there is no `BEGIN ... ROLLBACK` wrapper as in pgTAP.
+- Time is simulated with `tap.set_now`, never with real sleeps. pg_partman tests
+  compute expectations from `CURRENT_TIMESTAMP`; fixing the clock is simpler and
+  makes month-end, year-end and leap-day cases explicit.
+- A test file checks the plan at the top; a wrong plan count is a failure.
+- Cases that need a second connection (lock waits, concurrent maintenance,
+  long-transaction pre-check, read-only server, event scheduler firing) are shell
+  scripts in `tests/shell/` that emit TAP using `lib.sh`.
+
+## Running
+
+```bash
+tests/run.sh                                  # full matrix, one container at a time
+MPM_IMAGES="mysql:8.4" tests/run.sh           # one image
+MPM_TESTS="tests/test-time-*.sql" tests/run.sh
+tests/run-local.sh -h 127.0.0.1 -P 3306 -u root   # existing server; DROPs schemas t, t_archive, tap, partman
+```
+
+The runner builds `dist/` first, installs it twice (idempotency check), installs
+`tap`, runs every file, prints a per-image summary and exits non-zero on any
+failure or plan mismatch. Containers are named `mpm-<image>` and removed at the end.
+
+Matrix:
+
+| image | why |
+|---|---|
+| `mysql:8.0.39` | oldest supported |
+| `mysql:8.4` | LTS |
+| `mysql:latest` | current release |
+| `mariadb:10.11`, `mariadb:11.4` | from M8 |
+
+CI (GitHub Actions) runs the same script with one job per image.
+
+## Test inventory and the mapping to pg_partman
+
+pg_partman has 89 test files. The table maps each group to its counterpart here.
+File names mirror pg_partman where the case is the same.
+
+### Core (pg_partman `test/test-*.sql`)
+
+| pg_partman | mysql_partman | milestone |
+|---|---|---|
+| `test-time-daily.sql` | `test-time-daily.sql` | M1 |
+| `test-time-weekly.sql` | `test-time-weekly.sql` | M1 |
+| `test-time-monthly.sql`, `-quarterly`, `-yearly` | `test-time-monthly.sql`, `test-time-quarterly.sql`, `test-time-yearly.sql` | M1 |
+| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql` (no seconds interval) | M2 |
+| `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql` | M2 |
+| `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | M2 |
+| `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | M2 |
+| `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` | M4 |
+| `test-id-10.sql`, `test-id-100.sql`, bigint | `test-id-10.sql`, `test-id-1000000.sql`, `test-id-bigint.sql` | M1 |
+| `test-id-offset.sql` | `test-id-offset.sql` | M2 |
+| `test-id-list-*.sql` | `test-id-list.sql` | M4 |
+| `test-id-gap-fill.sql`, `test-time-gap-fill.sql` | same names | M3 |
+| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql` | M4 |
+| `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
+| `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | M3 |
+| `test-*-undo*.sql` | `test-undo-partition.sql`, `test-undo-partition-proc.sql` | M5 |
+| `test-*-subpart-*.sql` | `test-subpart-hash.sql`, `test-subpart-key.sql`, `test-subpart-limit.sql` | M6 |
+| `test-dump-definition.sql` | `test-dump-definition.sql` | M3 |
+| `test-*-template*`, `-inherit-*`, `-constraint-cols`, `-publication`, `-privileges` | no counterpart (n/a features) | |
+
+### Procedures (pg_partman `test/test_procedure`)
+
+| pg_partman | mysql_partman | milestone |
+|---|---|---|
+| `test-time-procedure-source-table-part*.sql` | `test-partition-data-source-time.sql` | M5 |
+| `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` | M5 |
+| `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` | M5 |
+| `test-*-procedure-undo-part*.sql` | `test-undo-partition-proc.sql` | M5 |
+| `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
+| resume after interruption | `test-partition-data-resume.sql` | M5 |
+
+### Background worker (pg_partman `test/test_bgw`)
+
+| pg_partman | mysql_partman | milestone |
+|---|---|---|
+| BGW runs maintenance on schedule | `shell/test-event-scheduler.sh`: event fires and maintains | M2 |
+| BGW settings | `test-settings.sql` | M1 |
+
+### Non-superuser (pg_partman `test/test_nonsuperuser`)
+
+| pg_partman | mysql_partman | milestone |
+|---|---|---|
+| install and run as a limited role | `shell/test-least-privilege.sh` | M7 |
+
+### MySQL-specific cases with no pg_partman counterpart
+
+| file | covers | milestone |
+|---|---|---|
+| `test-install.sql` | objects exist, `version()`, reinstall keeps data | M1 |
+| `test-create-parent-rejections.sql` | every validation error | M1 |
+| `test-adopt-range-columns.sql` | adopting an existing layout | M1 |
+| `test-pmax-repair.sql` | rows in `pmax`: alert, repair, threshold, far-future guard | M1 / M2 |
+| `test-dry-run.sql` | plan logged, nothing changed | M1 |
+| `test-max-partitions.sql` | 8192 and per-run limits | M1 |
+| `test-time-boundaries.sql` | month end, leap day, year end, week start | M2 |
+| `test-maintenance-order.sql` | order and error isolation | M2 |
+| `test-log-purge.sql` | `log_retention_days` | M2 |
+| `test-instant-column.sql` | EXCHANGE refused, alert logged | M2 |
+| `shell/test-lock-retry.sh` | metadata lock, retry, give up | M1 |
+| `shell/test-long-trx.sh` | pre-check skips the table | M2 |
+| `shell/test-concurrent-run.sh` | second run skips | M1 |
+| `shell/test-read-only.sh` | no-op on a read-only server | M2 |
+| `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end | M4 |
+| `test-adopt-to-days.sql`, `test-adopt-unix-timestamp.sql` | legacy layouts | M4 |
+| `test-no-pmax.sql` | strict layout with `ADD PARTITION` | M4 |
+| `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects | M3 |
+| `test-upgrade.sql` + `shell/test-upgrade.sh` | install each released version, apply updates, compare schema with a fresh install | M1 onward |
+
+Every new feature lands with its test file in the same change, and a bug fix
+lands with a test that fails without it.

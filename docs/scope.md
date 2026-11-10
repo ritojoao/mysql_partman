@@ -1,0 +1,250 @@
+# Scope and roadmap
+
+mysql_partman aims to be for MySQL what [pg_partman](https://github.com/pgpartman/pg_partman)
+is for PostgreSQL: the standard, boring, well-tested way to create and maintain
+partitions. This document fixes what "parity" means, what is out of scope, and the
+milestones that get there. The baseline is pg_partman 5.5.0 (July 2026).
+
+Companion documents:
+
+- [architecture.md](architecture.md): how it is built.
+- [mysql_partman.md](mysql_partman.md): reference for every object.
+- [mysql_partman_howto.md](mysql_partman_howto.md): step-by-step examples.
+- [testing.md](testing.md): test suite design and the mapping to pg_partman's tests.
+- [best_practices.md](best_practices.md): MySQL partitioning practices the design follows.
+
+## Goals
+
+1. **Easy to adopt.** One SQL file to install, one `CALL` to manage a table, an
+   EVENT (or cron) to keep it maintained. No daemon, no language runtime, no SUPER.
+2. **Safe by default.** Cheap metadata-only DDL in the normal path, short lock
+   waits with retry, never a surprise table copy, never data loss without an
+   explicit setting, no action on read-only replicas.
+3. **Familiar to pg_partman users.** Same vocabulary (`create_parent`,
+   `run_maintenance`, `part_config`, `premake`, `retention`, `partition_data_proc`,
+   `undo_partition`, `show_partitions`, `check_default`), same documentation layout,
+   same kind of test suite.
+4. **Observable.** Everything maintenance does or refuses to do is in `part_log`;
+   status views are ready for exporters.
+5. **Portable.** MySQL 8.0, 8.4 LTS and the current innovation/LTS release;
+   RDS/Aurora and other managed services; MariaDB as a later, separate target.
+
+## Non-goals
+
+- Sharding or cross-server partitioning.
+- Online schema change. Converting a large live table is delegated to gh-ost,
+  pt-online-schema-change or spirit; mysql_partman generates the definition and
+  takes over afterwards.
+- A daemon or external scheduler. The event scheduler or any cron is enough.
+- Supporting MySQL 5.7 or older.
+
+## MySQL is not PostgreSQL: what changes
+
+| pg_partman concept | MySQL reality | mysql_partman answer |
+|---|---|---|
+| Child tables with their own name, indexes, privileges | Partitions are part of one table; they share definition, indexes and privileges | No template table, no privilege/index/constraint inheritance functions. Children are partitions named `p<suffix>` |
+| DEFAULT partition | RANGE has `MAXVALUE` only; LIST has no default (MariaDB does) | `pmax VALUES LESS THAN (MAXVALUE)` plays the default. It must stay empty: splitting it while empty is metadata-only, splitting it with rows is a blocking copy |
+| `ATTACH`/`DETACH PARTITION` | `EXCHANGE PARTITION` swaps a partition with a plain table | Retention with `retention_keep_table` exchanges into `<table>_<partition>`, then drops the empty partition |
+| Any column type and any interval | `RANGE COLUMNS` takes integers, DATE, DATETIME, strings, binary; TIMESTAMP needs `RANGE (UNIX_TIMESTAMP(col))` | `partition_method` records which form a table uses; create_parent picks it from the column type |
+| Partition key free of unique constraints | Every PRIMARY/UNIQUE key must include the partition column; no foreign keys | create_parent validates and explains before any DDL |
+| Transactional DDL | Every DDL commits implicitly | Each statement is logged; maintenance is re-entrant and catches up after a failure |
+| Background worker + GUCs | Event scheduler | `run_maintenance_event` + `part_settings` table |
+| Named parameters with defaults | Positional parameters only, no defaults | Short positional signatures for the common case, a JSON `p_options` argument for everything else, `NULL` always means "default" |
+| Functions can run dynamic SQL | Stored functions cannot `PREPARE` | Anything that reads a user table or runs DDL is a PROCEDURE; "return values" are result sets or OUT parameters |
+| pg_jobmon | Nothing equivalent | `part_log` and status views are built in |
+| Constraint exclusion on extra columns (`constraint_cols`, `optimize_constraint`) | Pruning only uses the partition key | Not applicable |
+| Sub-partitioning of any type, any depth | One level; subpartitions only HASH or KEY | `create_sub_parent` adds HASH/KEY subpartitions |
+| pgTAP | myTAP is dormant and cannot check RANGE COLUMNS | Small vendored TAP library in `tests/tap` plus a docker matrix |
+
+## Parity matrix
+
+Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equivalent),
+**differs** (exists with different semantics, explained in the reference).
+
+### Creation
+
+| pg_partman | mysql_partman | Status |
+|---|---|---|
+| `create_partition` / `create_parent` | `create_parent(table, control, type, interval, premake)` and `create_partition(table, control, interval, options)` | done (basic) / M2 (options) |
+| time control: date, timestamp, timestamptz | DATE, DATETIME via RANGE COLUMNS; TIMESTAMP via `RANGE (UNIX_TIMESTAMP())` | done / M4 |
+| id control with interval | integer columns, RANGE COLUMNS | done |
+| `p_offset_id` | `offset_id` option | M2 |
+| epoch: seconds, milliseconds, microseconds, nanoseconds | `epoch` option on integer columns | M4 |
+| text/uuid control with encoder/decoder (UUIDv7) | BINARY(16)/CHAR UUIDv7 with built-in encoder/decoder | M4 (experimental) |
+| list partitioning for id interval 1 | `LIST COLUMNS`, no catch-all | M4 |
+| numeric control (experimental) | not allowed by RANGE COLUMNS | n/a |
+| intervals from 1 second up | minute, hour, day, week, month, year multiples | done (day+) / M2 (sub-day) |
+| `p_date_trunc_interval` | `date_trunc_interval` option | M2 |
+| `p_start_partition` | `start_partition` option | M2 |
+| `p_default_table` | `pmax` is always created; `pmax` option `false` for a strict layout with no catch-all | M4 |
+| `p_template_table`, property inheritance | partitions share the table definition | n/a |
+| `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
+| `create_partition_time`, `create_partition_id` | same names; split the partition that covers the value | M3 |
+| `create_sub_partition` / `create_sub_parent` | `create_sub_parent(table, method, expr, count)`: HASH/KEY only | M6 |
+| name length limit handling | partition names are short by construction; archive table names are truncated to 64 keeping the suffix | M2 |
+| adopt an existing partitioned table | supported when the layout is compatible, including legacy `RANGE (TO_DAYS(col))` | done (RANGE COLUMNS) / M4 (legacy) |
+
+### Maintenance
+
+| pg_partman | mysql_partman | Status |
+|---|---|---|
+| `run_maintenance(p_parent_table, p_analyze, p_jobmon)` | `run_maintenance()` and `run_maintenance_table(table, analyze, dry_run)` | done (basic) / M2 |
+| `run_maintenance_proc(p_wait, ...)` | `run_maintenance_proc(wait, analyze)` | M2 |
+| background worker, `pg_partman_bgw.*` GUCs | `run_maintenance_event`, `part_settings` | done (event) / M1 (settings) |
+| premake with catch-up after missed runs | same | done |
+| `infinite_time_partitions` | same column; **default on** because an outgrown `pmax` is expensive in MySQL | M2 (differs) |
+| `automatic_maintenance` | same | done |
+| `maintenance_order` | same | M2 |
+| `maintenance_last_run` | same | M2 |
+| advisory lock against concurrent runs | `GET_LOCK` | done |
+| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check | M2 / M7 |
+| per-set error isolation | same | done |
+| `p_analyze`, `run_analyze` | `ANALYZE TABLE ... ANALYZE PARTITION` on the partition that just became current; `run_analyze` | M2 / M3 |
+| `check_default` | `check_default(exact_count)`: rows in `pmax` per table | M3 |
+| `partition_gap_fill` | splits partitions wider than the interval | M3 (differs) |
+| `show_partitions`, `show_partition_info`, `show_partition_name` | same names, result sets; plus view `partitions` | M3 |
+| `dump_partitioned_table_definition` | same | M3 |
+| dry run (pg_partman has it only in `reapply_constraints_proc`) | on every maintenance and data-movement entry point | done / ongoing |
+| lock wait handling (`p_lock_wait`, `p_lock_wait_tries`) | per-table `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`; pre-check for long transactions holding metadata locks | done / M2 |
+
+### Retention
+
+| pg_partman | mysql_partman | Status |
+|---|---|---|
+| `retention` (interval or id count) | same | done |
+| `retention_keep_table` (default true: detach) | same; default true: exchange into `<table>_<partition>` | done; default changes in M2 |
+| `retention_schema` | same | done |
+| `retention_keep_index` | drop secondary indexes of the archive table when false | M2 |
+| `retention_keep_publication`, `detach_before_drop`, `maintenance_role`, `inherit_privileges` | no equivalent mechanism | n/a |
+| `drop_partition_time`, `drop_partition_id` | same names | M3 |
+| never drop the newest partition | same | done |
+
+### Data movement
+
+| pg_partman | mysql_partman | Status |
+|---|---|---|
+| `partition_data_time`, `partition_data_id`, `partition_data_proc` with `p_source_table` | `partition_data_proc(table, source_table, options)`: batched copy/move by primary key from a plain table into the managed one | M5 |
+| moving rows out of the default | `partition_data_proc` with no source: creates the missing partitions under `pmax`'s rows (blocking, explicit) | M5 |
+| `partition_data_async` | not needed: the source-table path never hides rows | n/a |
+| offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | M5 |
+| online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | M5 |
+| `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | M5 |
+| `config_cleanup` | same | M3 |
+
+### Sub-partitioning
+
+| pg_partman | mysql_partman | Status |
+|---|---|---|
+| `part_config_sub`, any type, any depth | one level, HASH or KEY, columns in `part_config` | M6 (differs) |
+| `check_subpartition_limits`, `sub_partition_set_full`, `stop_sub_partition` | n/a: subpartitions are created by MySQL with each new partition | n/a |
+
+### Operations
+
+| pg_partman | mysql_partman | Status |
+|---|---|---|
+| pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done / M2 / M3 |
+| `dump_partition.py` | `bin/dump_partition.sh`: dump archive tables with a SHA-512 file, then drop | M7 |
+| `check_unique_constraint.py` | `check_unique(table, columns)` | M3 |
+| `vacuum_maintenance.py` | `run_analyze` covers the MySQL need | M3 |
+| extension packaging, `updates/*--*.sql` | generated `dist/mysql_partman--<version>.sql`, `updates/mysql_partman--<from>--<to>.sql`, `partman.version()` | M1 |
+| `partman_maintainer` role, non-superuser operation | documented least-privilege definer; RDS/Aurora install without SUPER | M7 |
+| RLS on config tables | no row-level security in MySQL | n/a |
+| pgTAP suite, CI on every supported major | TAP suite in SQL, docker matrix, GitHub Actions | M1 |
+
+## Ideas adopted from the MySQL ecosystem
+
+| Idea | Source |
+|---|---|
+| Split only an empty catch-all; keep N empty partitions ahead; alert when they run low | Let's Encrypt partition manager (`num_empty`), Rick James' partition maintenance notes |
+| One install file, settings in a table, EVENT that calls one procedure | yahoo/mysql_partition_manager, mysql-sys |
+| Discover partitions from `information_schema.PARTITIONS`, name them by boundary | Rick James, Let's Encrypt |
+| Frequent idempotent maintenance that heals after a missed run | Rick James |
+| Dry run as a reviewable plan; execution is explicit | pt-online-schema-change `--dry-run`/`--execute`, Let's Encrypt `--noop` |
+| Short `lock_wait_timeout`, retry, check metadata-lock holders first | Percona MDL guidance, gh-ost cut-over |
+| Benign states are not failures (empty table, single partition) | Let's Encrypt issues 79, 80, 86, 93 |
+| ADD and DROP as separate statements, never mixed with other changes | Vitess schemadiff |
+| Refuse EXCHANGE when the table has INSTANT-added columns | MySQL manual, EXCHANGE limitations |
+| Build script that produces one install file with a chosen DEFINER | mysql-sys `generate_sql_file.sh` |
+| Docker version matrix instead of sandboxes | gh-ost localtests (dbdeployer is archived) |
+| Config as data with global defaults and per-table overrides | Zabbix partitioning script pain points |
+| Status view for exporters | Let's Encrypt Prometheus output |
+| Batched, resumable row movement with sleep between batches | pt-archiver, spirit checkpoints |
+
+## Milestones
+
+Each milestone ends with: all tests green on the full matrix, reference and howto
+updated, CHANGELOG entry, version bump, an upgrade script from the previous version.
+
+### M0 — 0.1.0 MVP (done)
+
+`part_config`, `part_log`, `create_parent` (time on DATE/DATETIME, id), premake by
+splitting an empty `pmax`, `pmax` alert and repair, retention by DROP or EXCHANGE,
+dry run, lock wait retry, hourly event, shell test harness on three images.
+
+### M1 — 0.2.0 Foundations
+
+- Source split one object per file under `sql/`; `build.sh` generates
+  `dist/mysql_partman--<version>.sql` with an optional `--definer`.
+- `partman.version()`; `part_settings` with global defaults; `updates/` convention.
+- TAP library in `tests/tap`; existing cases ported to `tests/test-*.sql`;
+  multi-session cases in `tests/shell`; runner over the image matrix.
+- GitHub Actions workflow running the matrix.
+- CHANGELOG.
+
+### M2 — 0.3.0 Maintenance engine parity
+
+- `create_partition(table, control, interval, options)` with `premake`,
+  `start_partition`, `offset_id`, `date_trunc_interval`, `automatic_maintenance`,
+  `infinite_time_partitions`, retention keys.
+- Sub-day intervals (`minute`, `hour`) and the `p20261110_130000` name format.
+- `maintenance_order`, `maintenance_last_run`, `infinite_time_partitions`,
+  `retention_keep_index`; `retention_keep_table` defaults to 1.
+- `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)`.
+- Safety: skip on `read_only`; metadata-lock/long-transaction pre-check;
+  `pmax_repair_max_rows` threshold; refuse EXCHANGE on tables with instant columns.
+- ANALYZE of the newly current partition; `part_log` purge.
+
+### M3 — 0.4.0 Inspection and manual operations
+
+`show_partitions`, `show_partition_info`, `show_partition_name`, `check_default`,
+`create_partition_time`, `create_partition_id`, `drop_partition_time`,
+`drop_partition_id`, `partition_gap_fill`, `dump_partitioned_table_definition`,
+`config_cleanup`, `run_analyze`, `check_unique`, views `partitions` and `status`.
+
+### M4 — 0.5.0 Control types
+
+TIMESTAMP via `RANGE (UNIX_TIMESTAMP())`; integer epoch (s, ms, us, ns); adoption
+of legacy `RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(col))` layouts;
+`LIST COLUMNS` for id interval 1; layouts without `pmax`; UUIDv7 (experimental).
+
+### M5 — 0.6.0 Data movement
+
+`partition_data_proc`, offline partitioning (`allow_copy`), the online recipe and
+generated gh-ost / pt-osc / spirit commands, `undo_partition`,
+`undo_partition_proc`.
+
+### M6 — 0.7.0 Sub-partitioning and partition options
+
+`create_sub_parent` (HASH/KEY), adoption of subpartitioned layouts, 8192 limit
+accounting with subpartitions, per-partition `TABLESPACE` / `DATA DIRECTORY`.
+
+### M7 — 0.8.0 Operations
+
+`bin/dump_partition.sh`, transportable-tablespace export helper, least-privilege
+install, RDS/Aurora notes and tests of a non-SUPER install, Group Replication
+primary check, exporter query examples.
+
+### M8 — 0.9.0 MariaDB, then 1.0.0
+
+MariaDB 10.11 and 11.4 in the matrix (`CONVERT PARTITION TO TABLE`,
+`DROP PARTITION IF EXISTS`, skip `SYSTEM_TIME` tables). 1.0.0: upgrade path tested
+from every released version, migration guides (hand-rolled procedures, yahoo
+partition manager, Zabbix scripts), license chosen, API frozen.
+
+## Open decisions
+
+- License (before the repository goes public).
+- Whether MariaDB lives in the same install file with runtime branches or in a
+  generated variant.
+- UUIDv7 support depends on how reliably binary boundaries round-trip through
+  `information_schema.PARTITIONS`; it stays experimental until tested on all versions.
