@@ -33,7 +33,7 @@ CALL tap.query_is('SELECT COUNT(*) FROM t.k', '5', 'no row lost');
 
 UPDATE partman.part_config SET retention = '1 day', retention_keep_table = 0 WHERE table_name = 'k';
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.k'', NULL, FALSE)', 'maintenance with retention');
-CALL tap.partitions_are('t', 'k', 'p20261112,p20261113,p20261114,pmax', 'expired partitions dropped');
+CALL tap.partitions_are('t', 'k', 'p20261111,p20261112,p20261113,pmax', 'expired partitions dropped');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''k'' AND status = ''error''', '0', 'no errors logged');
 
 CALL tap.lives_ok('CALL partman.dump_partitioned_table_definition(''t.k'')', 'dump runs');

@@ -369,6 +369,9 @@ BEGIN
       CALL _fail('option partition_data_directory must be an absolute directory path, or null');
     END IF;
   END IF;
+  IF v_ts IS NOT NULL AND v_dd IS NOT NULL THEN
+    CALL _fail('partition_data_directory cannot be combined with partition_tablespace');
+  END IF;
   SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
   IF v_sn IS NOT NULL THEN
     IF v_kt_set AND v_keep_table = 1 THEN
@@ -475,7 +478,7 @@ BEGIN
                  WHEN 'list_columns' THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
                  ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END;
     SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY ', v_by,
-                       IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', v_sx, ') SUBPARTITIONS ', v_sn)), ' (',
+                       IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', COALESCE(v_sx, ''), ') SUBPARTITIONS ', v_sn)), ' (',
                        IF(v_haspmax, CONCAT(v_list, 'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_ts, v_dd)),
                           LEFT(v_list, CHAR_LENGTH(v_list) - 2)), ')');
     CALL _exec(v_id, 'create_parent', v_sql, FALSE, v_ok, v_msg);
@@ -521,6 +524,8 @@ BEGIN
         CALL _fail(CONCAT('subpartitioning ', LEFT(v_apm, 20), ' is not supported; HASH and KEY are'));
       END IF;
       SET v_sm = LOWER(v_apm);
+      -- KEY() may have no expression text: keep NULL, never an empty string
+      SET v_sx = NULLIF(TRIM(v_sx), '');
       SET v_sn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1);
       IF v_kt_set AND v_keep_table = 1 THEN

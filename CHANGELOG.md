@@ -19,6 +19,13 @@ to run twice. The new routine `_part_place` makes 61 routines. The update also s
   `partition_data_directory`.
 - New tests `test-subpart-hash`, `test-subpart-key`, `test-subpart-adopt`, `test-subpart-id`, `test-tablespace`;
   `tests/shell/test-upgrade.sh` covers 0.6.0 to 0.7.0.
+- Adopting a KEY subpartitioned table with no expression text no longer makes the dumped `partition_by` NULL.
+- `partition_data_directory` together with `partition_tablespace` is refused up front.
+- `_bounds` restores `information_schema_stats_expiry` when it fails.
+- Wording fixes: install header (the event is created only if missing), EXCHANGE validation in
+  `docs/architecture.md`, view security in `docs/monitoring.md`.
+- Test fixes: expected counts in `test-subpart-id`, `test-subpart-key`, `test-tablespace`; reset also drops
+  `partman.tap_boom` and a leftover `mpm_ts` tablespace. CI: timeout, concurrency, read-only permissions.
 
 ## 0.6.0
 

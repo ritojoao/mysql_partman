@@ -99,9 +99,12 @@ GRANT SELECT ON partman.part_log    TO 'partman_monitor'@'%';
 GRANT SELECT ON partman.part_config TO 'partman_monitor'@'%';
 ```
 
-The views are `SQL SECURITY DEFINER` by default, so the account needs no privilege on the managed
-tables. `information_schema.PARTITIONS` shows a table only to an account with some privilege on it;
-with a view created `SQL SECURITY INVOKER` the monitoring account would see no partitions.
+The views are `SQL SECURITY DEFINER`, so the account needs `SELECT` on the two views and nothing on
+`part_config` or `part_log`. They read `information_schema.PARTITIONS`, which MySQL filters by the
+privileges of the account that runs the query, not by those of the view definer. Give the monitoring
+account a privilege on the managed tables (for example `SELECT`), or `partitions` shows 0 for the table,
+and `premade` and the bounds are empty. `INVOKER` would not change this and would also require `SELECT`
+on `part_config` and `part_log`.
 
 Reading `information_schema.PARTITIONS` uses cached statistics
 (`information_schema_stats_expiry`, 86400 seconds by default). `pmax_rows_estimate` can therefore be

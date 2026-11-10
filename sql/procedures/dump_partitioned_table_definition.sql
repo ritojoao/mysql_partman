@@ -63,7 +63,7 @@ BEGIN
                                THEN CONCAT('RANGE (', v_expr, ')')
                              WHEN v_in THEN CONCAT('LIST COLUMNS(', _qi(v_col), ')')
                              ELSE CONCAT('RANGE COLUMNS(', _qi(v_col), ')') END,
-                        IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', v_sx, ') SUBPARTITIONS ', v_sn)),
+                        IF(v_sn IS NULL, '', CONCAT(' SUBPARTITION BY ', UPPER(v_sm), '(', COALESCE(v_sx, ''), ') SUBPARTITIONS ', v_sn)),
                         ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set

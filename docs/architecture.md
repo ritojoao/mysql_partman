@@ -250,7 +250,7 @@ but partition not exchanged) is detected and resumed on the next run.
 | premake | `REORGANIZE PARTITION pmax INTO (...)` with `pmax` empty | metadata only; brief exclusive metadata lock |
 | premake, no catch-all | `ADD PARTITION` | metadata only |
 | retention, drop | `DROP PARTITION` | metadata plus file unlink |
-| retention, keep | `CREATE TABLE LIKE`, `REMOVE PARTITIONING` (empty), `EXCHANGE PARTITION`, `DROP PARTITION` | metadata; EXCHANGE validates the rows of both tables; the archive table is empty, so it is fast. `WITHOUT VALIDATION` is not used |
+| retention, keep | `CREATE TABLE LIKE`, `REMOVE PARTITIONING` (empty), `EXCHANGE PARTITION`, `DROP PARTITION` | metadata; EXCHANGE validates only the rows of the table swapped in (the archive table, created empty, so it is fast); the partition's rows are not scanned. `WITHOUT VALIDATION` is not used |
 | `pmax` repair, gap fill | `REORGANIZE` of a non-empty partition | copies rows, blocks writes; guarded by thresholds |
 | offline partitioning, undo | `PARTITION BY`, `REMOVE PARTITIONING` | full table copy; explicit only |
 

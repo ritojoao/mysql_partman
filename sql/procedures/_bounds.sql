@@ -28,6 +28,12 @@ BEGIN
   DECLARE v_pos, v_cur INT;
   DECLARE v_fq TEXT;
   DECLARE v_old_exp BIGINT DEFAULT @@SESSION.information_schema_stats_expiry;
+  -- a failure must not leave the caller's session with statistics caching off
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION information_schema_stats_expiry = v_old_exp;
+    RESIGNAL;
+  END;
 
   SELECT table_schema, table_name, control_type, partition_type, partition_method, epoch
     INTO v_schema, v_table, v_ctype, v_ptype, v_pm, v_epoch

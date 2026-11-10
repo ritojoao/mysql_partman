@@ -13,7 +13,7 @@ CALL tap.query_is('SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABL
 
 INSERT INTO t.items (id) WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 2500) SELECT n FROM s;
 CALL tap.partition_rows_is('t', 'items', 'p0', 999, 'rows of p0 (1..999)');
-CALL tap.partition_rows_is('t', 'items', 'p2000', 500, 'rows of p2000');
+CALL tap.partition_rows_is('t', 'items', 'p2000', 501, 'rows of p2000 (2000..2500)');
 ANALYZE TABLE t.items;
 CALL tap.query_is('SELECT table_rows FROM partman.partitions WHERE table_name = ''items'' AND partition_name = ''p1000''',
                   '1000', 'partitions view sums the subpartitions');
