@@ -1,6 +1,6 @@
 # mysql_partman
 
-[![test](../../actions/workflows/test.yml/badge.svg)](../../actions/workflows/test.yml)
+[![test](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml/badge.svg)](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml)
 
 mysql_partman is a partition manager for MySQL, written in pure SQL (stored procedures, functions, views and one
 EVENT). It is for DBAs and developers who run time-series or id-ranged tables on MySQL and want partitions created
@@ -24,12 +24,15 @@ every statement it runs.
 
 - Time partitions (second to year) and integer id partitions, with `premake` partitions kept ahead of the data.
 - Control columns: `DATE`, `DATETIME`, `TIMESTAMP` (with a stored time zone), integer epoch columns, and
-  integer `id` columns. UUIDv7 is experimental.
+  integer `id` columns. `BINARY(16)` UUID columns (v7, experimental, and v1) and
+  text columns that hold a time are supported too.
+- `HASH` and `KEY` subpartitions under the managed partitions.
 - Retention by `DROP` or by `EXCHANGE` into an archive table, optionally in another schema.
 - Adopts a table that is already partitioned, including layouts with no `pmax` and `LIST` layouts.
 - Partitions a table that already has rows: one blocking copy (`allow_copy`) or batched online copy
   (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`).
-- Dry run for maintenance: the plan is returned and written to `part_log`.
+- Dry run for maintenance and for `create_partition`: the plan is returned and written to `part_log`; the
+  `create_partition` dry run also prints the `ALTER` and ready-made gh-ost and pt-online-schema-change lines.
 - Inspection procedures (`show_partitions`, `check_default`, `check_unique`, and others) and the views
   `partman.partitions` and `partman.status`.
 - Manual procedures for one-off work: backfill, gap fill, retention once, `dump_partitioned_table_definition`.
@@ -154,7 +157,7 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 0.7.0, not released yet (0.4.0 is the last release). The project is pre-1.0 and has not been used in
+Version 0.7.0. No version has been tagged or released yet. The project is pre-1.0 and has not been used in
 production. The API may still change before 1.0. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 
