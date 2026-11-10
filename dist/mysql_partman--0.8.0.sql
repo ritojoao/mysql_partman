@@ -3487,7 +3487,7 @@ BEGIN
   DECLARE v_pos, v_lower, v_upper JSON;
   DECLARE v_cmax, v_prev VARCHAR(64);
   DECLARE v_in_txn, v_started, v_finished BOOL DEFAULT FALSE;
-  DECLARE v_resume, v_method_given, v_exists, v_ok BOOL DEFAULT FALSE;
+  DECLARE v_resume, v_method_given, v_exists, v_ok, v_from_start, v_out_done BOOL DEFAULT FALSE;
   DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
   DECLARE v_stored_method VARCHAR(12);
   DECLARE v_phase VARCHAR(16) DEFAULT 'out';
@@ -3751,12 +3751,18 @@ BEGIN
   ELSEIF v_method = 'stage' THEN
     -- Phase out: the rows of pmax, in primary key order, into the staging table; row locks only, no DDL on the
     -- table. A pass that reaches the end starts again from the beginning, as rows may have arrived behind the
-    -- cursor; the phase ends when a pass from the beginning finds no row.
+    -- cursor; the phase ends when a batch taken from the beginning is not full (or finds no row). Rows that
+    -- keep arriving in pmax therefore cannot hold the phase open: the few left are moved by the split in phase in.
     -- Phase in: the staging table is the source of a copy with delete, as in source mode, after creating the
     -- partitions each batch needs (pmax holds almost nothing now, so splitting it is cheap).
     staging: LOOP
       IF v_phase = 'out' THEN
-        CALL _batch_range(v_pmax_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', v_lower, v_size, NULL, v_where, v_upper, v_cmax);
+        IF v_out_done THEN
+          SET v_upper = NULL, v_lower = NULL;
+        ELSE
+          SET v_from_start = (v_lower IS NULL);
+          CALL _batch_range(v_pmax_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', v_lower, v_size, NULL, v_where, v_upper, v_cmax);
+        END IF;
         IF v_upper IS NULL THEN
           IF v_lower IS NOT NULL THEN
             SET v_lower = NULL;
@@ -3786,6 +3792,9 @@ BEGIN
         SET v_in_txn = FALSE;
         CALL _log(v_id, 'partition_data', 'ok', NULL,
                   CONCAT('batch ', v_batches, ': ', v_rows, ' rows staged, ', v_total, ' in total, up to key ', v_upper));
+        IF v_from_start AND v_rows < v_size THEN
+          SET v_out_done = TRUE;
+        END IF;
       ELSE
         CALL _batch_range(v_stage_fq, v_pk, v_pkd, v_arr, v_isnum, 'ASC', v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
         IF v_upper IS NULL THEN
