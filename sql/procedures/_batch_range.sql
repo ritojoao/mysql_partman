@@ -46,7 +46,7 @@ BEGIN
   END IF;
 
   IF @partman_k IS NOT NULL THEN
-    SET p_upper = CAST(@partman_k AS JSON);
+    SET p_upper = JSON_EXTRACT(@partman_k, '$');
     CALL _key_literals(p_upper, p_isnum, v_lit);
     SET v_hi = CONCAT('(', p_pk, ') ', v_hop, ' (', v_lit, ')');
     SET p_where = IF(v_lo = '', v_hi, CONCAT(v_lo, ' AND ', v_hi));
