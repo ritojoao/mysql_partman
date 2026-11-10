@@ -20,7 +20,11 @@ while getopts "h:P:u:p:" opt; do
 done
 export MPM_HOST MPM_PORT MPM_USER PW
 
-command -v mysql >/dev/null 2>&1 || { echo "mysql client not found in PATH" >&2; exit 2; }
+if [[ -z "${MPM_CLIENT:-}" ]]; then
+  if command -v mysql >/dev/null 2>&1; then MPM_CLIENT=mysql; else MPM_CLIENT=mariadb; fi
+fi
+export MPM_CLIENT
+command -v "$MPM_CLIENT" >/dev/null 2>&1 || { echo "$MPM_CLIENT client not found in PATH" >&2; exit 2; }
 
 echo "WARNING: this run DROPs schemas t, t_archive and tap and TRUNCATEs partman.part_config," >&2
 echo "         partman.part_log and partman.part_settings on $MPM_HOST:$MPM_PORT. Do not use a production server." >&2

@@ -152,6 +152,6 @@ Status: not started. There is no `_server_flavor()` yet; version differences are
 
 | # | task |
 |---|---|
-| 8.1 | `_server_flavor()`; MariaDB 10.11 and 11.4 in the matrix; fix differences (`information_schema` details, `CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`). |
+| 8.1 | `_server_flavor()`; MariaDB 10.11 and 11.4 in the matrix; fix differences (`information_schema` details, `CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`). Survey and porting plan: [mariadb.md](mariadb.md). |
 | 8.2 | Upgrade test from every released version. |
 | 8.3 | Migration guides finalized, SECURITY.md, CONTRIBUTING.md, license, 1.0.0. |

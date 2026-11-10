@@ -8,9 +8,9 @@ MPM_TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # mysql_client ARGS...: the mysql command line for the current target.
 mysql_client() {
   if [[ -n "${MPM_HOST:-}" ]]; then
-    MYSQL_PWD="${PW:-}" mysql -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"${MPM_USER:-root}" "$@"
+    MYSQL_PWD="${PW:-}" "${MPM_CLIENT:-mysql}" -h"$MPM_HOST" -P"${MPM_PORT:-3306}" -u"${MPM_USER:-root}" "$@"
   else
-    docker exec -i -e MYSQL_PWD="$PW" "$C" mysql -uroot -h127.0.0.1 "$@"
+    docker exec -i -e MYSQL_PWD="$PW" "$C" "${MPM_CLIENT:-mysql}" -uroot -h127.0.0.1 "$@"
   fi
 }
 

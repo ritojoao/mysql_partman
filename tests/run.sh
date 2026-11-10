@@ -27,7 +27,12 @@ for image in "${IMAGES[@]}"; do
   C="mpm-$(echo "$image" | tr ':./' '---')${MPM_TAG:+-$MPM_TAG}"
   docker rm -fv "$C" >/dev/null 2>&1
   echo "== $image ($C)"
-  docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" "$image" \
+  # MariaDB images ship the client as `mariadb` and read MARIADB_ROOT_PASSWORD.
+  case "$image" in
+    mariadb*|*/mariadb*) export MPM_CLIENT=mariadb ;;
+    *) export MPM_CLIENT=mysql ;;
+  esac
+  docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" -e MARIADB_ROOT_PASSWORD="$PW" "$image" \
     --innodb-buffer-pool-size=64M --performance-schema=ON >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
 
   # The entrypoint runs a socket-only server first; wait for TCP on the real one.
