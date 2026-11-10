@@ -40,7 +40,9 @@ BEGIN
       v_retention = p_retention, v_keep = p_keep, v_rschema = p_rschema,
       v_keepidx = p_keep_index, v_i_max = p_i_max;
 
-  SET SESSION group_concat_max_len = GREATEST(@@SESSION.group_concat_max_len, 16777216);
+  IF @@SESSION.group_concat_max_len < 16777216 THEN
+    SET SESSION group_concat_max_len = 16777216;
+  END IF;
   CALL _parse_interval(v_ptype, v_retention, v_rn, v_runit);
   -- one row per partition: with subpartitions information_schema has one per subpartition
   SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS

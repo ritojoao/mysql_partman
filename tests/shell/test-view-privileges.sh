@@ -77,10 +77,10 @@ eq "part_log cannot be read directly" "$(viewer "SELECT COUNT(*) FROM partman.pa
 
 # (3) no mutating routine
 eq "create_parent is refused" \
-  "$(viewer "CALL partman.create_parent('t.vp', 'created_at', 'time', '1 day', 1)" | grep -c 'EXECUTE command denied')" "1"
-eq "run_maintenance is refused" "$(viewer "CALL partman.run_maintenance()" | grep -c 'EXECUTE command denied')" "1"
+  "$(viewer "CALL partman.create_parent('t.vp', 'created_at', 'time', '1 day', 1)" | grep -ci 'execute command denied')" "1"
+eq "run_maintenance is refused" "$(viewer "CALL partman.run_maintenance()" | grep -ci 'execute command denied')" "1"
 eq "drop_partition_time is refused" \
-  "$(viewer "CALL partman.drop_partition_time('t.vp', '1 day', 0, NULL, FALSE)" | grep -c 'EXECUTE command denied')" "1"
+  "$(viewer "CALL partman.drop_partition_time('t.vp', '1 day', 0, NULL, FALSE)" | grep -ci 'execute command denied')" "1"
 eq "the layout did not change" "$(parts t vp)" "$layout"
 
 # (4) cleanup
