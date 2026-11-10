@@ -117,10 +117,11 @@ CALL partman._split_name(CONCAT(REPEAT('x', 65), '.t'), @s, @t);
 CALL tap.query_is('SELECT @s IS NULL AND @t IS NULL', '1', 'refused: schema of 65 characters');
 
 -- _config_id and lengths
+-- A routine that also takes p_schema receives the two names apart, so its p_table is a bare name of 64.
 CALL tap.query_is('SELECT partman._config_id(''a'') IS NULL', '1', '_config_id: a name without a dot gives NULL');
 CALL tap.query_is('SELECT partman._config_id(''`a.b'') IS NULL', '1', '_config_id: an unterminated quote gives NULL');
 CALL tap.query_is('SELECT partman._config_id(NULL) IS NULL', '1', '_config_id: NULL gives NULL');
-CALL tap.query_is('SELECT COUNT(*) FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND PARAMETER_NAME IN (''p_table'', ''p_source_table'', ''p_target_table'') AND CHARACTER_MAXIMUM_LENGTH < 261', '0', 'no qualified-name parameter is shorter than 261');
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND PARAMETER_NAME IN (''p_table'', ''p_source_table'', ''p_target_table'') AND CHARACTER_MAXIMUM_LENGTH < 261 AND (SPECIFIC_NAME, ROUTINE_TYPE) NOT IN (SELECT SPECIFIC_NAME, ROUTINE_TYPE FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND PARAMETER_NAME = ''p_schema'')', '0', 'no qualified-name parameter is shorter than 261');
 CALL tap.query_is('SELECT COUNT(*) >= 24 FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND PARAMETER_NAME IN (''p_table'', ''p_source_table'', ''p_target_table'')', '1', 'the check above looks at all 24 parameters');
 
 CALL tap.finish();
