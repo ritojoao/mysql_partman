@@ -146,6 +146,7 @@ Options:
 | `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). `"v1"` (*since 0.7.0*) takes a `BINARY(16)` from `UUID_TO_BIN(UUID(), 1)`, and `"v7"` also takes a `CHAR`/`VARCHAR` of 36 or more characters; see [UUID v1 (swapped) and v7 as text](#uuid-v1-swapped-and-v7-as-text). Not with `epoch` or `list` |
 | `text_format` | none | `"datetime"`, `"date"`, `"compact"`, `"iso8601"` or `"yyyymmdd"` (*since 0.7.0*): a `CHAR`/`VARCHAR` column holds a time as fixed-width text; see [Text time columns](#text-time-columns). Not with `epoch` or `uuid` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
+| `dry_run` | false | `true` (*since 0.7.0*, a JSON boolean): validate everything, change nothing, and return the `ALTER` plus online schema change command lines; see [dry_run](#dry_run-and-online-schema-change-command-lines). A non-empty table is not refused for `allow_copy` |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
 | `datetime_string` | none | pattern for the date part of time partition names (*since 0.7.0*); see below |
@@ -176,6 +177,34 @@ The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
 
 New tables get the method in the table, except that a `DATE` or `DATETIME` column is always
 `RANGE COLUMNS` and `TIMESTAMP` is always `RANGE (UNIX_TIMESTAMP(col))`.
+
+### dry_run and online schema change command lines
+
+*Since 0.7.0.* `create_partition` with `"dry_run": true` runs every check of a normal call, except that a table
+with rows is not refused for lacking `allow_copy`, and then changes nothing: no `ALTER`, no `part_config` row,
+no session setting left behind. It returns one result set with the columns
+
+| column | content |
+|---|---|
+| `alter_sql` | the full `ALTER TABLE ... PARTITION BY ...` statement the call would run; NULL when the table would be adopted |
+| `partition_clause` | the same statement without `ALTER TABLE <table> `, the part an online schema change tool takes as its alter |
+| `gh_ost` | `gh-ost --database=<schema> --table=<table> --alter=<partition_clause quoted> --execute` |
+| `pt_osc` | `pt-online-schema-change --alter <partition_clause quoted> D=<schema>,t=<table> --execute` |
+| `note` | `table would be adopted; no ALTER needed` when the table is already partitioned as expected, else NULL |
+
+One `part_log` row is written with action `create_parent`, status `dry_run` and the statement. Both tool
+lines quote the clause with SQL `QUOTE()`; quoting for your shell is up to you, so review and edit the lines
+(add host, user, password options and the tool's own safety flags) before running them. Nothing in
+mysql_partman runs gh-ost or pt-online-schema-change.
+
+```sql
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4, "dry_run": true}');
+```
+
+**The gh-ost and pt-online-schema-change lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
+
+After the tool has finished, the same call without `dry_run` adopts the table. See
+[Online with gh-ost or pt-online-schema-change](migrate_to_partman.md#online-with-gh-ost-or-pt-online-schema-change).
 
 ### Adopting an already partitioned table
 

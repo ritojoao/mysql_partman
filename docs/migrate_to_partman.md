@@ -145,6 +145,34 @@ DROP TABLE app.events_old;
 Rollback before the drop: `RENAME TABLE app.events TO app.events_new, app.events_old TO app.events;`
 and `CALL partman.config_cleanup('app.events_new')`.
 
+## Online with gh-ost or pt-online-schema-change
+
+For a big table that is also updated and deleted from. mysql_partman does not run the tool; `dry_run`
+prints the command lines, you run them.
+
+1. Ask for the statement, with the options you will use later (`dry_run` changes nothing, even on a table with rows):
+
+   ```sql
+   CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4, "dry_run": true}');
+   ```
+
+   The result has `alter_sql`, `partition_clause`, `gh_ost` and `pt_osc`.
+2. Edit the `gh_ost` or `pt_osc` line (connection options, shell quoting, the tool's safety flags) and run it on a copy first, then on the table.
+3. Adopt the table. The same call without `dry_run` finds the table partitioned the way it would have been
+   created and registers it; no `allow_copy` is needed because nothing is copied:
+
+   ```sql
+   CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4}');
+   ```
+4. Check:
+
+   ```sql
+   CALL partman.show_partitions('app.events', 'ASC');
+   ```
+
+**The gh-ost and pt-online-schema-change lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
+Reference: [dry_run](mysql_partman.md#dry_run-and-online-schema-change-command-lines).
+
 ## C. Adopt a table that is already partitioned
 
 ```sql
