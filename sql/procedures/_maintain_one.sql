@@ -64,7 +64,7 @@ proc: BEGIN
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
     SET v_t_last = CAST(TRIM(BOTH '''' FROM v_prev_desc) AS DATETIME);
-    SET v_t_target = _time_add(_time_floor(NOW(), v_unit), (v_premake + 1) * v_n, v_unit);
+    SET v_t_target = _time_add(_time_floor(NOW(), v_n, v_unit), (v_premake + 1) * v_n, v_unit);
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
       IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= CAST(v_pmax_max AS DATETIME))) THEN
@@ -169,7 +169,7 @@ proc: BEGIN
   END IF;
 
   IF NOT p_dry_run THEN
-    UPDATE part_config SET last_run_at = NOW() WHERE id = p_id;
+    UPDATE part_config SET maintenance_last_run = NOW() WHERE id = p_id;
   END IF;
 END$$
 

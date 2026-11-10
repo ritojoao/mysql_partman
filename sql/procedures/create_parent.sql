@@ -6,7 +6,9 @@ DELIMITER $$
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_column) with pmax VALUES LESS THAN (MAXVALUE) last
 --   p_type     'time' (DATE/DATETIME column) or 'id' (integer column)
---   p_interval '1 day', '1 week', '1 month', '1 year' (or daily...), or an integer for id
+--   p_interval '<n> minute|hour|day|week|month|year' (or hourly, daily, weekly, monthly, quarterly,
+--              yearly), or an integer for id. Minute and hour intervals need a DATETIME column
+--              and must divide 1440 minutes evenly. Stored as '<n> <unit>'.
 --   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4)
 CREATE PROCEDURE create_parent(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                IN p_interval VARCHAR(32), IN p_premake INT)
@@ -14,6 +16,7 @@ BEGIN
   DECLARE v_schema, v_table, v_col, v_method, v_last_name VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_unit VARCHAR(8);
+  DECLARE v_norm VARCHAR(32);
   DECLARE v_expr, v_last_desc, v_fq, v_list, v_sql, v_msg TEXT;
   DECLARE v_premake INT DEFAULT COALESCE(p_premake, CAST(_setting('default_premake') AS UNSIGNED), 4);
   DECLARE v_n, v_k, v_nparts BIGINT;
@@ -55,6 +58,15 @@ BEGIN
   IF p_type = 'id' AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint') THEN
     CALL _fail('id partitioning needs an integer column');
   END IF;
+  SET v_norm = IF(p_type = 'time', CONCAT(v_n, ' ', LOWER(v_unit)), p_interval);
+  IF p_type = 'time' AND v_unit IN ('MINUTE', 'HOUR') THEN
+    IF v_ctype = 'date' THEN
+      CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
+    END IF;
+    IF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
+      CALL _fail(CONCAT('interval ', v_norm, ' must divide 1440 minutes (one day) evenly'));
+    END IF;
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS
               WHERE (CONSTRAINT_SCHEMA = v_schema AND TABLE_NAME = v_table)
                  OR (UNIQUE_CONSTRAINT_SCHEMA = v_schema AND REFERENCED_TABLE_NAME = v_table)) THEN
@@ -79,7 +91,7 @@ BEGIN
 
     SET v_k = 0, v_list = '';
     IF p_type = 'time' THEN
-      SET v_start = _time_floor(NOW(), v_unit);
+      SET v_start = _time_floor(NOW(), v_n, v_unit);
       WHILE v_k <= v_premake DO
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_start, v_k * v_n, v_unit), v_unit)),
                             ' VALUES LESS THAN (', _time_literal(_time_add(v_start, (v_k + 1) * v_n, v_unit), v_ctype), '), ');
@@ -95,7 +107,7 @@ BEGIN
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
                              partition_interval, premake)
-    VALUES (v_schema, v_table, v_col, v_ctype, p_type, p_interval, v_premake);
+    VALUES (v_schema, v_table, v_col, v_ctype, p_type, v_norm, v_premake);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' PARTITION BY RANGE COLUMNS(', _qi(v_col), ') (', v_list,
@@ -123,7 +135,7 @@ BEGIN
 
     INSERT INTO part_config (table_schema, table_name, control_column, control_type, partition_type,
                              partition_interval, premake)
-    VALUES (v_schema, v_table, v_col, v_ctype, p_type, p_interval, v_premake);
+    VALUES (v_schema, v_table, v_col, v_ctype, p_type, v_norm, v_premake);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, FALSE);

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+BREAKING CHANGES
+
+- `part_config.retention_keep_table` now defaults to 1 (archive expired partitions
+  with EXCHANGE instead of dropping them). Existing rows keep their value; set
+  `retention_keep_table = 0` where dropping is wanted.
+- `part_config.last_run_at` is renamed `maintenance_last_run`.
+- Table changes need `updates/mysql_partman--0.2.0--0.3.0.sql`, applied before the
+  new install file. The install file refuses to run on the old layout, and the
+  update script refuses to run twice.
+- Intervals are stored in the normalized form `'<n> <unit>'` (singular), for
+  example `daily` is stored as `1 day`.
+
+NEW FEATURES
+
+- Sub-day intervals: `minute` and `hour` (and the alias `hourly`) on DATETIME
+  columns. Boundaries align to the interval since midnight (`15 minute` gives
+  :00/:15/:30/:45, `6 hour` gives 00/06/12/18); intervals must divide 1440 minutes.
+  Partition names are `pYYYYMMDD_HHMISS`.
+- Plural units for every unit and the alias `quarterly` (`3 month`).
+- New `part_config` columns for the coming maintenance features: `offset_id`,
+  `date_trunc_interval`, `infinite_time_partitions`, `pmax_repair_max_rows`,
+  `retention_keep_index`, `maintenance_order`, `analyze_new_partition`,
+  `long_trx_threshold`; `part_log.run_id`; `control_type` widened to 64.
+- Tests: hourly, 10 and 15 minute, `2 week`, `2 month` and boundary cases (month
+  end, leap day, year end, Monday week start, midnight, retention across midnight);
+  `tests/shell/test-upgrade.sh` upgrades a 0.2.0 install and compares the layout
+  with a fresh install.
+
 ## 0.2.0
 
 NEW FEATURES

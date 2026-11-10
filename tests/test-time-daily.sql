@@ -17,7 +17,7 @@ CALL tap.lives_ok('CALL partman.run_maintenance()', 'maintenance two days later'
 CALL tap.partitions_are('t', 'events',
   'p20261110,p20261111,p20261112,p20261113,p20261114,p20261115,pmax', 'premake keeps 3 ahead');
 
-UPDATE partman.part_config SET retention = '2 day' WHERE table_name = 'events';
+UPDATE partman.part_config SET retention = '2 day', retention_keep_table = 0 WHERE table_name = 'events';
 CALL tap.set_now('2026-11-14 12:00:00');
 CALL tap.lives_ok('CALL partman.run_maintenance()', 'maintenance with retention');
 CALL tap.partitions_are('t', 'events',

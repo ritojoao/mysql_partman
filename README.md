@@ -15,8 +15,12 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.2.0.sql
+mysql -u root -p < dist/mysql_partman--0.3.0.sql
 ```
+
+Upgrading from 0.2.0: apply `updates/mysql_partman--0.2.0--0.3.0.sql` first (it
+changes `part_config` and `part_log`), then the install file. The install file
+refuses to run on the old table layout.
 
 `./build.sh` is only needed by developers: it assembles the files in `sql/` into
 that `dist/` file, which is committed.
@@ -48,9 +52,9 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 | argument | values |
 |---|---|
 | `table` | `'schema.table'`, always schema-qualified |
-| `column` | `DATE` or `DATETIME` for `time`, any integer type for `id` |
+| `column` | `DATE` or `DATETIME` (`DATETIME` only for minute and hour) for `time`, any integer type for `id` |
 | `type` | `'time'` or `'id'` |
-| `interval` | `'1 day'`, `'7 day'`, `'1 week'`, `'1 month'`, `'1 year'`, `daily`/`weekly`/`monthly`/`yearly`, or an integer such as `'1000000'` for `id` |
+| `interval` | `'<n> <unit>'` with unit `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Minute and hour intervals need a `DATETIME` column and must divide 1440 minutes evenly (`'10 minute'`, `'6 hour'`; not `'7 minute'`) |
 | `premake` | partitions kept ahead of the current one; `NULL` means 4 |
 
 The table must be either:
@@ -133,7 +137,7 @@ All per table, in `partman.part_config`:
 |---|---|---|
 | `premake` | 4 | partitions kept ahead |
 | `retention` | `NULL` | same format as the interval; `NULL` keeps everything |
-| `retention_keep_table` | 0 | 1 = archive with EXCHANGE instead of dropping |
+| `retention_keep_table` | 1 | 1 = archive with EXCHANGE instead of dropping |
 | `retention_schema` | `NULL` | schema for archive tables |
 | `max_partitions_per_run` | 100 | refuse to add more than this in one run (guards against a far-future row in `pmax`) |
 | `lock_wait_timeout` | 5 | seconds, set for the session before each table's statements |

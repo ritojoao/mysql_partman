@@ -19,7 +19,7 @@ INSERT INTO t.events (created_at) VALUES
 CALL tap.query_is('SELECT COUNT(*) FROM t.events', '11', 'one row per day');
 
 -- cut = 2026-11-14 23:59:59: p20261113 (bound 11-14 00:00) expired, p20261114 (bound 11-15 00:00) only partly
-UPDATE partman.part_config SET retention = '5 day' WHERE table_name = 'events';
+UPDATE partman.part_config SET retention = '5 day', retention_keep_table = 0 WHERE table_name = 'events';
 CALL tap.set_now('2026-11-19 23:59:59');
 CALL partman.run_maintenance();
 CALL tap.partitions_are('t', 'events',

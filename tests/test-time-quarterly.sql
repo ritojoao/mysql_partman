@@ -25,7 +25,7 @@ CALL tap.partitions_are('t', 'events', 'p202610,p202701,p202704,p202707,p202710,
 CALL tap.partition_bound_is('t', 'events', 'p202710', '''2028-01-01 00:00:00''', 'bound across the year end');
 
 -- retention '6 month': on 2027-07-01 the cut equals the upper bound of Q4
-UPDATE partman.part_config SET retention = '6 month' WHERE table_name = 'events';
+UPDATE partman.part_config SET retention = '6 month', retention_keep_table = 0 WHERE table_name = 'events';
 CALL tap.set_now('2027-04-01 00:00:00');
 CALL partman.run_maintenance();
 CALL tap.has_partition('t', 'events', 'p202610', 'cut 2026-10-01: Q4 not expired yet');

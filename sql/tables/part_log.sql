@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS part_log (
   status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip',
   statement    TEXT         NULL,
   message      TEXT         NULL,
+  run_id       BIGINT UNSIGNED NULL COMMENT 'maintenance run that wrote the row',
   KEY ix_logged_at (logged_at),
-  KEY ix_table (table_schema, table_name, logged_at)
+  KEY ix_table (table_schema, table_name, logged_at),
+  KEY ix_run (run_id)
 ) ENGINE = InnoDB;
-

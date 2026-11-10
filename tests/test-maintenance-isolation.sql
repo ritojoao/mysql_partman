@@ -30,7 +30,7 @@ CALL tap.query_is('SELECT IS_FREE_LOCK(''partman.maintenance'')', '1', 'lock rel
 
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.manual'', FALSE)', 'run_maintenance_table on the manual table');
 CALL tap.partitions_are('t', 'manual', 'p20261110,p20261111,p20261112,p20261113,p20261114,pmax', 'handled when asked by name');
-CALL tap.query_is('SELECT last_run_at IS NOT NULL FROM partman.part_config WHERE table_name = ''manual''', '1', 'last_run_at set');
+CALL tap.query_is('SELECT maintenance_last_run IS NOT NULL FROM partman.part_config WHERE table_name = ''manual''', '1', 'maintenance_last_run set');
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.bad2'', FALSE)', 'broken table by name: logged, not raised');
 CALL tap.log_count_is('t.bad2', 'maintenance', 'error', 2, 'second error logged');
 CALL tap.throws_ok('CALL partman.run_maintenance_table(''t.nosuch'', FALSE)', 'not managed', 'unknown table is rejected');

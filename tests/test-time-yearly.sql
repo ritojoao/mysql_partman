@@ -23,7 +23,7 @@ CALL tap.partitions_are('t', 'events', 'p2026,p2027,p2028,p2029,p2030,pmax', 'Ne
 CALL tap.partition_bound_is('t', 'events', 'p2030', '''2031-01-01 00:00:00''', 'bound after New Year');
 
 -- jump of several years with retention in the same run
-UPDATE partman.part_config SET retention = '2 year' WHERE table_name = 'events';
+UPDATE partman.part_config SET retention = '2 year', retention_keep_table = 0 WHERE table_name = 'events';
 CALL tap.set_now('2030-06-15 12:00:00');
 CALL tap.lives_ok('CALL partman.run_maintenance()', 'maintenance after a 2.5 year gap');
 CALL tap.partitions_are('t', 'events', 'p2028,p2029,p2030,p2031,p2032,pmax', 'premake from 2030, 2026 and 2027 expired');

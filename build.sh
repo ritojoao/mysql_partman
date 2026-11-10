@@ -20,7 +20,9 @@ emit() { cat "$1"; }
 
 {
   emit "$ROOT/sql/header.sql"
-  for t in part_config part_log part_settings; do emit "$ROOT/sql/tables/$t.sql"; done
+  emit "$ROOT/sql/tables/part_config.sql"
+  emit "$ROOT/sql/guards.sql"
+  for t in part_log part_settings; do emit "$ROOT/sql/tables/$t.sql"; done
   for f in $(cd "$ROOT/sql/functions" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/functions/$f"; done
   for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls _*.sql 2>/dev/null | sort); do emit "$ROOT/sql/procedures/$f"; done
   for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls [!_]*.sql | sort); do emit "$ROOT/sql/procedures/$f"; done

@@ -14,13 +14,15 @@ BEGIN
     END IF;
   ELSE
     SET v_text = CASE v_text
+      WHEN 'hourly'  THEN '1 hour'
       WHEN 'daily'   THEN '1 day'
       WHEN 'weekly'  THEN '1 week'
       WHEN 'monthly' THEN '1 month'
+      WHEN 'quarterly' THEN '3 month'
       WHEN 'yearly'  THEN '1 year'
       ELSE v_text
     END;
-    IF v_text REGEXP '^[0-9]+ +(day|week|month|year)s?$' THEN
+    IF v_text REGEXP '^[0-9]+ +(minute|hour|day|week|month|year)s?$' THEN
       SET p_n = CAST(SUBSTRING_INDEX(v_text, ' ', 1) AS UNSIGNED),
           p_unit = UPPER(TRIM(TRAILING 's' FROM SUBSTRING_INDEX(v_text, ' ', -1)));
     END IF;

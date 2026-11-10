@@ -39,7 +39,7 @@ CALL tap.has_partition('t', 'm_dt', 'p202706', 'March 31 does not skip April or 
 CALL tap.partition_bound_is('t', 'm_dt', 'p202706', '''2027-07-01 00:00:00''', 'last bound');
 
 -- retention '2 month' on the 31st: cut is 2027-01-31 12:00:00
-UPDATE partman.part_config SET retention = '2 month' WHERE table_name = 'm_dt';
+UPDATE partman.part_config SET retention = '2 month', retention_keep_table = 0 WHERE table_name = 'm_dt';
 CALL partman.run_maintenance();
 CALL tap.partitions_are('t', 'm_dt', 'p202701,p202702,p202703,p202704,p202705,p202706,pmax', 'retention drops Oct-Dec');
 CALL tap.query_is('SELECT COUNT(*) FROM t.m_dt', '1', 'DATETIME: only the January row is left');
