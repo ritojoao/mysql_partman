@@ -2,6 +2,7 @@ name: test
 
 on:
   push:
+    branches: ["**"]   # not on tags: release.yml handles those
   pull_request:
 
 permissions:
