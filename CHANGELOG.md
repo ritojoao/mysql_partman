@@ -6,6 +6,15 @@ Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install
 `dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
 to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
 
+- Option `datetime_string` for `create_partition`: a `DATE_FORMAT` pattern for the date part of time partition
+  names (tokens `%Y %m %d %H %i %s` and `_`), stored in `part_config.datetime_string`; the 0.6.0 to 0.7.0 update
+  adds the column.
+- Tests: functional upgrade test (tables created on each release fixture, 0.2.0 to 0.6.0, keep working after the
+  update chain and the current install); odd identifiers end to end (quote, backslash, `LIKE` wildcards, reserved
+  words, 64 characters, accents, space; a dot or a backtick in a name is a known limitation and is refused).
+- Tests: `run.sh` can start MariaDB images (`MPM_IMAGES=mariadb:11.4`); `MPM_CLIENT` selects the client binary.
+  MariaDB is not supported yet: the expected failures are listed in `docs/mariadb.md`.
+- Docs: `docs/quickstart.md`, `docs/concurrency.md` (locks, MDL, online schema change tools, backups).
 - Subpartitions: `create_partition` options `sub_partition_method` (`hash` or `key`), `sub_partition_expr` and
   `sub_partitions`. Premake, retention by `DROP`, gap fill, manual create and drop, `partition_data_proc`,
   `undo_partition`, `undo_partition_proc` and the definition dump work on them. Adoption of an already

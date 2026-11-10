@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS part_config (
   sub_partition_expr       VARCHAR(255) NULL COMMENT 'expression for hash, column list for key',
   sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
   partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
+  datetime_string          VARCHAR(32)  NULL COMMENT 'DATE_FORMAT pattern for time partition names; NULL = default per interval',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_table (table_schema, table_name)
 ) ENGINE = InnoDB;
@@ -81,7 +82,7 @@ BEGIN
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')
      AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
                       WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config'
-                        AND COLUMN_NAME = 'sub_partition_method') THEN
+                        AND COLUMN_NAME = 'datetime_string') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first';
   END IF;
@@ -362,16 +363,17 @@ DELIMITER $$
 
 -- Partition name from its lower bound: p20261110, p202611, p2026, p20261110_130000 (hour, minute, second;
 -- the last two digits are the seconds of the lower bound, 00 for hour and minute).
-CREATE FUNCTION _time_name(p_lower DATETIME, p_unit VARCHAR(8)) RETURNS VARCHAR(64)
+-- p_fmt is the table's datetime_string (a DATE_FORMAT pattern); NULL keeps the default per unit.
+CREATE FUNCTION _time_name(p_lower DATETIME, p_unit VARCHAR(8), p_fmt VARCHAR(32)) RETURNS VARCHAR(64)
   DETERMINISTIC NO SQL
-RETURN CONCAT('p', DATE_FORMAT(p_lower, CASE p_unit
+RETURN CONCAT('p', DATE_FORMAT(p_lower, IFNULL(p_fmt, CASE p_unit
   WHEN 'SECOND' THEN '%Y%m%d_%H%i%s'
   WHEN 'MINUTE' THEN '%Y%m%d_%H%i%s'
   WHEN 'HOUR'   THEN '%Y%m%d_%H%i%s'
   WHEN 'MONTH'  THEN '%Y%m'
   WHEN 'YEAR'   THEN '%Y'
   ELSE '%Y%m%d'
-END))$$
+END)))$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _time_now;
@@ -766,6 +768,7 @@ BEGIN
   DECLARE v_nullable VARCHAR(3);
   DECLARE v_sm VARCHAR(8);
   DECLARE v_sx, v_dd VARCHAR(255);
+  DECLARE v_dts VARCHAR(32);
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
@@ -899,7 +902,7 @@ BEGIN
       IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'epoch','uuid', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
-                           'partition_data_directory') THEN
+                           'partition_data_directory', 'datetime_string') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
@@ -1082,6 +1085,37 @@ BEGIN
       CALL _fail('option partition_data_directory must be an absolute directory path, or null');
     END IF;
   END IF;
+
+  -- Option datetime_string: DATE_FORMAT pattern for the date part of time partition names. Only names change.
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.datetime_string') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.datetime_string'), v_jt = JSON_TYPE(v_val);
+    IF v_jt <> 'NULL' THEN
+      IF v_type <> 'time' THEN
+        CALL _fail('option datetime_string needs time partitioning');
+      END IF;
+      IF v_jt <> 'STRING' THEN
+        CALL _fail('option datetime_string must be a string');
+      END IF;
+      SET v_dts = JSON_UNQUOTE(v_val);
+      IF CHAR_LENGTH(v_dts) NOT BETWEEN 2 AND 32 THEN
+        CALL _fail('option datetime_string must have 2 to 32 characters');
+      END IF;
+      IF NOT (v_dts REGEXP BINARY '^(%[YmdHis]|_)+$') THEN
+        CALL _fail('option datetime_string may only use %Y %m %d %H %i %s and _');
+      END IF;
+      IF LOCATE('%Y', v_dts) = 0 THEN
+        CALL _fail('option datetime_string must include %Y');
+      END IF;
+      -- at least as fine as the interval unit, or two partitions would get the same name
+      IF (v_unit IN ('QUARTER', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND') AND LOCATE('%m', v_dts) = 0)
+         OR (v_unit IN ('WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND') AND LOCATE('%d', v_dts) = 0)
+         OR (v_unit IN ('HOUR', 'MINUTE', 'SECOND') AND LOCATE('%H', v_dts) = 0)
+         OR (v_unit IN ('MINUTE', 'SECOND') AND LOCATE('%i', v_dts) = 0)
+         OR (v_unit = 'SECOND' AND LOCATE('%s', v_dts) = 0) THEN
+        CALL _fail('option datetime_string is coarser than the interval: names would repeat');
+      END IF;
+    END IF;
+  END IF;
   SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
   IF v_sn IS NOT NULL THEN
     IF v_kt_set AND v_keep_table = 1 THEN
@@ -1152,9 +1186,9 @@ BEGIN
         IF v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)),
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
                             ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
@@ -1182,11 +1216,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory)
+                             partition_data_directory, datetime_string)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd);
+            v_sm, v_sx, v_sn, v_dd, v_dts);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -1343,11 +1377,11 @@ BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory)
+                             partition_data_directory, datetime_string)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd);
+            v_sm, v_sx, v_sn, v_dd, v_dts);
     SET v_id = LAST_INSERT_ID();
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
     CALL _maintain_one(v_id, NULL, FALSE);
@@ -1389,6 +1423,7 @@ proc: BEGIN
   DECLARE v_sn BIGINT;
 
   DECLARE v_dd VARCHAR(255);
+  DECLARE v_dts VARCHAR(32);
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -1400,9 +1435,9 @@ proc: BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax,
-         sub_partitions, partition_data_directory
+         sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
-         v_sn, v_dd
+         v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
@@ -1476,9 +1511,9 @@ proc: BEGIN
         IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                             _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
+                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
@@ -1790,17 +1825,18 @@ proc: BEGIN
   DECLARE v_sn BIGINT;
 
   DECLARE v_dd VARCHAR(255);
+  DECLARE v_dts VARCHAR(32);
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
          pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax,
-         sub_partitions, partition_data_directory
+         sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
          v_offset, v_infinite, v_anp,
          v_pmax_limit, v_trx, v_keepidx, v_haspmax,
-         v_sn, v_dd
+         v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
@@ -1937,9 +1973,9 @@ proc: BEGIN
       IF v_t_hi IS NULL THEN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
+      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                           _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                          _part_place(_time_name(v_t_lo, v_unit), v_sn, v_dd), ', ');
+                          _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
@@ -2995,7 +3031,8 @@ BEGIN
            'retention', retention,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,
-           'partition_data_directory', partition_data_directory)),
+           'partition_data_directory', partition_data_directory,
+           'datetime_string', datetime_string)),
          CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,
                 ', lock_wait_timeout = ', lock_wait_timeout,
@@ -3314,6 +3351,7 @@ BEGIN
   DECLARE v_sn BIGINT;
 
   DECLARE v_dd VARCHAR(255);
+  DECLARE v_dts VARCHAR(32);
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
@@ -3334,9 +3372,9 @@ BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch,
-         sub_partitions, partition_data_directory
+         sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
-         v_sn, v_dd
+         v_sn, v_dd, v_dts
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
@@ -3409,9 +3447,9 @@ BEGIN
         IF v_ptype = 'time' THEN
           SET v_t_next = LEAST(_time_add(v_t_lo, (v_j + 1) * v_n, v_unit), v_t_hi);
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
-                              _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit)),
+                              _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
                               ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
-                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit), v_sn, v_dd));
+                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts), v_sn, v_dd));
         ELSE
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(CONCAT('p', v_i_lo + v_j * v_n)), ' VALUES LESS THAN (',
@@ -3612,7 +3650,7 @@ BEGIN
   DECLARE v_exists TINYINT DEFAULT 0;
   DECLARE v_n, v_k, v_i, v_i_last, v_i_lo BIGINT;
   DECLARE v_t, v_t_last, v_t_lo, v_t_hi DATETIME;
-  DECLARE v_fmt VARCHAR(32);
+  DECLARE v_fmt, v_dts VARCHAR(32);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -3623,7 +3661,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  SELECT partition_type, partition_interval, control_type INTO v_ptype, v_interval, v_ctype
+  SELECT partition_type, partition_interval, control_type, datetime_string INTO v_ptype, v_interval, v_ctype, v_dts
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fmt = IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s');
@@ -3661,7 +3699,7 @@ BEGIN
           v_k = _time_steps(v_t_last, v_t, v_n, v_unit),
           v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit),
           v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit),
-          v_name = _time_name(v_t_lo, v_unit),
+          v_name = _time_name(v_t_lo, v_unit, v_dts),
           v_lo = DATE_FORMAT(v_t_lo, v_fmt),
           v_hi = DATE_FORMAT(v_t_hi, v_fmt);
       IF v_t_lo IS NULL OR v_t_hi IS NULL THEN

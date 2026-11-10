@@ -216,7 +216,7 @@ replicated from the primary are disabled, so only the primary runs them.
 ### Retention
 
 ```sql
--- drop partitions whose whole range is older than 90 days
+-- expire partitions whose whole range is older than 90 days (archived by default: retention_keep_table = 1)
 UPDATE partman.part_config SET retention = '90 day' WHERE table_schema = 'app' AND table_name = 'events';
 
 -- keep the data: EXCHANGE each expired partition into its own table, then drop the empty partition
@@ -344,6 +344,7 @@ The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
 
 ## Documentation
 
+- [docs/quickstart.md](docs/quickstart.md): install to first managed table in a few minutes.
 - [docs/mysql_partman.md](docs/mysql_partman.md): reference for every object.
 - [docs/mysql_partman_howto.md](docs/mysql_partman_howto.md): worked examples.
 - [docs/migrate_to_partman.md](docs/migrate_to_partman.md): partitioning a table that already has data, and the way back.
@@ -351,6 +352,7 @@ The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
 - [docs/best_practices.md](docs/best_practices.md): MySQL partitioning practices behind the design.
 - [docs/monitoring.md](docs/monitoring.md): views, queries and alerts.
 - [docs/replication.md](docs/replication.md): replicas, failover and Group Replication.
+- [docs/concurrency.md](docs/concurrency.md): locks, metadata locks, online schema change tools and backups.
 - [docs/managed_services.md](docs/managed_services.md): RDS, Aurora, Cloud SQL and Azure.
 - [docs/faq.md](docs/faq.md): short answers.
 - [docs/scope.md](docs/scope.md): what is in, what is out, and the roadmap.
