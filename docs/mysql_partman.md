@@ -38,7 +38,7 @@ Key properties:
 ## Conventions
 
 - **Table names** are always passed as `'schema.table'`. Backticks are accepted
-  and required when a name contains a dot.
+  and required when a name contains a dot; see [Table names](#table-names).
 - **NULL means default** for every parameter.
 - **Intervals** are strings: `'<n> <unit>'` with unit `second`, `minute`, `hour`,
   `day`, `week`, `month`, `year` (plural accepted), or the aliases `hourly`,
@@ -115,6 +115,24 @@ any DDL:
 - the table has no foreign keys in either direction;
 - the table is InnoDB and has no FULLTEXT or SPATIAL index;
 - the table is not already managed.
+
+### Table names
+
+Every `table` argument (`p_table`, and the source and target tables of `partition_data_proc` and
+`undo_partition_proc`) is read by one parser, `_split_name`. The parameter holds up to 261 characters: two
+quoted parts of 64 characters with every backtick doubled.
+
+- Accepted forms: `app.events`, `` `app`.`events` ``, and mixed (`` `app`.events ``, `` app.`events` ``).
+- Inside backticks every character is literal, including dots, spaces, quotes and backslashes. A backtick is
+  written twice: `` `t``x` `` is the table ``t`x``.
+- Without backticks a part has no dot and no backtick; the schema ends at the first dot. A dot in a name needs
+  backticks: `` `a.b`.`c` ``.
+- One dot between the two parts. Each part has 1 to 64 characters. Spaces are kept as typed, nothing is trimmed.
+- Refused: NULL or empty text, one part only, an empty part (`a.`, `.b`), three parts (`a.b.c`,
+  `` `a`.`b`.`c` ``), text after a closing backtick, an unterminated quote, a part over 64 characters. The
+  procedures that create or move data fail with `table must be schema-qualified, e.g. app.events` (the source and
+  target tables of `partition_data_proc` and `undo_partition_proc` have their own text with `source` or
+  `target`); the read-only procedures fail with `not managed: <name>`.
 
 ### create_partition
 

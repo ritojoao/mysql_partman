@@ -10,7 +10,7 @@ DELIMITER $$
 -- the same partitions at once; a dry run changes nothing and takes no lock. lock_wait_timeout and
 -- group_concat_max_len are restored also when a statement fails. Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
-CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(130), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
+CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
                                  IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);

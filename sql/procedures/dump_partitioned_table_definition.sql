@@ -18,7 +18,7 @@ DELIMITER $$
 --                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
 -- Raises an error when the table is not managed or has no partitions.
-CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(130))
+CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_col VARCHAR(64);
@@ -96,7 +96,8 @@ BEGIN
                 ' WHERE table_schema = ', QUOTE(table_schema), ' AND table_name = ', QUOTE(table_name), ';')
     INTO v_opts, v_upd
     FROM part_config WHERE id = v_id;
-  SET v_call = CONCAT('CALL partman.create_partition(', QUOTE(CONCAT(v_schema, '.', v_table)), ', ',
+  SET v_call = CONCAT('CALL partman.create_partition(', QUOTE(IF(LOCATE('.', v_schema) = 0 AND LOCATE('`', v_schema) = 0 AND LOCATE('.', v_table) = 0 AND LOCATE('`', v_table) = 0,
+                           CONCAT(v_schema, '.', v_table), CONCAT(_qi(v_schema), '.', _qi(v_table)))), ', ',
                       QUOTE(v_col), ', ', QUOTE(v_interval), ', ', QUOTE(CAST(v_opts AS CHAR)), ');');
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;

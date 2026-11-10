@@ -6,7 +6,7 @@ DELIMITER $$
 -- whole table (use undo_partition_proc for a big one). The table stays, with all its rows.
 -- Deletes the part_config row unless p_keep_config = 1 (then the row stays, for a table that is partitioned
 -- again by hand). Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
-CREATE PROCEDURE undo_partition(IN p_table VARCHAR(130), IN p_keep_config TINYINT)
+CREATE PROCEDURE undo_partition(IN p_table VARCHAR(261), IN p_keep_config TINYINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_name VARCHAR(64);

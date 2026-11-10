@@ -97,16 +97,9 @@ Run maintenance on the primary only. `run_maintenance()` returns at once, loggin
 read-only server while the setting `skip_read_only` is `on`. The lock `partman.maintenance` is local to one
 server. See [replication.md](replication.md).
 
-## Known limitations
+## Names with dots and backticks
 
-These are tested as refusals in `tests/test-odd-identifiers.sql` (cases 9 and 10) and not fixed.
-
-- **A dot in a schema or table name.** The qualified name is split on the first dot
-  (`_create_partition.sql:66-67`), so `` `a.b`.`c` `` is read as schema `a`, table `b.c` and the call fails with
-  "table not found".
-- **A backtick in a name.** `REPLACE(..., '`', '')` strips it, so `` `t``x` `` is read as `tx` and is not found.
-- **`_config_id` ambiguity.** `_config_id` (`sql/functions/_config_id.sql:9`) and `_run_maintenance` compare
-  `CONCAT(table_schema, '.', table_name)` with the name given, backticks removed. Schema `a.b` with table `c`
-  and schema `a` with table `b.c` both give `a.b.c`, so `undo_partition`, `run_maintenance_table` and the other
-  procedures that use it can pick the wrong table, or one of the two when both are managed. Avoid managing tables
-  whose names contain dots or backticks.
+Names with dots, backticks and spaces are accepted when written in the `` `schema`.`table` `` form, with a
+doubled backtick for a backtick. The same name parser (`_split_name`) is used by every procedure, so two tables
+whose names only differ in where the dot falls (schema `a.b` with table `c`, schema `a` with table `b.c`) are
+never confused. [mysql_partman.md#table-names](mysql_partman.md#table-names) has the rules.

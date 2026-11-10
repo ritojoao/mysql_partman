@@ -13,7 +13,7 @@ DELIMITER $$
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
 -- lock_wait_timeout, then raising an error); a dry run takes no lock.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
-CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(130), IN p_dry_run BOOL)
+CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run BOOL)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_name VARCHAR(64);

@@ -9,7 +9,7 @@ DELIMITER $$
 -- last bound belongs to an existing partition (the first one has no lower bound: NULL). A value in the
 -- range of pmax gets the next partition on the grid that continues from the last bound, the one
 -- create_partition_time and create_partition_id would create; partition_exists is then 0.
-CREATE PROCEDURE show_partition_name(IN p_table VARCHAR(130), IN p_value VARCHAR(64))
+CREATE PROCEDURE show_partition_name(IN p_table VARCHAR(261), IN p_value VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_ptype, v_unit VARCHAR(8);

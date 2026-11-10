@@ -10,7 +10,7 @@ DELIMITER $$
 --              yearly), or an integer for id. Second, minute and hour intervals need a DATETIME or TIMESTAMP
 --              column and must divide one day evenly. Stored as '<n> <unit>'.
 --   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4; 0 is allowed)
-CREATE PROCEDURE create_parent(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
+CREATE PROCEDURE create_parent(IN p_table VARCHAR(261), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                IN p_interval VARCHAR(32), IN p_premake INT)
 BEGIN
   IF p_type IS NULL OR p_type NOT IN ('time', 'id') THEN

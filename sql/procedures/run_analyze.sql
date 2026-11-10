@@ -7,7 +7,7 @@ DELIMITER $$
 -- ANALYZE returns its own result set (Table, Op, Msg_type, Msg_text), one per table, to the caller.
 -- One table: raises an error when the statement fails or the table does not exist. All tables: a
 -- failure is logged (status error) and the next table runs.
-CREATE PROCEDURE run_analyze(IN p_table VARCHAR(130))
+CREATE PROCEDURE run_analyze(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
   DECLARE v_id, v_one INT UNSIGNED;

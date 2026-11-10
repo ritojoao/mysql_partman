@@ -20,7 +20,7 @@ DELIMITER $$
 -- order too) to resume.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
 -- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
-CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(130), IN p_source_table VARCHAR(130), IN p_options JSON)
+CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(261), IN p_source_table VARCHAR(261), IN p_options JSON)
 BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_schema, v_table, v_col, v_src_schema, v_src_table VARCHAR(64);
@@ -103,11 +103,10 @@ BEGIN
   END IF;
 
   IF p_source_table IS NOT NULL THEN
-    IF LOCATE('.', p_source_table) = 0 THEN
+    CALL _split_name(p_source_table, v_src_schema, v_src_table);
+    IF v_src_schema IS NULL THEN
       CALL _fail('source table must be schema-qualified, e.g. app.events');
     END IF;
-    SET v_src_schema = REPLACE(SUBSTRING_INDEX(p_source_table, '.', 1), '`', ''),
-        v_src_table = REPLACE(SUBSTRING(p_source_table, LOCATE('.', p_source_table) + 1), '`', '');
     IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                     WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table AND TABLE_TYPE = 'BASE TABLE') THEN
       CALL _fail(CONCAT('source table not found: ', p_source_table));

@@ -9,7 +9,7 @@ DELIMITER $$
 -- or RANGE (TO_DAYS|TO_SECONDS|YEAR(col)).
 --   p_type         NULL = derive from the control column; 'time' or 'id' = must match it (create_parent)
 --   p_min_premake  smallest accepted premake option (1 for create_partition, 0 for create_parent)
-CREATE PROCEDURE _create_partition(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
+CREATE PROCEDURE _create_partition(IN p_table VARCHAR(261), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                    IN p_interval VARCHAR(32), IN p_options JSON, IN p_min_premake INT)
 main: BEGIN
   DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
@@ -66,11 +66,10 @@ main: BEGIN
   END;
 
   SET @partman_run_id = NULL;
-  IF p_table IS NULL OR LOCATE('.', p_table) = 0 THEN
+  CALL _split_name(p_table, v_schema, v_table);
+  IF v_schema IS NULL THEN
     CALL _fail('table must be schema-qualified, e.g. app.events');
   END IF;
-  SET v_schema = REPLACE(SUBSTRING_INDEX(p_table, '.', 1), '`', ''),
-      v_table = REPLACE(SUBSTRING(p_table, LOCATE('.', p_table) + 1), '`', '');
   IF p_type IS NOT NULL AND p_type NOT IN ('time', 'id') THEN
     CALL _fail('type must be ''time'' or ''id''');
   END IF;
