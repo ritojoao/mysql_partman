@@ -353,6 +353,7 @@ The full reference is [docs/mysql_partman.md](docs/mysql_partman.md).
 - [docs/faq.md](docs/faq.md): short answers.
 - [docs/scope.md](docs/scope.md): what is in, what is out, and the roadmap.
 - [docs/testing.md](docs/testing.md): the test suite.
+- [docs/parity.md](docs/parity.md): item-by-item gap matrix against pg_partman.
 
 ## Tests
 
