@@ -4,7 +4,7 @@
 
 Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install
 `dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
-to run twice. The new routine `_part_place` makes 61 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
+to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines. The update also sets the `part_log.status` column comment (comment only), so an upgraded 0.6.0 equals a fresh install.
 
 - Subpartitions: `create_partition` options `sub_partition_method` (`hash` or `key`), `sub_partition_expr` and
   `sub_partitions`. Premake, retention by `DROP`, gap fill, manual create and drop, `partition_data_proc`,
@@ -24,6 +24,14 @@ to run twice. The new routine `_part_place` makes 61 routines. The update also s
 - `_bounds` restores `information_schema_stats_expiry` when it fails.
 - Wording fixes: install header (the event is created only if missing), EXCHANGE validation in
   `docs/architecture.md`, view security in `docs/monitoring.md`.
+- A partition boundary past the `DATETIME` range (year 9999) now raises `partman: partition boundary is past the
+  supported DATETIME range` in `create_partition`/`create_parent`, `create_partition_time` (nothing is created) and
+  maintenance (logged as an error for that table), instead of `VALUES LESS THAN (NULL)` or a premake loop that ended
+  silently.
+- The instant-column check before `EXCHANGE` (`retention_keep_table = 1`) matches `INNODB_TABLES.NAME` in InnoDB's
+  filename encoding through the new `_innodb_name`: tables and schemas with a space, dash or other special
+  character are now checked. Names with accented letters or characters outside the BMP are not checked (as without
+  `PROCESS`). New test `test-innodb-name`.
 - Test fixes: expected counts in `test-subpart-id`, `test-subpart-key`, `test-tablespace`; reset also drops
   `partman.tap_boom` and a leftover `mpm_ts` tablespace. CI: timeout, concurrency, read-only permissions.
 

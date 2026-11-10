@@ -88,15 +88,20 @@ BEGIN
         -- no PROCESS privilege: not detected, and EXCHANGE then reports its own error
         DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @partman_flag = 0;
         SET @partman_flag = 0;
-        SET v_sql = LOWER(CONCAT(v_schema, '/', v_table));
-        SET @partman_q = CONCAT('SELECT COALESCE(MAX(TOTAL_ROW_VERSIONS), 0) INTO @partman_flag ',
-                                'FROM information_schema.INNODB_TABLES WHERE LOWER(LEFT(NAME, ',
-                                CHAR_LENGTH(v_sql), ')) = ', QUOTE(v_sql), ' AND (CHAR_LENGTH(NAME) = ',
-                                CHAR_LENGTH(v_sql), ' OR SUBSTRING(NAME, ', CHAR_LENGTH(v_sql) + 1,
-                                ', 3) = ''#p#'')');
-        PREPARE partman_q FROM @partman_q;
-        EXECUTE partman_q;
-        DEALLOCATE PREPARE partman_q;
+        -- NAME is in InnoDB's filename encoding (space = @0020, dash = @002d); a partition is
+        -- 'schema/table#p#name' and a subpartition adds '#sp#name', so the prefix is all that is compared.
+        -- NULL (a name _innodb_name cannot encode): not detected, as without PROCESS.
+        SET v_sql = LOWER(CONCAT(_innodb_name(v_schema), '/', _innodb_name(v_table)));
+        IF v_sql IS NOT NULL THEN
+          SET @partman_q = CONCAT('SELECT COALESCE(MAX(TOTAL_ROW_VERSIONS), 0) INTO @partman_flag ',
+                                  'FROM information_schema.INNODB_TABLES WHERE LOWER(LEFT(NAME, ',
+                                  CHAR_LENGTH(v_sql), ')) = ', QUOTE(v_sql), ' AND (CHAR_LENGTH(NAME) = ',
+                                  CHAR_LENGTH(v_sql), ' OR SUBSTRING(NAME, ', CHAR_LENGTH(v_sql) + 1,
+                                  ', 3) = ''#p#'')');
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+        END IF;
       END;
       SET v_inst = COALESCE(@partman_flag, 0);
     END IF;

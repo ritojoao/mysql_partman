@@ -64,7 +64,8 @@ INSERT INTO t.far (created_at) VALUES ('9899-12-31 23:59:59');
 CALL tap.partition_rows_is('t', 'far', 'p9800', 1, 'last second before 9900');
 
 -- the next bound would be year 10000, past DATETIME: refused, nothing created
-CALL tap.throws_ok('CALL partman.create_partition_time(''t.far'', ''9999-12-31 23:59:59'')', '.', 'bound past the DATETIME range refused');
+CALL tap.throws_ok('CALL partman.create_partition_time(''t.far'', ''9999-12-31 23:59:59'')',
+                   '^partman: partition boundary is past the supported DATETIME range; nothing created$', 'bound past the DATETIME range refused');
 CALL tap.partition_count_is('t', 'far', 71, 'nothing was created');
 CALL tap.partition_rows_is('t', 'far', 'p9800', 1, 'rows untouched');
 

@@ -190,6 +190,45 @@ RETURN CASE p_epoch
 END$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _innodb_name;
+
+DELIMITER $$
+
+-- A schema or table name as InnoDB writes it in information_schema.INNODB_TABLES.NAME and
+-- INNODB_TABLESPACES.NAME (the "filename" encoding): A-Z, a-z, 0-9 and _ stay, every other character becomes
+-- @ plus 4 lowercase hex digits of its UCS-2 code point (space = @0020, dash = @002d). The full name of a table
+-- is _innodb_name(schema) '/' _innodb_name(table); a partition adds '#p#' and a subpartition '#sp#'.
+-- Limits, both return NULL (the caller then skips its check): characters outside the BMP, and the letters that
+-- the server encodes with a two-character code (U+00C0-U+05FF, U+1E00-U+1FFF, U+2160-U+217F, U+24B0-U+24EF,
+-- U+FF20-U+FF5F: accented Latin, Greek, Cyrillic, fullwidth); that table is not reproduced here.
+-- The case of the letters is kept: compare with LOWER on both sides when lower_case_table_names is not 0.
+CREATE FUNCTION _innodb_name(p_name VARCHAR(64)) RETURNS VARCHAR(400)
+  DETERMINISTIC NO SQL
+BEGIN
+  DECLARE v_i, v_n, v_cp INT;
+  DECLARE v_h VARCHAR(8);
+  DECLARE v_out VARCHAR(400) DEFAULT '';
+  SET v_i = 1, v_n = CHAR_LENGTH(p_name);
+  WHILE v_i <= v_n DO
+    SET v_h = HEX(CONVERT(SUBSTRING(p_name, v_i, 1) USING utf16));
+    IF CHAR_LENGTH(v_h) <> 4 THEN
+      RETURN NULL;
+    END IF;
+    SET v_cp = CONV(v_h, 16, 10);
+    IF v_cp BETWEEN 48 AND 57 OR v_cp BETWEEN 65 AND 90 OR v_cp BETWEEN 97 AND 122 OR v_cp = 95 THEN
+      SET v_out = CONCAT(v_out, CHAR(v_cp USING ascii));
+    ELSEIF v_cp BETWEEN 192 AND 1535 OR v_cp BETWEEN 7680 AND 8191 OR v_cp BETWEEN 8544 AND 8575
+        OR v_cp BETWEEN 9392 AND 9455 OR v_cp BETWEEN 65312 AND 65375 THEN
+      RETURN NULL;
+    ELSE
+      SET v_out = CONCAT(v_out, '@', LOWER(v_h));
+    END IF;
+    SET v_i = v_i + 1;
+  END WHILE;
+  RETURN v_out;
+END$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _part_place;
 
 DELIMITER $$
@@ -702,7 +741,7 @@ BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_ok, v_has_start BOOL DEFAULT FALSE;
   DECLARE v_auto, v_infinite, v_keep_table, v_keep_index TINYINT;
-  DECLARE v_start_t, v_t_first, v_t_ref, v_t_target DATETIME;
+  DECLARE v_start_t, v_t_first, v_t_ref, v_t_target, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_nullable VARCHAR(3);
@@ -1087,15 +1126,24 @@ BEGIN
                                               _time_floor(COALESCE(v_start_t, v_min_t, _time_now(v_pm)), v_n, v_unit)),
           v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit), COALESCE(_time_floor(v_max_t, v_n, v_unit), v_t_first)),
           v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
-      WHILE _time_add(v_t_first, v_k * v_n, v_unit) < v_t_target DO
+      -- a bound past DATETIME is NULL: refuse, never write VALUES LESS THAN (NULL) or stop the loop silently
+      IF v_t_target IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
+      SET v_t_lo = v_t_first;
+      WHILE v_t_lo < v_t_target DO
         IF (v_k + 1 + v_haspmax) * COALESCE(v_sn, 1) > 8192 THEN
           CALL _fail(IF(v_sn IS NULL, 'more than 8191 partitions would be created; use a later start_partition or a longer interval',
                         'more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval'));
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit)),
-                            ' VALUES LESS THAN (', _time_to_bound(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit), v_sn, v_ts, v_dd), ', ');
-        SET v_k = v_k + 1;
+        SET v_t_hi = _time_add(v_t_first, (v_k + 1) * v_n, v_unit);
+        IF v_t_hi IS NULL THEN
+          CALL _fail('partition boundary is past the supported DATETIME range');
+        END IF;
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)),
+                            ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+        SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
       SET v_i_first = IF(v_has_start, v_offset + FLOOR((v_start_i - v_offset) / v_n) * v_n,
@@ -1373,6 +1421,10 @@ proc: BEGIN
       LEAVE proc;
     END IF;
     SET v_k = _time_steps(v_t_last, p_t, v_n, v_unit) + 1;
+    -- the last bound is checked first, so nothing is created when it is past DATETIME (the EXIT handler restores the zone)
+    IF _time_add(v_t_last, v_k * v_n, v_unit) IS NULL THEN
+      CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
+    END IF;
   ELSE
     IF p_i < v_i_last THEN
       CALL _tz_leave(v_old_tz);
@@ -1409,6 +1461,9 @@ proc: BEGIN
       IF p_kind = 'time' THEN
         SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
             v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
+        IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
+          CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
+        END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
                             _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
                             _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
@@ -1718,7 +1773,7 @@ proc: BEGIN
   DECLARE v_keepidx, v_haspmax TINYINT;
   DECLARE v_inst, v_cur BIGINT;
   DECLARE v_too_many, v_ok, v_blocked, v_created, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
-  DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
+  DECLARE v_t_last, v_t_target, v_t_lo, v_t_hi, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
   DECLARE v_sn BIGINT;
   DECLARE v_ts VARCHAR(64);
@@ -1852,6 +1907,10 @@ proc: BEGIN
       SET v_t_target = v_t_last;
     ELSE
       SET v_t_target = _time_add(_time_floor(v_t_ref, v_n, v_unit), (v_premake + 1) * v_n, v_unit);
+      -- NULL = past DATETIME: raise instead of ending the loop silently (_run_maintenance logs it as an error)
+      IF v_t_target IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
     END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
@@ -1862,8 +1921,12 @@ proc: BEGIN
         SET v_too_many = TRUE;
         LEAVE grow;
       END IF;
+      SET v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit);
+      IF v_t_hi IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
-                          _time_to_bound(_time_add(v_t_last, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), ')',
+                          _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
                           _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
@@ -2295,15 +2358,20 @@ BEGIN
         -- no PROCESS privilege: not detected, and EXCHANGE then reports its own error
         DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @partman_flag = 0;
         SET @partman_flag = 0;
-        SET v_sql = LOWER(CONCAT(v_schema, '/', v_table));
-        SET @partman_q = CONCAT('SELECT COALESCE(MAX(TOTAL_ROW_VERSIONS), 0) INTO @partman_flag ',
-                                'FROM information_schema.INNODB_TABLES WHERE LOWER(LEFT(NAME, ',
-                                CHAR_LENGTH(v_sql), ')) = ', QUOTE(v_sql), ' AND (CHAR_LENGTH(NAME) = ',
-                                CHAR_LENGTH(v_sql), ' OR SUBSTRING(NAME, ', CHAR_LENGTH(v_sql) + 1,
-                                ', 3) = ''#p#'')');
-        PREPARE partman_q FROM @partman_q;
-        EXECUTE partman_q;
-        DEALLOCATE PREPARE partman_q;
+        -- NAME is in InnoDB's filename encoding (space = @0020, dash = @002d); a partition is
+        -- 'schema/table#p#name' and a subpartition adds '#sp#name', so the prefix is all that is compared.
+        -- NULL (a name _innodb_name cannot encode): not detected, as without PROCESS.
+        SET v_sql = LOWER(CONCAT(_innodb_name(v_schema), '/', _innodb_name(v_table)));
+        IF v_sql IS NOT NULL THEN
+          SET @partman_q = CONCAT('SELECT COALESCE(MAX(TOTAL_ROW_VERSIONS), 0) INTO @partman_flag ',
+                                  'FROM information_schema.INNODB_TABLES WHERE LOWER(LEFT(NAME, ',
+                                  CHAR_LENGTH(v_sql), ')) = ', QUOTE(v_sql), ' AND (CHAR_LENGTH(NAME) = ',
+                                  CHAR_LENGTH(v_sql), ' OR SUBSTRING(NAME, ', CHAR_LENGTH(v_sql) + 1,
+                                  ', 3) = ''#p#'')');
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+        END IF;
       END;
       SET v_inst = COALESCE(@partman_flag, 0);
     END IF;

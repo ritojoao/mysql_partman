@@ -43,7 +43,7 @@ BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_ok, v_has_start BOOL DEFAULT FALSE;
   DECLARE v_auto, v_infinite, v_keep_table, v_keep_index TINYINT;
-  DECLARE v_start_t, v_t_first, v_t_ref, v_t_target DATETIME;
+  DECLARE v_start_t, v_t_first, v_t_ref, v_t_target, v_t_lo, v_t_hi DATETIME;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_nullable VARCHAR(3);
@@ -428,15 +428,24 @@ BEGIN
                                               _time_floor(COALESCE(v_start_t, v_min_t, _time_now(v_pm)), v_n, v_unit)),
           v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit), COALESCE(_time_floor(v_max_t, v_n, v_unit), v_t_first)),
           v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
-      WHILE _time_add(v_t_first, v_k * v_n, v_unit) < v_t_target DO
+      -- a bound past DATETIME is NULL: refuse, never write VALUES LESS THAN (NULL) or stop the loop silently
+      IF v_t_target IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
+      SET v_t_lo = v_t_first;
+      WHILE v_t_lo < v_t_target DO
         IF (v_k + 1 + v_haspmax) * COALESCE(v_sn, 1) > 8192 THEN
           CALL _fail(IF(v_sn IS NULL, 'more than 8191 partitions would be created; use a later start_partition or a longer interval',
                         'more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval'));
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit)),
-                            ' VALUES LESS THAN (', _time_to_bound(_time_add(v_t_first, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(_time_add(v_t_first, v_k * v_n, v_unit), v_unit), v_sn, v_ts, v_dd), ', ');
-        SET v_k = v_k + 1;
+        SET v_t_hi = _time_add(v_t_first, (v_k + 1) * v_n, v_unit);
+        IF v_t_hi IS NULL THEN
+          CALL _fail('partition boundary is past the supported DATETIME range');
+        END IF;
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)),
+                            ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                            _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
+        SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
       SET v_i_first = IF(v_has_start, v_offset + FLOOR((v_start_i - v_offset) / v_n) * v_n,

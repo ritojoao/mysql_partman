@@ -75,6 +75,10 @@ proc: BEGIN
       LEAVE proc;
     END IF;
     SET v_k = _time_steps(v_t_last, p_t, v_n, v_unit) + 1;
+    -- the last bound is checked first, so nothing is created when it is past DATETIME (the EXIT handler restores the zone)
+    IF _time_add(v_t_last, v_k * v_n, v_unit) IS NULL THEN
+      CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
+    END IF;
   ELSE
     IF p_i < v_i_last THEN
       CALL _tz_leave(v_old_tz);
@@ -111,6 +115,9 @@ proc: BEGIN
       IF p_kind = 'time' THEN
         SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
             v_t_hi = _time_add(v_t_last, (v_j + 1) * v_n, v_unit);
+        IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
+          CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
+        END IF;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
                             _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
                             _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');

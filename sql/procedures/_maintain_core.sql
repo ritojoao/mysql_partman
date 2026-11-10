@@ -31,7 +31,7 @@ proc: BEGIN
   DECLARE v_keepidx, v_haspmax TINYINT;
   DECLARE v_inst, v_cur BIGINT;
   DECLARE v_too_many, v_ok, v_blocked, v_created, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
-  DECLARE v_t_last, v_t_target, v_t_lo, v_t_cut, v_t_ref DATETIME;
+  DECLARE v_t_last, v_t_target, v_t_lo, v_t_hi, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
   DECLARE v_sn BIGINT;
   DECLARE v_ts VARCHAR(64);
@@ -165,6 +165,10 @@ proc: BEGIN
       SET v_t_target = v_t_last;
     ELSE
       SET v_t_target = _time_add(_time_floor(v_t_ref, v_n, v_unit), (v_premake + 1) * v_n, v_unit);
+      -- NULL = past DATETIME: raise instead of ending the loop silently (_run_maintenance logs it as an error)
+      IF v_t_target IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
     END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
@@ -175,8 +179,12 @@ proc: BEGIN
         SET v_too_many = TRUE;
         LEAVE grow;
       END IF;
+      SET v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit);
+      IF v_t_hi IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
       SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit)), ' VALUES LESS THAN (',
-                          _time_to_bound(_time_add(v_t_last, (v_k + 1) * v_n, v_unit), v_pm, v_epoch, v_ctype), ')',
+                          _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
                           _part_place(_time_name(v_t_lo, v_unit), v_sn, v_ts, v_dd), ', ');
       SET v_k = v_k + 1;
     END LOOP;
