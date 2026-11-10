@@ -158,11 +158,15 @@ BEGIN
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
   SET v_norm = IF(v_type = 'time', CONCAT(v_n, ' ', LOWER(v_unit)), p_interval);
-  IF v_type = 'time' AND v_unit IN ('MINUTE', 'HOUR') THEN
+  IF v_type = 'time' AND v_unit IN ('SECOND', 'MINUTE', 'HOUR') THEN
     IF v_ctype = 'date' THEN
       CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
     END IF;
-    IF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
+    IF v_unit = 'SECOND' THEN
+      IF 86400 MOD v_n <> 0 THEN
+        CALL _fail(CONCAT('interval ', v_norm, ' must divide 86400 seconds (one day) evenly'));
+      END IF;
+    ELSEIF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
       CALL _fail(CONCAT('interval ', v_norm, ' must divide 1440 minutes (one day) evenly'));
     END IF;
   END IF;
@@ -258,7 +262,7 @@ BEGIN
     END IF;
     SET v_trunc = UPPER(v_trunc);
     -- The rank of a unit is its position in this list.
-    IF LOCATE(v_trunc, 'MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') < LOCATE(v_unit, 'MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') THEN
+    IF LOCATE(v_trunc, 'SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') < LOCATE(v_unit, 'SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') THEN
       CALL _fail(CONCAT('option date_trunc_interval ', LOWER(v_trunc), ' is finer than the interval unit ', LOWER(v_unit)));
     END IF;
   END IF;
@@ -571,7 +575,7 @@ BEGIN
       CALL _fail(CONCAT('a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(', v_col, ')), found ', v_method));
     END IF;
     -- what the bounds of the layout can express
-    IF v_apm = 'range_to_days' AND v_unit IN ('MINUTE', 'HOUR') THEN
+    IF v_apm = 'range_to_days' AND v_unit IN ('SECOND', 'MINUTE', 'HOUR') THEN
       CALL _fail(CONCAT('interval ', v_norm, ' does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval'));
     END IF;
     IF v_apm = 'range_year' AND v_unit <> 'YEAR' THEN

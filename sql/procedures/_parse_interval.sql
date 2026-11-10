@@ -22,7 +22,7 @@ BEGIN
       WHEN 'yearly'  THEN '1 year'
       ELSE v_text
     END;
-    IF v_text REGEXP '^[0-9]+ +(minute|hour|day|week|month|year)s?$' THEN
+    IF v_text REGEXP '^[0-9]+ +(second|minute|hour|day|week|month|year)s?$' THEN
       SET p_n = CAST(SUBSTRING_INDEX(v_text, ' ', 1) AS UNSIGNED),
           p_unit = UPPER(TRIM(TRAILING 's' FROM SUBSTRING_INDEX(v_text, ' ', -1)));
     END IF;

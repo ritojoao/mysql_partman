@@ -34,6 +34,23 @@ to run twice. The new routines `_part_place` and `_innodb_name` make 62 routines
   `PROCESS`). New test `test-innodb-name`.
 - Test fixes: expected counts in `test-subpart-id`, `test-subpart-key`, `test-subpart-adopt`; `tap.has_partition` counts a
   subpartitioned partition once; reset also drops `partman.tap_boom`. CI: timeout, concurrency, read-only permissions.
+- Second intervals: `'<n> second'` (plural accepted) on `DATETIME` and `TIMESTAMP` columns, like pg_partman's
+  down-to-one-second intervals. Boundaries align to multiples of the interval since midnight (`30 second` gives
+  :00 and :30) and the interval must divide 86400 seconds (`7 second` is refused). Partitions are named
+  `pYYYYMMDD_HHMISS` with the real seconds, for example `p20261110_130045`. `_parse_interval`, `_time_floor`,
+  `_time_add`, `_time_steps` and `_time_name` handle the unit; premake, retention, `show_partition_name`, gap fill,
+  adoption of a `RANGE COLUMNS` layout and the dump work on it. The `max_partitions_per_run` guard and the 8192
+  limit are unchanged, so a 1 second table that was not maintained for an hour logs the premake alert instead of
+  creating 3600 partitions. A second interval on an adopted `TO_DAYS` layout is refused like minute and hour.
+  A `DATE` column is refused. New test `test-interval-second` (43); `test-time-10min` now expects `7 second` to
+  be refused for not dividing a day (it expected `30 second` to be invalid).
+- `partition_data_proc` option `order` (`'ASC'` default, `'DESC'`, case-insensitive, JSON null = default), like
+  pg_partman's `p_order`: with a source table, `DESC` pages by decreasing primary key (`WHERE key < last key
+  ORDER BY key DESC`), so the highest keys move first. The position stores the order, a resume with another order is
+  refused, and a position written before the option counts as `ASC`. `DESC` without a source table (the pmax drain,
+  which can only create partitions upwards) and any other value are refused with `partman: ` errors. The internal
+  `_batch_range` takes the order as a new argument (no new routine, so still 62). New test
+  `test-partition-data-order` (43).
 - `_time_add` returns NULL on overflow in strict mode too (error 1441 is handled), so every guard reports `partman: partition
   boundary is past the supported DATETIME range`; `show_partition_name` refuses such a value.
 

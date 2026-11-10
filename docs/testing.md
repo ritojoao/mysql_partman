@@ -137,7 +137,7 @@ File names mirror pg_partman where the case is the same.
 | `test-time-daily.sql` | `test-time-daily.sql` | M1 |
 | `test-time-weekly.sql` | `test-time-weekly.sql` | M1 |
 | `test-time-monthly.sql`, `-quarterly`, `-yearly` | `test-time-monthly.sql`, `test-time-quarterly.sql`, `test-time-yearly.sql` | M1 |
-| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql` (no seconds interval) | M2 |
+| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql`, `test-interval-second.sql` (`10 second` and `1 second`: name format with seconds, grid, premake, maintenance with a moved clock, `max_partitions_per_run` guard, retention, routing of rows, `show_partition_name`, gap fill, adoption, dump, refusals) | M2, done (0.7.0) |
 | `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql`, `test-interval-100-years.sql` (36: `100 years`, names and bounds centuries ahead, premake from the calendar year, bounds up to year 9900, refusal past the `DATETIME` range with the exact message, interval grammar) | M2 |
 | `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | M2 |
 | `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | M2 |
@@ -164,6 +164,7 @@ File names mirror pg_partman where the case is the same.
 | `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |
 | `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
 | resume after interruption | `test-partition-data-resume.sql` (38) | M5, done |
+| `p_order` ASC / DESC | `test-partition-data-order.sql` (`order` option: rows moved after a limited number of batches in ASC and DESC, resume in both orders, a different order on resume refused, bad value refused, DESC refused for the pmax drain) | M5, done (0.7.0) |
 
 ### Background worker (pg_partman `test/test_bgw`)
 

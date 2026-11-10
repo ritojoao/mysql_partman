@@ -137,7 +137,7 @@ BEGIN
       END IF;
       SET v_from = CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')');
       moves: LOOP
-        CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, NULL, v_size, NULL, v_where, v_upper, v_cmax);
+        CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', NULL, v_size, NULL, v_where, v_upper, v_cmax);
         IF v_upper IS NULL THEN
           LEAVE moves;
         END IF;

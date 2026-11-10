@@ -312,6 +312,7 @@ CREATE FUNCTION _time_add(p_ts DATETIME, p_n BIGINT, p_unit VARCHAR(8)) RETURNS 
 BEGIN
   DECLARE EXIT HANDLER FOR 1441, 1292 RETURN NULL;
   RETURN CASE p_unit
+    WHEN 'SECOND' THEN p_ts + INTERVAL p_n SECOND
     WHEN 'MINUTE' THEN p_ts + INTERVAL p_n MINUTE
     WHEN 'HOUR'   THEN p_ts + INTERVAL p_n HOUR
     WHEN 'DAY'    THEN p_ts + INTERVAL p_n DAY
@@ -327,12 +328,14 @@ DROP FUNCTION IF EXISTS _time_floor;
 DELIMITER $$
 
 -- Start of the period that contains p_ts. Weeks start on Monday.
--- Minute and hour intervals of p_n units align to multiples of the interval since midnight
--- ('15 minute' -> :00, :15, :30, :45; '6 hour' -> 00, 06, 12, 18); the caller guarantees
--- that the interval divides 1440 minutes. Day, week, month and year ignore p_n.
+-- Second, minute and hour intervals of p_n units align to multiples of the interval since midnight
+-- ('15 minute' -> :00, :15, :30, :45; '6 hour' -> 00, 06, 12, 18; '30 second' -> :00 and :30); the caller
+-- guarantees that the interval divides one day. Day, week, month and year ignore p_n.
 CREATE FUNCTION _time_floor(p_ts DATETIME, p_n BIGINT, p_unit VARCHAR(8)) RETURNS DATETIME
   DETERMINISTIC NO SQL
 RETURN CASE p_unit
+  WHEN 'SECOND' THEN CAST(DATE(p_ts) AS DATETIME) + INTERVAL
+    TIME_TO_SEC(TIME(p_ts)) - TIME_TO_SEC(TIME(p_ts)) MOD p_n SECOND
   WHEN 'MINUTE' THEN CAST(DATE(p_ts) AS DATETIME) + INTERVAL
     (HOUR(p_ts) * 60 + MINUTE(p_ts)) - (HOUR(p_ts) * 60 + MINUTE(p_ts)) MOD p_n MINUTE
   WHEN 'HOUR'   THEN CAST(DATE(p_ts) AS DATETIME) + INTERVAL
@@ -357,10 +360,12 @@ DROP FUNCTION IF EXISTS _time_name;
 
 DELIMITER $$
 
--- Partition name from its lower bound: p20261110, p202611, p2026, p20261110_130000 (hour, minute).
+-- Partition name from its lower bound: p20261110, p202611, p2026, p20261110_130000 (hour, minute, second;
+-- the last two digits are the seconds of the lower bound, 00 for hour and minute).
 CREATE FUNCTION _time_name(p_lower DATETIME, p_unit VARCHAR(8)) RETURNS VARCHAR(64)
   DETERMINISTIC NO SQL
 RETURN CONCAT('p', DATE_FORMAT(p_lower, CASE p_unit
+  WHEN 'SECOND' THEN '%Y%m%d_%H%i%s'
   WHEN 'MINUTE' THEN '%Y%m%d_%H%i%s'
   WHEN 'HOUR'   THEN '%Y%m%d_%H%i%s'
   WHEN 'MONTH'  THEN '%Y%m'
@@ -395,6 +400,7 @@ BEGIN
     RETURN -1;
   END IF;
   SET v_k = CASE p_unit
+    WHEN 'SECOND' THEN TIMESTAMPDIFF(SECOND, p_last, p_ts)
     WHEN 'MINUTE' THEN TIMESTAMPDIFF(MINUTE, p_last, p_ts)
     WHEN 'HOUR'   THEN TIMESTAMPDIFF(HOUR, p_last, p_ts)
     WHEN 'DAY'    THEN TIMESTAMPDIFF(DAY, p_last, p_ts)
@@ -537,32 +543,41 @@ DELIMITER $$
 -- Find the next batch of a keyset-paged move: the rows of p_from after p_lower (a key, see _pk_columns; NULL =
 -- from the start) up to the key p_size rows further on, or up to the last key when fewer rows remain.
 --   p_from       FROM clause text: `schema`.`table` [PARTITION (`p`)]
+--   p_order      'ASC' pages by increasing key, 'DESC' by decreasing key (rows with a smaller key come next)
 --   p_ctrl_expr  aggregate over the control column, e.g. MAX(`created_at`) or HEX(MAX(`id`)); NULL = skip
 --   p_where      predicate selecting the batch (NULL when no rows remain)
---   p_upper      key of the last row of the batch (NULL when no rows remain)
+--   p_upper      key of the last row of the batch in paging order (NULL when no rows remain)
 --   p_ctrl_max   p_ctrl_expr evaluated on the batch, as text
 CREATE PROCEDURE _batch_range(IN p_from TEXT, IN p_pk TEXT, IN p_desc TEXT, IN p_arr TEXT, IN p_isnum VARCHAR(64),
-                              IN p_lower JSON, IN p_size BIGINT, IN p_ctrl_expr TEXT,
+                              IN p_order VARCHAR(4), IN p_lower JSON, IN p_size BIGINT, IN p_ctrl_expr TEXT,
                               OUT p_where TEXT, OUT p_upper JSON, OUT p_ctrl_max VARCHAR(64))
 BEGIN
   DECLARE v_lo, v_lit, v_hi, v_filter TEXT DEFAULT '';
+  DECLARE v_fwd, v_back TEXT;
+  DECLARE v_lop, v_hop VARCHAR(2);
+
+  IF p_order = 'DESC' THEN
+    SET v_fwd = p_desc, v_back = p_pk, v_lop = '<', v_hop = '>=';
+  ELSE
+    SET v_fwd = p_pk, v_back = p_desc, v_lop = '>', v_hop = '<=';
+  END IF;
 
   SET p_where = NULL, p_upper = NULL, p_ctrl_max = NULL;
   IF p_lower IS NOT NULL THEN
     CALL _key_literals(p_lower, p_isnum, v_lit);
-    SET v_lo = CONCAT('(', p_pk, ') > (', v_lit, ')'), v_filter = CONCAT(' WHERE ', v_lo);
+    SET v_lo = CONCAT('(', p_pk, ') ', v_lop, ' (', v_lit, ')'), v_filter = CONCAT(' WHERE ', v_lo);
   END IF;
 
   -- the key p_size rows on; none when fewer remain, then the last key
   SET @partman_k = NULL;
   SET @partman_q = CONCAT('SELECT ', p_arr, ' INTO @partman_k FROM ', p_from, v_filter,
-                          ' ORDER BY ', p_pk, ' LIMIT 1 OFFSET ', p_size - 1);
+                          ' ORDER BY ', v_fwd, ' LIMIT 1 OFFSET ', p_size - 1);
   PREPARE partman_q FROM @partman_q;
   EXECUTE partman_q;
   DEALLOCATE PREPARE partman_q;
   IF @partman_k IS NULL THEN
     SET @partman_q = CONCAT('SELECT ', p_arr, ' INTO @partman_k FROM ', p_from, v_filter,
-                            ' ORDER BY ', p_desc, ' LIMIT 1');
+                            ' ORDER BY ', v_back, ' LIMIT 1');
     PREPARE partman_q FROM @partman_q;
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
@@ -571,7 +586,7 @@ BEGIN
   IF @partman_k IS NOT NULL THEN
     SET p_upper = CAST(@partman_k AS JSON);
     CALL _key_literals(p_upper, p_isnum, v_lit);
-    SET v_hi = CONCAT('(', p_pk, ') <= (', v_lit, ')');
+    SET v_hi = CONCAT('(', p_pk, ') ', v_hop, ' (', v_lit, ')');
     SET p_where = IF(v_lo = '', v_hi, CONCAT(v_lo, ' AND ', v_hi));
     IF p_ctrl_expr IS NOT NULL THEN
       SET @partman_cmax = NULL;
@@ -860,11 +875,15 @@ BEGIN
 
   CALL _parse_interval(v_type, p_interval, v_n, v_unit);
   SET v_norm = IF(v_type = 'time', CONCAT(v_n, ' ', LOWER(v_unit)), p_interval);
-  IF v_type = 'time' AND v_unit IN ('MINUTE', 'HOUR') THEN
+  IF v_type = 'time' AND v_unit IN ('SECOND', 'MINUTE', 'HOUR') THEN
     IF v_ctype = 'date' THEN
       CALL _fail(CONCAT('a DATE column cannot be partitioned by ', LOWER(v_unit), 's; use a DATETIME column'));
     END IF;
-    IF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
+    IF v_unit = 'SECOND' THEN
+      IF 86400 MOD v_n <> 0 THEN
+        CALL _fail(CONCAT('interval ', v_norm, ' must divide 86400 seconds (one day) evenly'));
+      END IF;
+    ELSEIF 1440 MOD (v_n * IF(v_unit = 'HOUR', 60, 1)) <> 0 THEN
       CALL _fail(CONCAT('interval ', v_norm, ' must divide 1440 minutes (one day) evenly'));
     END IF;
   END IF;
@@ -960,7 +979,7 @@ BEGIN
     END IF;
     SET v_trunc = UPPER(v_trunc);
     -- The rank of a unit is its position in this list.
-    IF LOCATE(v_trunc, 'MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') < LOCATE(v_unit, 'MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') THEN
+    IF LOCATE(v_trunc, 'SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') < LOCATE(v_unit, 'SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR') THEN
       CALL _fail(CONCAT('option date_trunc_interval ', LOWER(v_trunc), ' is finer than the interval unit ', LOWER(v_unit)));
     END IF;
   END IF;
@@ -1273,7 +1292,7 @@ BEGIN
       CALL _fail(CONCAT('a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(', v_col, ')), found ', v_method));
     END IF;
     -- what the bounds of the layout can express
-    IF v_apm = 'range_to_days' AND v_unit IN ('MINUTE', 'HOUR') THEN
+    IF v_apm = 'range_to_days' AND v_unit IN ('SECOND', 'MINUTE', 'HOUR') THEN
       CALL _fail(CONCAT('interval ', v_norm, ' does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval'));
     END IF;
     IF v_apm = 'range_year' AND v_unit <> 'YEAR' THEN
@@ -2207,7 +2226,7 @@ BEGIN
       WHEN 'yearly'  THEN '1 year'
       ELSE v_text
     END;
-    IF v_text REGEXP '^[0-9]+ +(minute|hour|day|week|month|year)s?$' THEN
+    IF v_text REGEXP '^[0-9]+ +(second|minute|hour|day|week|month|year)s?$' THEN
       SET p_n = CAST(SUBSTRING_INDEX(v_text, ' ', 1) AS UNSIGNED),
           p_unit = UPPER(TRIM(TRAILING 's' FROM SUBSTRING_INDEX(v_text, ' ', -1)));
     END IF;
@@ -2776,9 +2795,9 @@ DELIMITER $$
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_column) with pmax VALUES LESS THAN (MAXVALUE) last
 --   p_type     'time' (DATE/DATETIME/TIMESTAMP column) or 'id' (integer column); must match the column
---   p_interval '<n> minute|hour|day|week|month|year' (or hourly, daily, weekly, monthly, quarterly,
---              yearly), or an integer for id. Minute and hour intervals need a DATETIME or TIMESTAMP column
---              and must divide 1440 minutes evenly. Stored as '<n> <unit>'.
+--   p_interval '<n> second|minute|hour|day|week|month|year' (or hourly, daily, weekly, monthly, quarterly,
+--              yearly), or an integer for id. Second, minute and hour intervals need a DATETIME or TIMESTAMP
+--              column and must divide one day evenly. Stored as '<n> <unit>'.
 --   p_premake  partitions to keep ahead of the current one (NULL = setting default_premake, 4; 0 is allowed)
 CREATE PROCEDURE create_parent(IN p_table VARCHAR(130), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                IN p_interval VARCHAR(32), IN p_premake INT)
@@ -3006,9 +3025,13 @@ DELIMITER $$
 --                   NULL: drain pmax: REORGANIZE slices that create the partitions for the rows waiting in
 --                   pmax (batch_size rows, at least, per slice) until pmax is empty.
 --   p_options JSON  batch_size (10000), batches (NULL = until done), sleep (0 seconds between batches),
---                   delete_source (false; needs a source table), lock_wait_timeout (the table's setting)
+--                   delete_source (false; needs a source table), lock_wait_timeout (the table's setting),
+--                   order ('ASC' = by increasing primary key, the default; 'DESC' = by decreasing primary key, so
+--                   the rows with the highest keys, normally the newest, move first; case-insensitive; DESC needs
+--                   a source table, as a pmax drain can only create partitions upwards)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
--- the run finishes, also after an error or a stop by batches: run it again with the same arguments to resume.
+-- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
+-- order too) to resume.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
 -- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
 CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(130), IN p_source_table VARCHAR(130), IN p_options JSON)
@@ -3020,6 +3043,8 @@ BEGIN
   DECLARE v_epoch VARCHAR(16);
   DECLARE v_ptype VARCHAR(8);
   DECLARE v_mode VARCHAR(8);
+  DECLARE v_order VARCHAR(4) DEFAULT 'ASC';
+  DECLARE v_oval JSON;
   DECLARE v_srcname VARCHAR(130);
   DECLARE v_lock VARCHAR(64);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
@@ -3058,7 +3083,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -3066,6 +3091,17 @@ BEGIN
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.order') THEN
+    SET v_oval = JSON_EXTRACT(p_options, '$.order');
+    IF JSON_TYPE(v_oval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_oval)) IN ('asc', 'desc') THEN
+      SET v_order = UPPER(JSON_UNQUOTE(v_oval));
+    ELSEIF JSON_TYPE(v_oval) <> 'NULL' THEN
+      CALL _fail('option order must be ''ASC'' or ''DESC''');
+    END IF;
+  END IF;
+  IF p_source_table IS NULL AND v_order = 'DESC' THEN
+    CALL _fail('option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards');
   END IF;
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_method, epoch, has_pmax,
@@ -3116,6 +3152,11 @@ BEGIN
       IF JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.source')) <> v_srcname THEN
         CALL _fail(CONCAT('an unfinished run copies from ', JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.source'))));
       END IF;
+      -- a position written before the option existed has no order: it is ASC
+      IF COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC') <> v_order THEN
+        CALL _fail(CONCAT('an unfinished run pages in ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC'),
+                          ' order; run it again with option order ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC')));
+      END IF;
       IF JSON_TYPE(JSON_EXTRACT(v_pos, '$.key')) = 'ARRAY' THEN
         SET v_lower = JSON_EXTRACT(v_pos, '$.key');
       END IF;
@@ -3126,12 +3167,12 @@ BEGIN
   ELSE
     UPDATE part_config
        SET partition_data_in_progress = 1,
-           partition_data_position = IF(v_mode = 'source', JSON_OBJECT('mode', 'source', 'source', v_srcname, 'key', NULL, 'rows', 0),
+           partition_data_position = IF(v_mode = 'source', JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', NULL, 'rows', 0),
                                                            JSON_OBJECT('mode', 'pmax', 'slices', 0))
      WHERE id = v_id;
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL,
-              IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_delete, ', deleting from the source', '')),
+              IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_order = 'DESC', ' in descending key order', ''), IF(v_delete, ', deleting from the source', '')),
                                     'started: drain pmax'));
   END IF;
 
@@ -3141,7 +3182,7 @@ BEGIN
 
   IF v_mode = 'source' THEN
     copy: LOOP
-      CALL _batch_range(v_src_fq, v_pk, v_pkd, v_arr, v_isnum, v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
+      CALL _batch_range(v_src_fq, v_pk, v_pkd, v_arr, v_isnum, v_order, v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
       IF v_upper IS NULL THEN
         SET v_finished = TRUE;
         LEAVE copy;
@@ -3162,7 +3203,7 @@ BEGIN
       CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
-         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'key', v_upper, 'rows', v_total)
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', v_upper, 'rows', v_total)
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -3884,7 +3925,7 @@ BEGIN
       END IF;
       SET v_from = CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')');
       moves: LOOP
-        CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, NULL, v_size, NULL, v_where, v_upper, v_cmax);
+        CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', NULL, v_size, NULL, v_where, v_upper, v_cmax);
         IF v_upper IS NULL THEN
           LEAVE moves;
         END IF;

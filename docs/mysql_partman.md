@@ -40,10 +40,18 @@ Key properties:
 - **Table names** are always passed as `'schema.table'`. Backticks are accepted
   and required when a name contains a dot.
 - **NULL means default** for every parameter.
-- **Intervals** are strings: `'<n> <unit>'` with unit `minute`, `hour`, `day`,
-  `week`, `month`, `year` (plural accepted), or the aliases `hourly`, `daily`,
-  `weekly`, `monthly`, `quarterly`, `yearly`. For id partitioning the interval is
-  an integer in a string, for example `'1000000'`.
+- **Intervals** are strings: `'<n> <unit>'` with unit `second`, `minute`, `hour`,
+  `day`, `week`, `month`, `year` (plural accepted), or the aliases `hourly`,
+  `daily`, `weekly`, `monthly`, `quarterly`, `yearly`. Second, minute and hour
+  intervals need a `DATETIME` or `TIMESTAMP` column and must divide one day
+  (`'30 second'`, `'10 minute'`, `'6 hour'`; not `'7 second'`). Their partitions
+  are named `pYYYYMMDD_HHMISS` after the lower bound, for example
+  `p20261110_130045`. A short interval makes many partitions: a 1 second interval
+  is 86400 a day, so maintenance stops at `max_partitions_per_run` (an alert in
+  the log, nothing created) and a table never passes 8192 partitions; use a short
+  `retention` and run maintenance more often than the interval times `premake`.
+  For id partitioning the interval is an integer in a string, for example
+  `'1000000'`.
 - **Options** are passed as a JSON object: `'{"premake": 8, "retention": "90 day"}'`.
   Unknown keys raise an error.
 - **Booleans** are `TINYINT(1)`: 1 or 0.
@@ -615,14 +623,20 @@ it.
 | `sleep` | 0 | seconds between batches, 0 to 3600 |
 | `delete_source` | false | delete each batch from the source in the same transaction; needs a source table |
 | `lock_wait_timeout` | the table's `lock_wait_timeout` | seconds, 1 to 3600, for the session while it runs |
+| `order` | `'ASC'` | `'ASC'` copies by increasing primary key; `'DESC'` by decreasing primary key, so the highest keys (normally the newest rows) move first. Case-insensitive. `DESC` needs a source table: a pmax drain creates partitions upwards and is refused with `DESC`. Any other value is refused |
+
+With `DESC` each batch is `WHERE key < last key ... ORDER BY key DESC`. The first
+batch creates every partition up to the newest row, the later ones need none.
+Newest first is a property of the primary key, so it holds when the key grows with
+time (an auto-increment id or a key that starts with the control column).
 
 An unknown option is refused (`partman: unknown option ...`). Replica lag is not
 checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
 
 While a run is not finished, `part_config.partition_data_in_progress` is 1 and
-`partition_data_position` holds the last key and the rows copied. The marker stays
+`partition_data_position` holds the last key, the order and the rows copied. The marker stays
 after an error or a stop by `batches`: call the procedure again with the same
-arguments to resume where it left off. A batch that fails is rolled back whole. A
+arguments (the same `order` too: a different one is refused) to resume where it left off. A batch that fails is rolled back whole. A
 run for another source, or in the other mode, is refused until the first one is
 finished. Scheduled maintenance skips the table meanwhile (log action
 `maintenance`, status `skipped`), and `undo_partition`, `undo_partition_proc` are

@@ -11,9 +11,13 @@ DELIMITER $$
 --                   NULL: drain pmax: REORGANIZE slices that create the partitions for the rows waiting in
 --                   pmax (batch_size rows, at least, per slice) until pmax is empty.
 --   p_options JSON  batch_size (10000), batches (NULL = until done), sleep (0 seconds between batches),
---                   delete_source (false; needs a source table), lock_wait_timeout (the table's setting)
+--                   delete_source (false; needs a source table), lock_wait_timeout (the table's setting),
+--                   order ('ASC' = by increasing primary key, the default; 'DESC' = by decreasing primary key, so
+--                   the rows with the highest keys, normally the newest, move first; case-insensitive; DESC needs
+--                   a source table, as a pmax drain can only create partitions upwards)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
--- the run finishes, also after an error or a stop by batches: run it again with the same arguments to resume.
+-- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
+-- order too) to resume.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
 -- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
 CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(130), IN p_source_table VARCHAR(130), IN p_options JSON)
@@ -25,6 +29,8 @@ BEGIN
   DECLARE v_epoch VARCHAR(16);
   DECLARE v_ptype VARCHAR(8);
   DECLARE v_mode VARCHAR(8);
+  DECLARE v_order VARCHAR(4) DEFAULT 'ASC';
+  DECLARE v_oval JSON;
   DECLARE v_srcname VARCHAR(130);
   DECLARE v_lock VARCHAR(64);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
@@ -63,7 +69,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -71,6 +77,17 @@ BEGIN
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.order') THEN
+    SET v_oval = JSON_EXTRACT(p_options, '$.order');
+    IF JSON_TYPE(v_oval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_oval)) IN ('asc', 'desc') THEN
+      SET v_order = UPPER(JSON_UNQUOTE(v_oval));
+    ELSEIF JSON_TYPE(v_oval) <> 'NULL' THEN
+      CALL _fail('option order must be ''ASC'' or ''DESC''');
+    END IF;
+  END IF;
+  IF p_source_table IS NULL AND v_order = 'DESC' THEN
+    CALL _fail('option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards');
   END IF;
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_method, epoch, has_pmax,
@@ -121,6 +138,11 @@ BEGIN
       IF JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.source')) <> v_srcname THEN
         CALL _fail(CONCAT('an unfinished run copies from ', JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.source'))));
       END IF;
+      -- a position written before the option existed has no order: it is ASC
+      IF COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC') <> v_order THEN
+        CALL _fail(CONCAT('an unfinished run pages in ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC'),
+                          ' order; run it again with option order ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC')));
+      END IF;
       IF JSON_TYPE(JSON_EXTRACT(v_pos, '$.key')) = 'ARRAY' THEN
         SET v_lower = JSON_EXTRACT(v_pos, '$.key');
       END IF;
@@ -131,12 +153,12 @@ BEGIN
   ELSE
     UPDATE part_config
        SET partition_data_in_progress = 1,
-           partition_data_position = IF(v_mode = 'source', JSON_OBJECT('mode', 'source', 'source', v_srcname, 'key', NULL, 'rows', 0),
+           partition_data_position = IF(v_mode = 'source', JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', NULL, 'rows', 0),
                                                            JSON_OBJECT('mode', 'pmax', 'slices', 0))
      WHERE id = v_id;
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL,
-              IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_delete, ', deleting from the source', '')),
+              IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_order = 'DESC', ' in descending key order', ''), IF(v_delete, ', deleting from the source', '')),
                                     'started: drain pmax'));
   END IF;
 
@@ -146,7 +168,7 @@ BEGIN
 
   IF v_mode = 'source' THEN
     copy: LOOP
-      CALL _batch_range(v_src_fq, v_pk, v_pkd, v_arr, v_isnum, v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
+      CALL _batch_range(v_src_fq, v_pk, v_pkd, v_arr, v_isnum, v_order, v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
       IF v_upper IS NULL THEN
         SET v_finished = TRUE;
         LEAVE copy;
@@ -167,7 +189,7 @@ BEGIN
       CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
-         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'key', v_upper, 'rows', v_total)
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', v_upper, 'rows', v_total)
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;

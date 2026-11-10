@@ -107,6 +107,8 @@ What the copy does:
 - Scheduled maintenance skips the new table until the copy has finished.
 - `"delete_source": true` deletes each batch from the source in the same transaction.
   Use it only when the source is not read meanwhile: the rows move, they are not copied.
+- `"order": "DESC"` copies by decreasing primary key, so the newest rows (highest keys) arrive first; the default
+  `"ASC"` starts with the oldest. A resumed run must use the same order.
 
 When the copy has finished, catch up with what arrived and swap, in a short pause:
 

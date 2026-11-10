@@ -50,6 +50,6 @@ CALL tap.throws_ok('CALL partman.create_parent(''t.bad'', ''created_at'', ''time
   '^partman: .*must divide 1440', '7 minutes do not divide a day');
 CALL tap.throws_ok('CALL partman.create_parent(''t.bad'', ''created_at'', ''time'', ''0 minute'', 1)',
   '^partman: invalid time interval', 'zero');
-CALL tap.throws_ok('CALL partman.create_parent(''t.bad'', ''created_at'', ''time'', ''30 second'', 1)',
-  '^partman: invalid time interval', 'seconds are not supported');
+CALL tap.throws_ok('CALL partman.create_parent(''t.bad'', ''created_at'', ''time'', ''7 second'', 1)',
+  '^partman: .*must divide 86400', '7 seconds do not divide a day');
 CALL tap.finish();

@@ -130,7 +130,7 @@ Partition names are derived from the **lower bound** of the partition:
 | year multiples | `pYYYY` | `p2026` |
 | month multiples | `pYYYYMM` | `p202611` |
 | day and week multiples | `pYYYYMMDD` | `p20261110` |
-| hour and minute multiples | `pYYYYMMDD_HHMISS` | `p20261110_130000` |
+| hour, minute and second multiples | `pYYYYMMDD_HHMISS` | `p20261110_130000` |
 | id | `p<lower bound>` | `p3000000` |
 | catch-all | `pmax` | |
 
@@ -152,7 +152,7 @@ internal helpers `_bound_to_time` / `_time_to_bound` convert in both directions 
 method, so the planner works in DATETIME (or BIGINT for id) regardless of method.
 
 Time boundaries are truncated like pg_partman does: year multiples to the year,
-month multiples to the month, week to Monday, day to midnight, hour and minute to
+month multiples to the month, week to Monday, day to midnight, hour, minute and second to
 the multiple of the interval since midnight, unless `date_trunc_interval` says
 otherwise. TIMESTAMP tables store UTC instants, so their math runs in the zone saved in
 `part_config.time_zone`: `_maintain_one` switches the session to it and back.
