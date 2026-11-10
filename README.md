@@ -30,7 +30,8 @@ every statement it runs.
 - Retention by `DROP` or by `EXCHANGE` into an archive table, optionally in another schema.
 - Adopts a table that is already partitioned, including layouts with no `pmax` and `LIST` layouts.
 - Partitions a table that already has rows: one blocking copy (`allow_copy`) or batched online copy
-  (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`).
+  (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`). Rows that already wait in `pmax`
+  can be drained with row locks only through a staging table (`"method": "stage"`, 0.8.0).
 - Dry run for maintenance and for `create_partition`: the plan is returned and written to `part_log`; the
   `create_partition` dry run also prints the `ALTER` and ready-made gh-ost and pt-online-schema-change lines.
 - Inspection procedures (`show_partitions`, `check_default`, `check_unique`, and others) and the views
@@ -58,7 +59,7 @@ Notes for RDS, Aurora, Cloud SQL and Azure are in [docs/managed_services.md](doc
 The install file is committed in `dist/`:
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.7.0.sql
+mysql -u root -p < dist/mysql_partman--0.8.0.sql
 ```
 
 This creates the `partman` schema. Running it again keeps the tables and the event and replaces the routines and

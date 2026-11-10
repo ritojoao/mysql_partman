@@ -37,6 +37,7 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first';
   END IF;
+  -- 0.7.0--0.8.0 changes no table: there is no layout to check for it.
 END$$
 
 DELIMITER ;

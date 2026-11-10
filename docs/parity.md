@@ -1,9 +1,9 @@
 # Parity with pg_partman
 
-An item-by-item gap matrix between mysql_partman 0.7.0 (unreleased) and pg_partman, for maintainers deciding what to
+An item-by-item gap matrix between mysql_partman 0.8.0 (unreleased) and pg_partman, for maintainers deciding what to
 build next. User-facing map: [pg_partman_comparison.md](pg_partman_comparison.md). Milestone view:
 [scope.md](scope.md). This page is stricter than scope.md: a row says `done` only when the behaviour is listed in the
-0.7.0 section of [CHANGELOG.md](../CHANGELOG.md) or an earlier release section, or exists in `sql/` with a test.
+0.8.0 section of [CHANGELOG.md](../CHANGELOG.md) or an earlier release section, or exists in `sql/` with a test.
 
 Sources: the pg_partman 5.5.0 clone (`doc/pg_partman.md`, `sql/functions`, `sql/procedures`, `sql/tables/tables.sql`,
 `test/`) as read for the 0.6.0 version of this page, and this repository (`sql/`, `tests/`, `docs/`, `CHANGELOG.md`).
@@ -23,7 +23,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `create_parent` | `create_parent(table, control, type, interval, premake)`, wrapper over `create_partition` | done |
 | `create_sub_partition` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | done (0.7.0), partial: HASH and KEY only, one level; RANGE or LIST subpartitions do not exist in MySQL |
 | `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval |
-| `partition_data_async` | none | not planned: `partition_data_proc` never hides rows, and drains `pmax` in slices of `batch_size` rows |
+| `partition_data_async` | none | not planned: `partition_data_proc` never hides rows from the table while it copies. The pmax drain has two methods: blocking `REORGANIZE` slices of `batch_size` rows (default), and opt-in `"method": "stage"` (0.8.0), which moves rows through a staging table with row locks only; the rows are out of the table until their partitions exist |
 | `create_partition_time`, `create_partition_id` | same names | done |
 | `run_maintenance`, `run_maintenance_proc` | `run_maintenance()`, `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)` | done |
 | `run_analyze` | `run_analyze` | done |
@@ -71,6 +71,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `p_template_table`, `p_constraint_cols`, `p_jobmon` | none | not planned |
 | `p_interval` of one second or more | units `second`, `minute`, `hour`, `day`, `week`, `month`, `year` | done (0.7.0): seconds on `DATETIME` and `TIMESTAMP` |
 | `p_order` (`ASC` or `DESC`) of `partition_data_*` | option `order` of `partition_data_proc` | done (0.7.0); `DESC` needs a source table |
+| `partition_data` of rows already in the default without a blocking move | option `method` `stage` of `partition_data_proc` (pmax drain through a staging table, row locks only) | done (0.8.0), opt-in; the rows are out of the table until phase `in` |
 | `p_ignored_columns`, `p_override_system_value` | `_move_columns` excludes generated columns by itself | done (`test-generated-column`) |
 | `p_ignore_infinity` | none | not planned: no `infinity` dates in MySQL |
 | `p_lock_wait`, `p_lock_wait_tries`, `p_wait`, `p_quiet`, `p_loop_count` | `lock_wait_timeout`, `lock_retries`, `sleep`, `@partman_quiet`, `batches` | done |
@@ -115,7 +116,7 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 | undo | `test-undo-partition-time`, `test-undo-partition-id` | none |
 | procedures | `test-partition-data-source-time/id`, `-pmax`, `-resume`, `-order`, `test-run-maintenance-proc` | async: not planned |
 | retention | `test-time-retention-*`, `test-id-retention`, `test-retention-keep-index`, `test-archive-*` | none |
-| default-table data | `test-check-default`, `test-pmax-repair`, `test-no-pmax`, `test-partition-data-pmax` | none |
+| default-table data | `test-check-default`, `test-pmax-repair`, `test-no-pmax`, `test-partition-data-pmax`, `test-partition-data-stage` | none |
 | dump definition | `test-dump-definition` | none |
 | no search path | `test-no-default-schema` | none |
 | tablespace | `test-data-directory` | `TABLESPACE`: not planned |

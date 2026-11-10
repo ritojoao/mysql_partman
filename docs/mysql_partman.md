@@ -748,6 +748,24 @@ it.
 | `delete_source` | false | delete each batch from the source in the same transaction; needs a source table |
 | `lock_wait_timeout` | the table's `lock_wait_timeout` | seconds, 1 to 3600, for the session while it runs |
 | `order` | `'ASC'` | `'ASC'` copies by increasing primary key; `'DESC'` by decreasing primary key, so the highest keys (normally the newest rows) move first. Case-insensitive. `DESC` needs a source table: a pmax drain creates partitions upwards and is refused with `DESC`. Any other value is refused |
+| `method` | `'reorganize'` | pmax drain only (*since 0.8.0*). `'reorganize'` is the blocking slices above; `'stage'` moves the rows through a staging table with row locks only, see below. Case-insensitive. Refused with a source table |
+| `stage_table` | `<table>_pmax_stage` | name of the staging table, in the schema of the managed table; needs `method` `stage`. It must not exist when a drain starts |
+| `allow_triggers` | false | `method` `stage` refuses a table with triggers, because they would fire for every row moved out and back; `true` accepts that |
+
+The stage method (*since 0.8.0*, opt-in) has two phases. In phase `out` each batch
+is moved from `pmax` into the staging table (`CREATE TABLE ... LIKE`, then `REMOVE
+PARTITIONING`) by `INSERT ... SELECT` and `DELETE` of the same keyset page, one
+transaction, so only the rows of the batch are locked. When `pmax` is empty, phase
+`in` begins: each batch is read from the staging table in order, its partitions are
+created with `REORGANIZE PARTITION pmax` (pmax is empty then, so it is quick), and
+its rows are inserted into the table and deleted from the staging table. At the end
+the staging table is dropped. The cost is that the rows are missing from the table
+between their two moves, so reads see a gap while the drain runs; writes to the table
+meanwhile are allowed, and a key written twice fails the batch that copies it back.
+The table needs a primary key that can be paged, as for a source table. The
+position holds `method`, `phase` (`out` or `in`), `stage`, `key`, `rows` and
+`rows_in`. A resume must pass the same `method` (and the same `stage_table` if any);
+the other method is refused.
 
 With `DESC` each batch is `WHERE key < last key ... ORDER BY key DESC`. The first
 batch creates every partition up to the newest row, the later ones need none.
@@ -767,8 +785,9 @@ finished. Scheduled maintenance skips the table meanwhile (log action
 refused. Only one run per table at a time (`GET_LOCK`).
 
 Log action `partition_data`: `started`, one row per batch or slice, `resumed after
-N rows`, `stopped after N batches`, `done: N rows` or `done: pmax is empty`, and an
-`error` row.
+N rows`, `stopped after N batches`, `done: N rows` or `done: pmax is empty` (with
+`method` `stage`: `phase out done`, batches `staged` and `copied back`, and `done: pmax is
+empty, N rows moved through <staging table>`), and an `error` row.
 
 ### Partitioning an existing table
 
