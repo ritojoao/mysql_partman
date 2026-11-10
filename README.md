@@ -157,7 +157,7 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 0.7.0. No version has been tagged or released yet. The project is pre-1.0 and has not been used in
+Version 0.7.0 is the latest release (see the releases page for the install file of each version). The project is pre-1.0 and has not been used in
 production. The API may still change before 1.0. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 
