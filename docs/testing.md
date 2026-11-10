@@ -232,7 +232,7 @@ File names mirror pg_partman where the case is the same.
 | `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | M4, done (4.6) |
 | `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | M4, done (4.6) |
 | `test-uuid-variants.sql` (17) | uuid v1 swapped `BINARY(16)` and v7 text: bounds, rows by time, maintenance, refusals, dump, UTC clock | 0.7.0 |
-| `test-dry-run-commands.sql` (18) | `_shell_quote`, `_gh_ost_cmd`, `_pt_osc_cmd`: quoting of names and clauses with quotes, spaces, backticks and dollar signs; no pt-osc line for a name with a comma | 0.7.0 |
+| `test-dry-run-commands.sql` (18) | `_shell_quote`, `_gh_ost_cmd`, `_pt_osc_cmd`: quoting of names and clauses with quotes, spaces, backslashes, backticks and newlines; no pt-osc line for a name with a comma | 0.7.0 |
 | `shell/test-dry-run-commands.sh` (14) | the printed command lines parse back in a real shell to the original arguments | 0.7.0 |
 | `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
 | `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
