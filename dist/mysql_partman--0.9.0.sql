@@ -3534,6 +3534,10 @@ DELIMITER $$
 --                   <table>_pmax_stage cut to 64 characters; it must not exist when the drain starts, and it is
 --                   dropped when the drain finishes), allow_triggers (false; stage refuses a table that has
 --                   triggers unless true). stage_table and allow_triggers need method stage.
+--                   analyze (false; true runs ANALYZE TABLE on the managed table once, when the run has finished:
+--                   not when it stopped by batches and not after an error; a failed ANALYZE is logged as analyze
+--                   error and does not fail the run. pg_partman's p_analyze defaults to true; here the default
+--                   stays false so that existing calls do not change)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
 -- order and method too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
@@ -3557,7 +3561,7 @@ BEGIN
   DECLARE v_lock VARCHAR(64);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
-  DECLARE v_haspmax, v_pd, v_undo, v_delete TINYINT;
+  DECLARE v_haspmax, v_pd, v_undo, v_delete, v_analyze TINYINT;
   DECLARE v_lwt, v_size, v_max_batches, v_sleep, v_opt_lwt, v_rows, v_total, v_batches BIGINT;
   DECLARE v_fq, v_src_fq, v_cols, v_pk, v_pkd, v_arr, v_where, v_ctrl_expr, v_qcol, v_errmsg TEXT;
   DECLARE v_isnum VARCHAR(64);
@@ -3601,12 +3605,13 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
   CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_opt_lwt);
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
+  CALL _option_bool(p_options, 'analyze', 0, FALSE, v_analyze);
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -3969,6 +3974,10 @@ BEGIN
     CALL _log(v_id, 'partition_data', 'ok', NULL,
               IF(v_mode = 'source', CONCAT('done: ', v_total, ' rows'),
                  IF(v_method = 'stage', CONCAT('done: pmax is empty, ', v_rows_in, ' rows moved through ', v_stage_full), 'done: pmax is empty')));
+    -- a failure is logged by _exec (analyze, error) and does not fail the move, which is complete
+    IF v_analyze THEN
+      CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', v_fq), FALSE, v_ok, v_msg);
+    END IF;
   ELSE
     CALL _log(v_id, 'partition_data', 'ok', NULL,
               CONCAT('stopped after ', v_batches, ' batches (option batches); run again to resume'));
