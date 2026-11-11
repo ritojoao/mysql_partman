@@ -19,7 +19,7 @@ SRC="mpm-repl-src$TAG"
 REP="mpm-repl-rep$TAG"
 NET="mpm-repl-net$TAG"
 export PW=mpm-test
-MEM="${MPM_REPL_MEMORY:-1200m}"
+MEM="${MPM_REPL_MEMORY:-900m}"
 command -v timeout >/dev/null 2>&1 || { echo "timeout (coreutils) not found" >&2; exit 2; }
 
 case "$IMAGE" in
@@ -51,15 +51,26 @@ CREATED=()
 cleanup() {
   local rc=$? n
   trap - EXIT
+  # containers first: a network with a container attached cannot be removed
   for n in "${CREATED[@]+"${CREATED[@]}"}"; do
     case "$n" in
-      "$SRC"|"$REP") timeout 60 docker rm -fv "$n" >/dev/null 2>&1 || true ;;
-      "net:$NET") timeout 60 docker network rm "$NET" >/dev/null 2>&1 || true ;;
+      "$SRC"|"$REP")
+        if timeout 60 docker container inspect "$n" >/dev/null 2>&1; then
+          timeout 60 docker rm -fv "$n" >/dev/null 2>&1 || echo "# leaked container: $n (docker rm -fv $n)" >&2
+        fi ;;
     esac
+  done
+  for n in "${CREATED[@]+"${CREATED[@]}"}"; do
+    if [[ "$n" == "net:$NET" ]] && timeout 60 docker network inspect "$NET" >/dev/null 2>&1; then
+      timeout 60 docker network rm "$NET" >/dev/null 2>&1 || echo "# leaked network: $NET (docker network rm $NET)" >&2
+    fi
   done
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 die() { echo "FATAL: $*" >&2; exit 1; }
 
 DIST="$("$ROOT/build.sh")" || die "build failed"
@@ -71,8 +82,18 @@ if dk container inspect "$SRC" >/dev/null 2>&1 || dk container inspect "$REP" >/
 fi
 if dk network inspect "$NET" >/dev/null 2>&1; then die "network $NET already exists; remove it with: docker network rm $NET"; fi
 
-dk network create "$NET" >/dev/null || die "cannot create network $NET"
+# The image is not pulled unless asked: a pull is slow and fills the disk of a small host.
+if ! dk image inspect "$IMAGE" >/dev/null 2>&1; then
+  if [[ "${MPM_REPL_PULL:-${CI:-}}" =~ ^(1|true)$ ]]; then
+    timeout 900 docker pull -q "$IMAGE" >/dev/null || die "cannot pull $IMAGE"
+  else
+    die "image $IMAGE is not present; pull it first or set MPM_REPL_PULL=1"
+  fi
+fi
+
+# Recorded before the call: a call killed by its timeout may still have created the thing.
 CREATED+=("net:$NET")
+dk network create "$NET" >/dev/null || die "cannot create network $NET"
 
 # Server options. The event scheduler is ON on both servers, so that a replica that ran the event would show it.
 # read_only is set after the replication is configured: the image entrypoint must be able to write.
@@ -86,9 +107,9 @@ else
 fi
 
 start() { # name server_id
-  dk run -d --rm --name "$1" --network "$NET" --memory "$MEM" "${ENV_ARGS[@]}" "$IMAGE" \
-    --server-id="$2" "${COMMON[@]}" >/dev/null || die "cannot start $1"
   CREATED+=("$1")
+  dk run -d --rm --pull never --name "$1" --network "$NET" --memory "$MEM" --memory-swap "$MEM" \
+    "${ENV_ARGS[@]}" "$IMAGE" --server-id="$2" "${COMMON[@]}" >/dev/null || die "cannot start $1"
 }
 echo "== $IMAGE binlog_format=$BINLOG_FORMAT ($SRC -> $REP on $NET)"
 start "$SRC" 1
@@ -107,10 +128,16 @@ wait_up() {
 }
 wait_up "$SRC" || die "$SRC not ready"
 wait_up "$REP" || die "$REP not ready"
-echo "   server $(q 'SELECT VERSION()')"
+SERVER_VERSION="$(q 'SELECT VERSION()')"
+echo "   server $SERVER_VERSION"
 
 # The init of each image wrote its own transactions: start both binary logs and GTID sets empty.
-if (( MARIA )); then RESET_SQL="RESET MASTER"; else RESET_SQL="RESET BINARY LOGS AND GTIDS"; fi
+# RESET BINARY LOGS AND GTIDS exists from MySQL 8.2; 8.0, 8.1 and MariaDB have RESET MASTER.
+if (( MARIA )) || [[ "$SERVER_VERSION" == 8.0.* || "$SERVER_VERSION" == 8.1.* ]]; then
+  RESET_SQL="RESET MASTER"
+else
+  RESET_SQL="RESET BINARY LOGS AND GTIDS"
+fi
 q "$RESET_SQL" >/dev/null || die "reset on source failed"
 ( TGT="$REP"; q "$RESET_SQL" >/dev/null ) || die "reset on replica failed"
 
@@ -224,7 +251,7 @@ do_sql "create_parent on the source" "SET timestamp = UNIX_TIMESTAMP('2026-11-10
   CALL partman.create_parent('app.ev', 'created_at', 'time', '1 day', 3)"
 eq "source layout after create_parent" "$(pnames sv)" "p20261110,p20261111,p20261112,p20261113,pmax"
 sq_at '2026-11-10 12:00:00' "INSERT INTO app.ev VALUES (1, '2026-11-10 12:00:00', 'a'), (2, '2026-11-11 12:00:00', 'b'),
-  (3, '2026-11-12 12:00:00', 'c'), (4, '2026-11-13 12:00:00', 'd')" >/dev/null || true
+  (3, '2026-11-12 12:00:00', 'c'), (4, '2026-11-13 12:00:00', 'd')" >/dev/null || echo "# setup statement failed; the assertions below will show it"
 sync "create_parent"
 eq "replica partitions (name and bound) equal the source's" "$(plist rv)" "$(plist sv)"
 eq "rows per partition equal" "$(prows rv)" "$(prows sv)"
@@ -242,7 +269,7 @@ eq "maintenance_last_run equal" "$(rv 'SELECT maintenance_last_run FROM partman.
 sq_at '2026-11-20 12:00:00' "INSERT INTO app.ev VALUES (11, '2026-11-14 12:00:00', 'e'), (12, '2026-11-15 12:00:00', 'f'),
   (13, '2026-11-16 12:00:00', 'g'), (14, '2026-11-17 12:00:00', 'h'), (15, '2026-11-18 12:00:00', 'i'),
   (16, '2026-11-19 12:00:00', 'j'), (17, '2026-11-20 12:00:00', 'k');
-  UPDATE partman.part_config SET retention = '5 day', retention_keep_table = 0 WHERE table_name = 'ev'" >/dev/null || true
+  UPDATE partman.part_config SET retention = '5 day', retention_keep_table = 0 WHERE table_name = 'ev'" >/dev/null || echo "# setup statement failed; the assertions below will show it"
 do_sql "run_maintenance with retention on the source" "SET timestamp = UNIX_TIMESTAMP('2026-11-19 23:59:59'); SET @partman_quiet = 1; CALL partman.run_maintenance()"
 hasnt "source dropped the expired partition" "$(pnames sv)" "p20261110"
 has "source kept the partition that is partly expired" "$(pnames sv)" "p20261114"
@@ -255,7 +282,7 @@ eq "part_log rows equal after retention" "$(logn rv)" "$(logn sv)"
 sq_at '2026-11-20 12:00:00' "INSERT INTO app.ev
   SELECT 1000 + a.N + b.N * 10, TIMESTAMP('2026-12-01 06:00:00') + INTERVAL (a.N + b.N * 10) DAY, 'drain'
     FROM (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) a,
-         (SELECT 0 N UNION SELECT 1 UNION SELECT 2) b" >/dev/null || true
+         (SELECT 0 N UNION SELECT 1 UNION SELECT 2) b" >/dev/null || echo "# setup statement failed; the assertions below will show it"
 sync "pmax rows"
 eq "30 rows wait in pmax on the replica" "$(rv 'SELECT COUNT(*) FROM app.ev PARTITION (pmax)')" "30"
 do_sql "partition_data_proc drains pmax on the source" "SET timestamp = UNIX_TIMESTAMP('2026-11-20 12:00:00'); SET @partman_quiet = 1;
@@ -271,6 +298,11 @@ eq "part_log rows equal after the drain" "$(logn rv)" "$(logn sv)"
 # ---- run_maintenance on the read-only replica (last: on MariaDB a SUPER account still writes its own skipped row)
 SKIP_SQL="SELECT COUNT(*) FROM partman.part_log WHERE action = 'maintenance' AND status = 'skipped'"
 OTHER_SQL="SELECT COUNT(*) FROM partman.part_log WHERE NOT (action = 'maintenance' AND status = 'skipped')"
+# rows added since rep_skipped; an error text instead of a number is shown as it is, not fed to arithmetic
+skip_delta() {
+  local now; now="$(rv "$SKIP_SQL")"
+  if [[ "$now" =~ ^[0-9]+$ && "$rep_skipped" =~ ^[0-9]+$ ]]; then echo $(( now - rep_skipped )); else echo "error: $now / $rep_skipped"; fi
+}
 rep_layout="$(plist rv)"
 rep_cfg="$(rv 'CHECKSUM TABLE partman.part_config' | awk '{print $NF}')"
 rep_skipped="$(rv "$SKIP_SQL")"
@@ -280,10 +312,10 @@ eq "replica layout unchanged" "$(plist rv)" "$rep_layout"
 eq "replica part_config unchanged" "$(rv 'CHECKSUM TABLE partman.part_config' | awk '{print $NF}')" "$rep_cfg"
 if (( MARIA )); then
   # read_only only: the account has SUPER, so the skip row is written (locally, not on the source)
-  eq "replica logs one skipped row (MariaDB, read_only only)" "$(( $(rv "$SKIP_SQL") - rep_skipped ))" "1"
+  eq "replica logs one skipped row (MariaDB, read_only only)" "$(skip_delta)" "1"
 else
   # super_read_only refuses the INSERT of the skip row: the call returns and nothing is written
-  eq "replica logs nothing (super_read_only refuses the skip row)" "$(( $(rv "$SKIP_SQL") - rep_skipped ))" "0"
+  eq "replica logs nothing (super_read_only refuses the skip row)" "$(skip_delta)" "0"
 fi
 eq "no other part_log row on the replica" "$(rv "$OTHER_SQL")" "$rep_other"
 eq "replica data unchanged: CHECKSUM TABLE equals the source's" "$(cksum rv)" "$(cksum sv)"

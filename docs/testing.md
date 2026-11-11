@@ -163,8 +163,8 @@ MPM_REPLICATION_IMAGE=mysql:8.4 tests/run-local.sh -h 127.0.0.1 -u root   # opt-
 The default `tests/run.sh` and `tests/run-local.sh` never start it. CI runs it as the job `replication`, one job per
 image and `binlog_format` (the same five images; `ROW`, `STATEMENT`, `MIXED`).
 
-Resources: two servers at once, each limited to 1200 MB (`MPM_REPL_MEMORY` changes it) with
-`innodb_buffer_pool_size = 128M`, so plan for about 2.5 GB free. Run one image at a time on a small machine.
+Resources: two servers at once, each limited to 900 MB, swap included (`MPM_REPL_MEMORY` changes it; the image must be present, `MPM_REPL_PULL=1` pulls it) with
+`innodb_buffer_pool_size = 128M`, so plan for about 2 GB free. Run one image at a time on a small machine.
 `MPM_REPL_TAG=<tag>` appends the tag to the names, so two copies can run side by side.
 
 Cleanup: the script creates the containers `mpm-repl-src` and `mpm-repl-rep` (`--rm`, data in the image's anonymous
