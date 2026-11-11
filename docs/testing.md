@@ -216,6 +216,8 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-stage-concurrent.sh` (8) | the stage drain of `pmax` runs while a second session inserts single rows: no row lost or duplicated, staging table dropped, late rows left in `pmax` are drained by one more call, no `error` in `part_log` | 0.8.0 |
 | `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | M5, done |
 | `test-long-statement.sql` (8) | statements over 64 KB are logged and executed (`LONGTEXT`) | M5, done |
+| `test-scale-many-partitions.sql` (71) | one hourly table with 1000 partitions: one premake statement for the whole gap, names and bounds in order, rows per partition, `show_partitions`, the views and the dump (clause over 64 KB) see all of them, retention drops 600 in one statement, a second run changes nothing, the 8192 guard refused by configuration with the exact alert | 0.9.0 |
+| `test-scale-long-lists.sql` (16) | partition lists past 64 KB outside premake: `create_partition_time` over 1200 hours in statements of 400, maintenance up to 2259 partitions, retention drops 2253 in one statement, logged statements cut at 16000 characters | 0.9.0 |
 | `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
 | `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
 | `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
@@ -224,6 +226,7 @@ File names mirror pg_partman where the case is the same.
 | `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
 | `test-create-partition-options.sql` | every option key and its validation | M2 |
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
+| `test-scale-many-tables.sql` (41) | one `run_maintenance` over 60 managed tables (40 daily, 20 id): partition counts per table by aggregated queries, premake after five days, one `run_id` for all 60, no error or alert, the `status` view, idempotent second run, retention on 10 tables after thirty days, one table dropped behind partman's back logged as an error while the other 59 are maintained | 0.9.0 |
 | `test-generated-column.sql` (38) | control column is a `STORED` generated column (`DATE` from a `DATETIME`, `INT` from an expression): create_parent, premake, rows per partition, retention by drop and by exchange; nullable and outside-the-primary-key refusals | gap vs pg_partman |
 | `test-mixed-case-names.sql` (23) | backtick-quoted schema, table and column names with mixed case, a space or a dash: part_config as typed, partitions, premake, retention by exchange (archive name with a space) and drop, exact quoted statements in `part_log` | gap vs pg_partman |
 | `test-partition-name-comma.sql` (11) | a partition named `p20261109,p20261110` on an adopted table: retention drops (and archives) exactly that partition, the real `p20261109` and `p20261110` after it stay; the dry-run statement quotes one name | 0.7.0 |

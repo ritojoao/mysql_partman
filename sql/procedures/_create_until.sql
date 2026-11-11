@@ -25,7 +25,8 @@ proc: BEGIN
   DECLARE v_limit BIGINT UNSIGNED;
   DECLARE v_n, v_k, v_j, v_done, v_nparts, v_i_last, v_i_lo BIGINT;
   DECLARE v_pos INT;
-  DECLARE v_fq, v_list, v_sql, v_msg TEXT;
+  DECLARE v_fq, v_msg TEXT;
+  DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_ok BOOL;
   DECLARE v_haspmax TINYINT;
   DECLARE v_sn BIGINT;
