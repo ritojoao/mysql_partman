@@ -11,7 +11,7 @@ DELIMITER $$
 -- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
 --   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
 --           pmax_repair_max_rows check do not apply; the 8192 limit still does
--- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch.
+-- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch and UUID columns.
 CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT, IN p_bulk BOOL)
 proc: BEGIN
   DECLARE v_schema, v_table VARCHAR(64);

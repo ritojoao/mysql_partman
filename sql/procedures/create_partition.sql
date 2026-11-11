@@ -4,13 +4,16 @@ DELIMITER $$
 
 -- Put a table under management, with options. The partition type comes from the column:
 -- DATE, DATETIME and TIMESTAMP are time (TIMESTAMP: RANGE (UNIX_TIMESTAMP(col)), session time zone
--- stored in part_config.time_zone), integer types are id, an integer with option epoch is time.
+-- stored in part_config.time_zone), integer types are id, an integer with option epoch is time, as is a
+-- CHAR/VARCHAR with option text_format; BINARY(16) with option uuid holds UUIDv7 (or v1) values.
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_control) with pmax VALUES LESS THAN (MAXVALUE) last
 --   p_interval as in create_parent
 --   p_options  JSON object or NULL (defaults). Keys: premake, start_partition, offset_id,
---              date_trunc_interval, epoch, automatic_maintenance, infinite_time_partitions, retention,
---              retention_keep_table, retention_keep_index, retention_schema, maintenance_order.
+--              date_trunc_interval, epoch, text_format, uuid, list, pmax, automatic_maintenance,
+--              infinite_time_partitions, retention, retention_keep_table, retention_keep_index,
+--              retention_schema, maintenance_order, sub_partition_method, sub_partition_expr,
+--              sub_partitions, partition_data_directory, datetime_string, allow_copy, dry_run.
 --              See docs/mysql_partman.md. Unknown keys and bad values raise 'partman: ' errors.
 CREATE PROCEDURE create_partition(IN p_table VARCHAR(261), IN p_control VARCHAR(64),
                                   IN p_interval VARCHAR(32), IN p_options JSON)

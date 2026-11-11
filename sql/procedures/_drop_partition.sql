@@ -7,8 +7,9 @@ DELIMITER $$
 -- means the configured value. Raises an error when no retention is configured or given, or when a
 -- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
 -- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
--- the same partitions at once; a dry run changes nothing and takes no lock. lock_wait_timeout and
--- group_concat_max_len are restored also when a statement fails. Result set and partman.partman_result, one row per statement:
+-- the same partitions at once; a dry run changes nothing and takes no lock. The session lock_wait_timeout,
+-- group_concat_max_len and time zone are restored also when a statement fails.
+-- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
                                  IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)

@@ -31,7 +31,9 @@ DELIMITER $$
 -- order and method too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
 -- recorded; batches counts the batches of both phases.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
--- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
+-- partition_data. One run per table at a time (GET_LOCK partman_data_<id>, not waited for). Needs a primary key
+-- on the source (on the table itself for method stage), without binary, blob, float, double, bit, json, enum,
+-- set or geometry columns in it.
 CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(261), IN p_source_table VARCHAR(261), IN p_options JSON)
 BEGIN
   DECLARE v_id INT UNSIGNED;
