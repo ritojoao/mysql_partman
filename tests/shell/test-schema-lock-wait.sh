@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# run_maintenance_schema waits for GET_LOCK('partman.maintenance') instead of skipping at once: while another
+# session holds the lock for about 3 s, a run for one schema waits, then runs, and logs no skip. A run for all
+# schemas still skips at once.
+# Usage: test-schema-lock-wait.sh <container>   (PW in the environment)
+C="${1:?usage: test-schema-lock-wait.sh <container>}"
+skips() { q "SELECT COUNT(*) FROM partman.part_log WHERE action = 'maintenance' AND status = 'skip'"; }
+source "$(dirname "$0")/../lib.sh"
+
+tap_plan 8
+q "CREATE TABLE t.slw (id INT NOT NULL PRIMARY KEY)"
+do_sql "create_parent" "CALL partman.create_parent('t.slw', 'id', 'id', '10', 1)"
+q "UPDATE partman.part_config SET premake = 3 WHERE table_name = 'slw'"
+
+# a run for all schemas skips at once while the lock is held
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(3); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+holder=$!
+sleep 1
+eq "another session holds the lock" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
+do_sql "run_maintenance while the lock is held" "CALL partman.run_maintenance()"
+eq "run for all schemas skips" "$(skips)" "1"
+wait "$holder"
+
+# a run for one schema waits for the lock, then runs
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(3); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+holder=$!
+sleep 1
+eq "the lock is held again" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
+do_sql "run_maintenance_schema while the lock is held" "CALL partman.run_maintenance_schema('t')"
+wait "$holder"
+eq "no new skip row" "$(skips)" "1"
+eq "layout applied after the wait" "$(parts t slw)" "p0,p10,p20,p30,pmax"
+tap_finish
