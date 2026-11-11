@@ -681,7 +681,9 @@ integer for an id table): `partition_name, lower_bound, upper_bound, partition_e
 A value before the last bound belongs to an existing partition. A value in the range
 of `pmax` gets the next partition on the grid that continues from the last bound, the
 one `create_partition_time` / `create_partition_id` would create, with
-`partition_exists` 0. A value that is not a date or datetime (time table) raises `partman: value is not a valid
+`partition_exists` 0. On a `TIMESTAMP` table the value is matched the way the server stores it: a local
+time that does not exist (the hour skipped in spring) gives the partition that starts after the gap, and a time in the repeated
+hour of autumn gives the partition of its first instant. A value that is not a date or datetime (time table) raises `partman: value is not a valid
 date or datetime`, and one that is not an integer (id table) raises `partman: value is not an integer`.
 The result is also in `partman.partman_result`.
 

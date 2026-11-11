@@ -5,7 +5,9 @@ DELIMITER $$
 -- The partition that holds p_value, or would hold it by the naming rule when it does not exist yet:
 --   partition_name, lower_bound, upper_bound, partition_exists   (also in partman.partman_result)
 -- p_value is a date or datetime string for a time table (local time of a TIMESTAMP table's time zone, UTC for
--- epoch tables), an integer for an id table. A value before the
+-- epoch tables), an integer for an id table. On a TIMESTAMP table the value is matched by the instant the server
+-- stores it at, so a local time that does not exist (spring gap) names the partition that starts after the gap, and
+-- a time of the repeated autumn hour names the partition of its first instant. A value before the
 -- last bound belongs to an existing partition (the first one has no lower bound: NULL). A value in the
 -- range of pmax gets the next partition on the grid that continues from the last bound, the one
 -- create_partition_time and create_partition_id would create; partition_exists is then 0.
@@ -19,7 +21,7 @@ BEGIN
   DECLARE v_name VARCHAR(64);
   DECLARE v_lo, v_hi VARCHAR(40);
   DECLARE v_exists TINYINT DEFAULT 0;
-  DECLARE v_n, v_k, v_i, v_i_last, v_i_lo BIGINT;
+  DECLARE v_n, v_k, v_i, v_i_last, v_i_lo, v_u BIGINT;
   DECLARE v_t, v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_fmt, v_dts VARCHAR(32);
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
@@ -61,9 +63,16 @@ BEGIN
   END IF;
 
   IF v_ptype = 'time' THEN
-    SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi
-      FROM _partition_bounds
-     WHERE NOT is_pmax AND (lower_t IS NULL OR lower_t <= v_t) AND v_t < upper_t;
+    IF v_pm = 'range_unix_timestamp' THEN
+      SET v_u = UNIX_TIMESTAMP(v_t);
+      SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi
+        FROM _partition_bounds
+       WHERE NOT is_pmax AND (lower_u IS NULL OR lower_u <= v_u) AND v_u < upper_u;
+    ELSE
+      SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi
+        FROM _partition_bounds
+       WHERE NOT is_pmax AND (lower_t IS NULL OR lower_t <= v_t) AND v_t < upper_t;
+    END IF;
     IF v_name IS NOT NULL THEN
       SET v_exists = 1;
     ELSE

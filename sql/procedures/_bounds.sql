@@ -57,6 +57,8 @@ BEGIN
     is_pmax     TINYINT NOT NULL DEFAULT 0,
     lower_t     DATETIME NULL,
     upper_t     DATETIME NULL,
+    lower_u     BIGINT NULL,
+    upper_u     BIGINT NULL,
     lower_i     BIGINT NULL,
     upper_i     BIGINT NULL,
     lower_text  VARCHAR(40) NULL,
@@ -80,12 +82,16 @@ BEGIN
   END IF;
   IF v_ptype = 'time' THEN
     -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
-    INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, table_rows, data_bytes, index_bytes)
-    SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t, x.nrows, x.dbytes, x.ibytes
+    INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
+    SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,
+           LAG(x.upper_u) OVER (ORDER BY x.pos), x.upper_u, x.nrows, x.dbytes, x.ibytes
       FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
                    MAX(PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
                    MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
                             THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END) AS upper_t,
+                   MAX(CASE WHEN v_pm = 'range_unix_timestamp' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                                 AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                            THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS upper_u,
                    SUM(TABLE_ROWS) AS nrows, SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
               FROM information_schema.PARTITIONS
              WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
