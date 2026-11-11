@@ -11,16 +11,19 @@ DELIMITER $$
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
 --   - every sampled value must fit the control column: text no longer than the column, an integer inside the
 --     range of the column type (tinyint to bigint, signed or unsigned)
---   - on a fixed set of instants (UTC, whole seconds) the bounds must be strictly increasing, and the decoder must
---     give back the instant the encoder was given (round trip). A sample, not a proof: a function that breaks the
---     order between the samples passes. Text must increase both byte by byte and with letter case folded, so the
---     order holds under a binary and under a case-insensitive collation of the column
+--   - on a sample of instants (UTC, whole seconds) the bounds must be strictly increasing, and the decoder must
+--     give back the instant the encoder was given (round trip). Six passes, each its own increasing sequence: 5 fixed
+--     instants from 2000 to 2038; the first second of every month from 2000 to 2038 (457); 40 consecutive days around
+--     a leap day and a month end; 48 hours; 60 minutes around the leap day end; 120 seconds across a year end. A
+--     sample, not a proof: a function that breaks the order between the samples passes. Text must increase both byte
+--     by byte and with letter case folded, so the order holds under a binary and under a case-insensitive collation
+--     of the column
 -- Each user function is called through _encode_time_by and _decode_value_by (dynamic SQL).
 CREATE PROCEDURE _check_time_codec(IN p_encoder VARCHAR(140), IN p_decoder VARCHAR(140), IN p_ctype VARCHAR(16),
                                   IN p_coltype VARCHAR(64))
 BEGIN
   DECLARE v_i INT DEFAULT 0;
-  DECLARE v_k, v_len INT;
+  DECLARE v_k, v_len, v_pass, v_n INT;
   DECLARE v_min, v_max DECIMAL(20, 0);
   DECLARE v_t, v_back DATETIME;
   DECLARE v_txt, v_prev VARCHAR(40);
@@ -72,49 +75,62 @@ BEGIN
           v_max = CAST(ELT(v_k, '127', '32767', '8388607', '2147483647', '9223372036854775807') AS DECIMAL(20, 0));
     END IF;
   END IF;
-  SET v_prev = NULL;
-  SET v_i = 0;
-  WHILE v_i < 5 DO
-    SET v_t = ELT(v_i + 1, '2000-01-01 00:00:00', '2009-02-13 23:31:30', '2020-06-15 12:34:56',
-                  '2024-02-29 23:59:59', '2038-01-19 03:14:07');
-    CALL _encode_time_by('range_columns_custom', 'none', p_ctype, p_encoder, v_t, v_txt);
-    SET v_raw = IF(v_is_text, SUBSTRING(v_txt, 2, CHAR_LENGTH(v_txt) - 2), v_txt);
-    IF v_is_text THEN
-      IF v_raw NOT REGEXP '^[0-9A-Za-z_.:-]{1,38}$' THEN
-        CALL _fail('time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -');
-      END IF;
-    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,20}$' THEN
-      CALL _fail('time_encoder must return an integer');
-    END IF;
-
-    -- the value must fit the control column: text no longer than the column, an integer inside the type's range
-    IF v_is_text THEN
-      IF CHAR_LENGTH(v_raw) > v_len THEN
-        CALL _fail('time_encoder value does not fit the column');
-      END IF;
-    ELSE
-      IF CAST(v_raw AS DECIMAL(20, 0)) < v_min OR CAST(v_raw AS DECIMAL(20, 0)) > v_max THEN
-        CALL _fail('time_encoder value does not fit the column');
-      END IF;
-    END IF;
-
-    CALL _decode_value_by('range_columns_custom', 'none', p_decoder, v_raw, v_back);
-    IF v_back <> v_t THEN
-      CALL _fail(CONCAT('round trip failed at ', v_t));
-    END IF;
-
-    IF v_prev IS NOT NULL THEN
+  SET v_pass = 1;
+  WHILE v_pass <= 6 DO
+    -- each pass is its own strictly increasing sequence
+    SET v_prev = NULL;
+    SET v_n = ELT(v_pass, 5, 457, 40, 48, 60, 120);
+    SET v_i = 0;
+    WHILE v_i < v_n DO
+      SET v_t = CASE v_pass
+        WHEN 1 THEN CAST(ELT(v_i + 1, '2000-01-01 00:00:00', '2009-02-13 23:31:30', '2020-06-15 12:34:56',
+                             '2024-02-29 23:59:59', '2038-01-19 03:14:07') AS DATETIME)
+        WHEN 2 THEN DATE_ADD(CAST('2000-01-01 00:00:00' AS DATETIME), INTERVAL v_i MONTH)
+        WHEN 3 THEN DATE_ADD(CAST('2024-02-25 00:00:00' AS DATETIME), INTERVAL v_i DAY)
+        WHEN 4 THEN DATE_ADD(CAST('2024-02-28 20:00:00' AS DATETIME), INTERVAL v_i HOUR)
+        WHEN 5 THEN DATE_ADD(CAST('2024-02-29 23:30:00' AS DATETIME), INTERVAL v_i MINUTE)
+        ELSE DATE_ADD(CAST('2024-12-31 23:59:00' AS DATETIME), INTERVAL v_i SECOND)
+      END;
+      CALL _encode_time_by('range_columns_custom', 'none', p_ctype, p_encoder, v_t, v_txt);
+      SET v_raw = IF(v_is_text, SUBSTRING(v_txt, 2, CHAR_LENGTH(v_txt) - 2), v_txt);
       IF v_is_text THEN
-        IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY)
-           OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
+        IF v_raw NOT REGEXP '^[0-9A-Za-z_.:-]{1,38}$' THEN
+          CALL _fail('time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -');
+        END IF;
+      ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,20}$' THEN
+        CALL _fail('time_encoder must return an integer');
+      END IF;
+
+      -- the value must fit the control column: text no longer than the column, an integer inside the type's range
+      IF v_is_text THEN
+        IF CHAR_LENGTH(v_raw) > v_len THEN
+          CALL _fail('time_encoder value does not fit the column');
+        END IF;
+      ELSE
+        IF CAST(v_raw AS DECIMAL(20, 0)) < v_min OR CAST(v_raw AS DECIMAL(20, 0)) > v_max THEN
+          CALL _fail('time_encoder value does not fit the column');
+        END IF;
+      END IF;
+
+      CALL _decode_value_by('range_columns_custom', 'none', p_decoder, v_raw, v_back);
+      IF v_back <> v_t THEN
+        CALL _fail(CONCAT('round trip failed at ', v_t));
+      END IF;
+
+      IF v_prev IS NOT NULL THEN
+        IF v_is_text THEN
+          IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY)
+             OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
+            CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
+          END IF;
+        ELSEIF CAST(v_raw AS DECIMAL(20, 0)) <= CAST(v_prev AS DECIMAL(20, 0)) THEN
           CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
         END IF;
-      ELSEIF CAST(v_raw AS DECIMAL(20, 0)) <= CAST(v_prev AS DECIMAL(20, 0)) THEN
-        CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
       END IF;
-    END IF;
-    SET v_prev = v_raw;
-    SET v_i = v_i + 1;
+      SET v_prev = v_raw;
+      SET v_i = v_i + 1;
+    END WHILE;
+    SET v_pass = v_pass + 1;
   END WHILE;
 END$$
 

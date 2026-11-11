@@ -50,6 +50,7 @@ Two new tables, `part_async_queue` and `part_throttle`, and two new columns in `
 - Internal: procedures convert between instants and bound text or row values through `_encode_time(id, t, OUT txt)` and `_decode_value(id, val, OUT t)`, which read the method, epoch and control type from `part_config` and wrap `_time_to_bound` and `_value_to_time` (step 3 of the time encoder design); `_create_until`, `_maintain_core`, `partition_gap_fill`, `show_partition_name`, `partition_data_proc` and the uuid check of `create_partition` use them. Sites inside queries over rows, and those that run before the configuration row exists, still call the functions. No behaviour change. Test `test-encode-decode`.
 - CI: MariaDB 10.11 and 11.4 are in the required matrix; the whole suite passes on both.
 - docs: `docs/mariadb.md` is now the MariaDB support document (known differences, what the suite skips).
+- The custom encoder check samples each month 2000-2038 and consecutive days, hours, minutes and seconds around a leap day and a year end (about 450 + 270 instants) besides the 5 fixed ones, so an encoder that breaks order inside a month, day or hour is refused at create time; `test-custom-encoder` has 1 more assertion (39).
 
 ### Fixed
 

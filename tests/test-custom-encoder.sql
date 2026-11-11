@@ -5,7 +5,7 @@
 -- existing bounds and every refusal of the validation (pair, name, DETERMINISTIC, one parameter, round trip,
 -- strictly increasing, exclusive options, column type, value does not fit the column), names longer than 40
 -- characters, partition_data_proc method stage, show_partition_name and check_default.
-CALL tap.plan(38);
+CALL tap.plan(39);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tcus;
@@ -30,6 +30,11 @@ CREATE FUNCTION tcus.dec_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
   RETURN TIMESTAMPADD(SECOND, -p_v, '2020-01-01 00:00:00');
 CREATE FUNCTION tcus.off_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
   RETURN TIMESTAMPADD(SECOND, p_v DIV 4194304 + 1, '2020-01-01 00:00:00');
+-- breaks order inside a day: increasing across days, decreasing within one
+CREATE FUNCTION tcus.rev_enc(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
+  RETURN TO_DAYS(p_t) * 100000 + (86399 - TIME_TO_SEC(p_t));
+CREATE FUNCTION tcus.rev_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
+  RETURN FROM_DAYS(p_v DIV 100000) + INTERVAL (86399 - p_v MOD 100000) SECOND;
 -- a pair whose schema.function names are longer than 40 characters each
 CREATE FUNCTION tcus.snowflake_encoder_with_a_rather_long_name_01(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
   RETURN TIMESTAMPDIFF(SECOND, '2020-01-01 00:00:00', p_t) * 4194304;
@@ -79,6 +84,8 @@ CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 da
                    'must take one parameter', 'a function with two parameters');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.dec_enc", "time_decoder": "tcus.dec_dec"}'')',
                    'not increasing', 'an encoder that goes down with time');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.rev_enc", "time_decoder": "tcus.rev_dec"}'')',
+                   '^partman: time_encoder is not increasing at ', 'encoder that breaks order inside a day is refused');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.off_dec"}'')',
                    'round trip failed', 'a decoder that does not undo the encoder');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "snow_enc", "time_decoder": "tcus.snow_dec"}'')',

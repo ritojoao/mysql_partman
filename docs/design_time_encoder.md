@@ -134,8 +134,10 @@ Steps 4 to 6 shipped in 0.9.0. What was decided while writing them, and where it
 - **Validation lives in `_check_time_codec`** and runs once the control column type is known: both names, strict
   identifier pattern, `FUNCTION`, `DETERMINISTIC`, one parameter, an encoder result that is an integer (integer
   column) or 1 to 38 characters of `0-9 A-Z a-z _ . : -` (text column, so quoting a bound and reading it back is
-  exact), and five fixed instants (2000 to 2038) for the round trip and for strictly increasing bounds, instead of
-  one and two. Text order is compared byte by byte, not in the collation of the column.
+  exact), and a sample of instants for the round trip and for strictly increasing bounds, instead of one and two: five
+  fixed ones (2000 to 2038), the first second of every month from 2000 to 2038, and runs of consecutive days, hours,
+  minutes and seconds around a leap day and a year end (about 450 + 270 instants, each pass its own increasing
+  sequence). Text order is compared byte by byte, not in the collation of the column.
 - **Adoption check, `_check_custom_bounds`.** An existing partitioned table is adopted only if every bound decodes and
   encodes back to the stored text; this is what makes the dump (which stores only the function names) re-create the
   same bounds. It runs after the `part_config` row exists, and a failure removes the row.
@@ -187,7 +189,7 @@ in steps 1 to 4, which change code that works today for every table.
 - The monotonic and round trip checks depend on the collation of the column: a case-insensitive or accent
   insensitive collation can make two different encoded values compare equal.
 - A user function that reads tables or is not deterministic makes bound text unstable; the checks above only
-  sample two or three instants (five in the code).
+  sample a few hundred instants (see `_check_time_codec`), not every one.
 - The code was not run. Open points for the first run on MySQL 8.0/8.4 and MariaDB 10.11: `information_schema.PARAMETERS`
   rows for a function (`ORDINAL_POSITION > 0` meaning the parameters, 0 the return value); `IS_DETERMINISTIC` as `'YES'`;
   `PARTITION_DESCRIPTION` of a `VARCHAR` bound with its single quotes (the loop removes them) and of an integer bound;
