@@ -31,6 +31,7 @@ Two new tables, `part_async_queue` and `part_throttle`, and two new columns in `
   configuration tables; `docs/api_stability.md` states what is public and how it may change.
 - tests: `test-gap-fill-text-uuid.sql` (69 assertions) runs `partition_gap_fill` on a `text_format` table and on UUIDv7 tables (`BINARY(16)` and `CHAR(36)`): dry run, daily pieces, bounds in the column's format, rows per piece, second run.
 - tests: `test-partition-data-names.sql` (stage drain with the same table name in two schemas, dotted and 64-character names), `test-handler-paths.sql`.
+- tests: `test-subpart-key-text-uuid.sql` (24 assertions) runs KEY subpartitions on the text and UUID layouts: KEY on a `CHAR(19)` compact text column, KEY on two columns with a UUIDv7 `BINARY(16)` column, KEY on a case-insensitive `CHAR(36)` UUIDv7 column; creation, method in `information_schema`, subpartition count per partition, premake, retention.
 
 ### Changed
 

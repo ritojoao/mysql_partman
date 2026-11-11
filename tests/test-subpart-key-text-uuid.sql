@@ -1,0 +1,69 @@
+-- KEY subpartitions (3 per partition, DAY interval) on the text and UUID control-column layouts: KEY on the text
+-- control column itself (CHAR(19), compact), KEY on two columns with a UUID v7 BINARY(16) control column, KEY on a
+-- case-insensitive CHAR(36) UUID v7 text column. Each layout: creation, SUBPARTITION BY KEY in the definition,
+-- subpartition count per partition (pmax included), premake by maintenance, retention.
+-- Plan: 3 layouts x 8 assertions = 24.
+CALL tap.plan(24);
+SET SESSION time_zone = '+00:00';
+CALL tap.set_now('2026-11-10 12:00:00');
+SET @partman_quiet = 1;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
+DELETE FROM partman.part_config WHERE table_schema = 'tsk';
+DROP DATABASE IF EXISTS tsk;
+CREATE DATABASE tsk;
+
+-- text, text_format compact on CHAR(19), KEY on the control column
+CREATE TABLE tsk.t_text (id BIGINT NOT NULL AUTO_INCREMENT, c CHAR(19) NOT NULL, PRIMARY KEY (id, c));
+CALL tap.lives_ok('CALL partman.create_partition(''tsk.t_text'', ''c'', ''1 day'', ''{"premake": 2, "sub_partition_method": "key", "sub_partition_expr": "c", "sub_partitions": 3, "text_format": "compact"}'')', 't_text: create_partition with KEY subpartitions');
+CALL tap.query_is('SELECT MAX(SUBPARTITION_METHOD) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_text''',
+                  'KEY', 't_text: subpartition method is KEY');
+CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 3 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_text'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 't_text: every partition has 3 subpartitions');
+CALL tap.set_now('2026-11-20 12:00:00');
+CALL tap.lives_ok('CALL partman.run_maintenance()', 't_text: maintenance premakes');
+CALL tap.has_partition('tsk', 't_text', 'p20261122', 't_text: premade partition exists');
+CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 3 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_text'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 't_text: ratio holds after maintenance');
+UPDATE partman.part_config SET retention = '3 days', retention_keep_table = 0 WHERE table_schema = 'tsk' AND table_name = 't_text';
+CALL tap.lives_ok('CALL partman.run_maintenance()', 't_text: maintenance with retention');
+CALL tap.hasnt_partition('tsk', 't_text', 'p20261110', 't_text: expired partition dropped');
+CALL tap.set_now('2026-11-10 12:00:00');
+
+-- UUID v7 on BINARY(16), KEY on two columns
+CREATE TABLE tsk.t_u7 (id BIGINT NOT NULL AUTO_INCREMENT, c BINARY(16) NOT NULL, PRIMARY KEY (id, c));
+CALL tap.lives_ok('CALL partman.create_partition(''tsk.t_u7'', ''c'', ''1 day'', ''{"premake": 2, "sub_partition_method": "key", "sub_partition_expr": "id, c", "sub_partitions": 3, "uuid": "v7"}'')', 't_u7: create_partition with KEY subpartitions');
+CALL tap.query_is('SELECT MAX(SUBPARTITION_METHOD) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_u7''',
+                  'KEY', 't_u7: subpartition method is KEY');
+CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 3 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_u7'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 't_u7: every partition has 3 subpartitions');
+CALL tap.set_now('2026-11-20 12:00:00');
+CALL tap.lives_ok('CALL partman.run_maintenance()', 't_u7: maintenance premakes');
+CALL tap.has_partition('tsk', 't_u7', 'p20261122', 't_u7: premade partition exists');
+CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 3 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_u7'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 't_u7: ratio holds after maintenance');
+UPDATE partman.part_config SET retention = '3 days', retention_keep_table = 0 WHERE table_schema = 'tsk' AND table_name = 't_u7';
+CALL tap.lives_ok('CALL partman.run_maintenance()', 't_u7: maintenance with retention');
+CALL tap.hasnt_partition('tsk', 't_u7', 'p20261110', 't_u7: expired partition dropped');
+CALL tap.set_now('2026-11-10 12:00:00');
+
+-- UUID v7 text on a case-insensitive CHAR(36), KEY on the control column
+CREATE TABLE tsk.t_u7t (id BIGINT NOT NULL AUTO_INCREMENT, c CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL, PRIMARY KEY (id, c));
+CALL tap.lives_ok('CALL partman.create_partition(''tsk.t_u7t'', ''c'', ''1 day'', ''{"premake": 2, "sub_partition_method": "key", "sub_partition_expr": "c", "sub_partitions": 3, "uuid": "v7"}'')', 't_u7t: create_partition with KEY subpartitions');
+CALL tap.query_is('SELECT MAX(SUBPARTITION_METHOD) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_u7t''',
+                  'KEY', 't_u7t: subpartition method is KEY');
+CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 3 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_u7t'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 't_u7t: every partition has 3 subpartitions');
+CALL tap.set_now('2026-11-20 12:00:00');
+CALL tap.lives_ok('CALL partman.run_maintenance()', 't_u7t: maintenance premakes');
+CALL tap.has_partition('tsk', 't_u7t', 'p20261122', 't_u7t: premade partition exists');
+CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 3 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsk'' AND TABLE_NAME = ''t_u7t'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 't_u7t: ratio holds after maintenance');
+UPDATE partman.part_config SET retention = '3 days', retention_keep_table = 0 WHERE table_schema = 'tsk' AND table_name = 't_u7t';
+CALL tap.lives_ok('CALL partman.run_maintenance()', 't_u7t: maintenance with retention');
+CALL tap.hasnt_partition('tsk', 't_u7t', 'p20261110', 't_u7t: expired partition dropped');
+CALL tap.set_now('2026-11-10 12:00:00');
+
+DELETE FROM partman.part_config WHERE table_schema = 'tsk';
+DROP DATABASE IF EXISTS tsk;
+SET SESSION time_zone = SYSTEM;
+CALL tap.finish();
