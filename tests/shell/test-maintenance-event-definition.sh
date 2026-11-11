@@ -40,7 +40,9 @@ if out=$(printf '%s\n' "$stmt" | mysql_client 2>&1); then pass "running the stat
 stmt=$(raw_row "CALL partman.maintenance_event_definition('{\"schema\": \"o''q\`b\"}')")
 if out=$(printf '%s\n' "$stmt" | mysql_client 2>&1); then pass "the statement for o'q\`b runs"; else fail "the statement for o'q\`b runs" "$stmt" "$out"; fi
 eq "event name keeps the quote and the backtick" "$(ev_field "run_maintenance_o'q\`b" EVENT_NAME)" "run_maintenance_o'q\`b"
-eq "the body holds the schema name as a literal" "$(ev_field "run_maintenance_o'q\`b" EVENT_DEFINITION)" "CALL partman.run_maintenance_schema('o''q\`b')"
+# information_schema.EVENTS shows string literals of the body unescaped, so read SHOW CREATE EVENT instead.
+out=$(q "SHOW CREATE EVENT partman.\`run_maintenance_o'q\`\`b\`" 2>&1)
+if [[ "$out" == *"CALL partman.run_maintenance_schema('o''q\`b')"* ]]; then pass "the body holds the schema name as a literal"; else fail "the body holds the schema name as a literal" "$out"; fi
 eq "default interval is 1 HOUR" "$(ev_field "run_maintenance_o'q\`b" "CONCAT(INTERVAL_VALUE, ' ', INTERVAL_FIELD)")" "1 HOUR"
 
 # --- 3. definer, own name, disabled --------------------------------------------------------------
