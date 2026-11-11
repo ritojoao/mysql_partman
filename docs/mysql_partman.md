@@ -1167,7 +1167,7 @@ The owner holds no `SUPER`, `FILE`, `RELOAD`, `CREATE USER` or `GRANT OPTION`:
 
 | scope | privileges | what for |
 |---|---|---|
-| `partman.*` | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, EVENT, CREATE VIEW, CREATE TEMPORARY TABLES` | its own tables, routines, views, event and the temporary table of `_bounds`; it creates schema `partman` itself |
+| `partman.*` | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, EVENT, CREATE VIEW, CREATE TEMPORARY TABLES` | its own tables, routines, views, event and the temporary tables `_partition_bounds` (`_bounds`) and `_partition_decoded` (`_decode_bounds`, which retention and maintenance also call); it creates schema `partman` itself |
 | `*.*` | `SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX` | the managed schemas and the retention schemas: `REORGANIZE`, `ADD`, `DROP PARTITION`, `EXCHANGE PARTITION`, `ANALYZE`, `CREATE TABLE ... LIKE`; `SELECT` is also what makes `information_schema` show a table's partitions to the account |
 | `*.*` | `PROCESS` | the long-transaction pre-check (`INNODB_TRX` shows only the account's own transactions without it) |
 | `performance_schema.metadata_locks`, `performance_schema.threads` | `SELECT` | the same pre-check. Without `PROCESS` and these two, the pre-check is silent and every table is maintained |

@@ -9,6 +9,9 @@ DELIMITER $$
 --   bound_desc  PARTITION_DESCRIPTION as stored ('MAXVALUE' for pmax)
 --   upper_t     time tables: the upper bound as an instant, by _bound_to_time; NULL for pmax and for id tables.
 --               Local time (session time zone, which the caller sets with _tz_enter) or UTC, as _bound_to_time says.
+--   table_rows, data_bytes, index_bytes  statistics (estimates) summed over subpartitions, from the same read
+--               of information_schema as the bounds, so a partition cannot have a bound without its statistics.
+--               A caller that wants them fresh sets information_schema_stats_expiry = 0 first (_bounds does).
 -- This is the one place that decodes bound text: _bounds, _retention_apply and _maintain_core read the table
 -- instead of calling _bound_to_time inside queries on information_schema. The table is a session table: it
 -- cannot be read twice in one query, and a stored function cannot open it.
@@ -31,16 +34,20 @@ BEGIN
     pos        INT NOT NULL PRIMARY KEY,
     name       VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
     bound_desc TEXT NULL,
-    upper_t    DATETIME NULL
+    upper_t    DATETIME NULL,
+    table_rows  BIGINT UNSIGNED NULL,
+    data_bytes  BIGINT UNSIGNED NULL,
+    index_bytes BIGINT UNSIGNED NULL
   );
 
   -- one row per partition: with subpartitions information_schema has one per subpartition
   -- CASE keeps _bound_to_time off other tables' rows, where a CAST can be an error in strict mode
-  INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t)
+  INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t, table_rows, data_bytes, index_bytes)
   SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
          MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                  THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END)
+                  THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END),
+         SUM(TABLE_ROWS), SUM(DATA_LENGTH), SUM(INDEX_LENGTH)
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
    GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;

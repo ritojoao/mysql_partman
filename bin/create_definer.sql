@@ -60,7 +60,7 @@ SET @partman_acct = CONCAT(QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner
 --    EXECUTE                          routines call each other as the definer
 --    EVENT                            the hourly run_maintenance_event
 --    CREATE VIEW                      views partitions and status (SHOW VIEW was tried and is not needed)
---    CREATE TEMPORARY TABLES          _bounds builds a temporary table per call
+--    CREATE TEMPORARY TABLES          _bounds and _decode_bounds (retention, maintenance) build a temporary table per call
 -- ---------------------------------------------------------------------------------------
 SET @partman_sql = CONCAT(
   'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, ',

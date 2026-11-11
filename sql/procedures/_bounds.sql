@@ -68,10 +68,6 @@ BEGIN
     is_current  TINYINT NOT NULL DEFAULT 0
   );
 
-  -- the bounds are decoded by _decode_bounds into _partition_decoded; this procedure adds the statistics, the
-  -- neighbouring bounds and the current partition
-  CALL _decode_bounds(p_id);
-
   IF _server_flavor() = 'mysql' THEN
     SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
     PREPARE partman_q FROM @partman_q;
@@ -83,21 +79,18 @@ BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
   END IF;
+  -- bounds and statistics come from _decode_bounds (one read of information_schema, after the expiry is off);
+  -- this procedure adds the neighbouring bounds and the current partition
+  CALL _decode_bounds(p_id);
   IF v_ptype = 'time' THEN
-    -- bounds come from _partition_decoded; information_schema is read here only for the statistics
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,
            LAG(x.upper_u) OVER (ORDER BY x.pos), x.upper_u, x.nrows, x.dbytes, x.ibytes
       FROM (SELECT d.pos AS pos, d.name AS name, IF(d.bound_desc = 'MAXVALUE', 1, 0) AS is_pmax, d.upper_t AS upper_t,
                    CASE WHEN v_pm = 'range_unix_timestamp' AND d.bound_desc <> 'MAXVALUE'
                         THEN CAST(d.bound_desc AS SIGNED) END AS upper_u,
-                   s.nrows AS nrows, s.dbytes AS dbytes, s.ibytes AS ibytes
-              FROM _partition_decoded AS d
-              JOIN (SELECT PARTITION_ORDINAL_POSITION AS pos, SUM(TABLE_ROWS) AS nrows,
-                           SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
-                      FROM information_schema.PARTITIONS
-                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                     GROUP BY PARTITION_ORDINAL_POSITION) AS s ON s.pos = d.pos) AS x;
+                   d.table_rows AS nrows, d.data_bytes AS dbytes, d.index_bytes AS ibytes
+              FROM _partition_decoded AS d) AS x;
     UPDATE _partition_bounds
        SET lower_text = DATE_FORMAT(lower_t, v_fmt), upper_text = DATE_FORMAT(upper_t, v_fmt),
            is_current = (lower_t IS NULL OR lower_t <= v_now) AND (upper_t IS NULL OR v_now < upper_t);
@@ -107,13 +100,8 @@ BEGIN
            IF(v_pm = 'list_columns', x.upper_i + 1, x.upper_i), x.nrows, x.dbytes, x.ibytes
       FROM (SELECT d.pos AS pos, d.name AS name, IF(d.bound_desc = 'MAXVALUE', 1, 0) AS is_pmax,
                    CASE WHEN d.bound_desc <> 'MAXVALUE' THEN CAST(d.bound_desc AS SIGNED) END AS upper_i,
-                   s.nrows AS nrows, s.dbytes AS dbytes, s.ibytes AS ibytes
-              FROM _partition_decoded AS d
-              JOIN (SELECT PARTITION_ORDINAL_POSITION AS pos, SUM(TABLE_ROWS) AS nrows,
-                           SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
-                      FROM information_schema.PARTITIONS
-                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                     GROUP BY PARTITION_ORDINAL_POSITION) AS s ON s.pos = d.pos) AS x;
+                   d.table_rows AS nrows, d.data_bytes AS dbytes, d.index_bytes AS ibytes
+              FROM _partition_decoded AS d) AS x;
     UPDATE _partition_bounds SET lower_text = CAST(lower_i AS CHAR), upper_text = CAST(upper_i AS CHAR);
 
     SET v_cur = NULL, v_pos = (SELECT MAX(pos) FROM _partition_bounds);

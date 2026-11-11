@@ -1,7 +1,8 @@
 -- _decode_bounds: the session table partman._partition_decoded holds one row per partition (position, name, bound as
 -- stored, upper bound as an instant). Checked on a DATETIME table, a text_format table and an epoch table: the
 -- row count, pmax with a NULL instant, ascending instants, the first bound and the agreement with the view
--- partitions, which decodes with the same function.
+-- partitions, which decodes with the same function (tables without a time_zone setting: the procedure decodes in the
+-- session time zone the caller set, the view in the table's).
 CALL tap.plan(16);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
