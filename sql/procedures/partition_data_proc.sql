@@ -30,9 +30,17 @@ DELIMITER $$
 --                   not when it stopped by batches and not after an error; a failed ANALYZE is logged as analyze
 --                   error and does not fail the run. pg_partman's p_analyze defaults to true; here the default
 --                   stays false so that existing calls do not change)
+--                   batch_interval (false; needs a source table, not with method stage and not with batch_size, which it
+--                   replaces: true makes one batch of all the source rows whose control value falls into ONE partition
+--                   of the managed table, so a batch is one partition interval, not batch_size rows; pg_partman's
+--                   p_batch_interval. Intervals go from the oldest or lowest value up, or with order DESC from the
+--                   newest or highest down; an interval without rows is skipped and is no batch, so batches counts
+--                   non-empty intervals. The control column must be DATE, DATETIME or TIMESTAMP, or the table must be
+--                   partitioned by id. Rows whose control value is NULL are not moved. The position records the next
+--                   interval, so a run resumes only with the same option)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
--- order and method too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
+-- order, method and batch_interval too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
 -- recorded; batches counts the batches of both phases.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
 -- partition_data. One run per table at a time (GET_LOCK partman_data_<id>, not waited for). Needs a primary key
@@ -71,6 +79,12 @@ BEGIN
   DECLARE v_mval, v_sval JSON;
   DECLARE v_allow_trg TINYINT;
   DECLARE v_rows_in BIGINT;
+  DECLARE v_ivl TINYINT;
+  DECLARE v_iend BOOL DEFAULT FALSE;
+  DECLARE v_inext, v_icur, v_ilo, v_ihi, v_pname, v_newnext VARCHAR(64);
+  DECLARE v_nlit TEXT;
+  DECLARE v_vt DATETIME;
+  DECLARE v_vi BIGINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -97,13 +111,14 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
   CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_opt_lwt);
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_analyze);
+  CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -130,6 +145,15 @@ BEGIN
   IF p_source_table IS NOT NULL AND v_method_given THEN
     CALL _fail('option method needs a pmax drain (no source table)');
   END IF;
+  IF v_ivl AND v_method = 'stage' THEN
+    CALL _fail('option batch_interval does not apply to method stage');
+  END IF;
+  IF v_ivl AND p_source_table IS NULL THEN
+    CALL _fail('option batch_interval needs a source table');
+  END IF;
+  IF v_ivl AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.batch_size') THEN
+    CALL _fail('option batch_size cannot be combined with option batch_interval: a batch is one partition interval');
+  END IF;
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.stage_table') THEN
     SET v_sval = JSON_EXTRACT(p_options, '$.stage_table');
     IF JSON_TYPE(v_sval) = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_sval)) BETWEEN 1 AND 64 THEN
@@ -155,6 +179,9 @@ BEGIN
       v_lock = CONCAT('partman_data_', v_id);
   IF v_undo THEN
     CALL _fail('undo_partition_proc has not finished on this table');
+  END IF;
+  IF v_ivl AND v_ptype = 'time' AND v_ctype NOT IN ('date', 'datetime', 'timestamp') THEN
+    CALL _fail('option batch_interval needs a control column of type date, datetime or timestamp, or a table partitioned by id');
   END IF;
 
   IF p_source_table IS NOT NULL THEN
@@ -207,7 +234,22 @@ BEGIN
         CALL _fail(CONCAT('an unfinished run pages in ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC'),
                           ' order; run it again with option order ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.order')), 'ASC')));
       END IF;
-      IF JSON_TYPE(JSON_EXTRACT(v_pos, '$.key')) = 'ARRAY' THEN
+      -- a position written before the option existed has no interval flag: it is a run by rows
+      IF COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.interval')), '0') = '1' AND NOT v_ivl THEN
+        CALL _fail('an unfinished run copies one partition interval per batch; run it again with option batch_interval');
+      END IF;
+      IF COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.interval')), '0') <> '1' AND v_ivl THEN
+        CALL _fail('an unfinished run copies batch_size rows per batch; run it again without option batch_interval');
+      END IF;
+      IF v_ivl THEN
+        IF JSON_TYPE(JSON_EXTRACT(v_pos, '$.next')) = 'STRING' THEN
+          SET v_inext = JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.next'));
+        END IF;
+        IF v_ptype = 'id' AND v_inext IS NOT NULL AND v_inext NOT REGEXP '^-?[0-9]+$' THEN
+          CALL _fail('the stored position does not fit this table; clear partition_data_position and restart');
+        END IF;
+        SET v_iend = COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.end')), '0') = '1';
+      ELSEIF JSON_TYPE(JSON_EXTRACT(v_pos, '$.key')) = 'ARRAY' THEN
         SET v_lower = JSON_EXTRACT(v_pos, '$.key');
       END IF;
       SET v_total = COALESCE(CAST(JSON_EXTRACT(v_pos, '$.rows') AS SIGNED), 0);
@@ -275,14 +317,16 @@ BEGIN
   ELSE
     UPDATE part_config
        SET partition_data_in_progress = 1,
-           partition_data_position = IF(v_mode = 'source', JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', NULL, 'rows', 0),
+           partition_data_position = IF(v_mode = 'source',
+                                        IF(v_ivl, JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'interval', 1, 'next', NULL, 'end', 0, 'rows', 0),
+                                                  JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', NULL, 'rows', 0)),
                                      IF(v_method = 'stage', JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
                                                                          'key', NULL, 'rows', 0, 'rows_in', 0),
                                                             JSON_OBJECT('mode', 'pmax', 'slices', 0)))
      WHERE id = v_id;
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL,
-              IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_order = 'DESC', ' in descending key order', ''), IF(v_delete, ', deleting from the source', '')),
+              IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_order = 'DESC', IF(v_ivl, ' in descending order', ' in descending key order'), ''), IF(v_ivl, ', one partition interval per batch', ''), IF(v_delete, ', deleting from the source', '')),
                  IF(v_method = 'stage', CONCAT('started: drain pmax through ', v_stage_full), 'started: drain pmax')));
   END IF;
 
@@ -290,7 +334,85 @@ BEGIN
   CALL _tz_enter(v_id);
   SET SESSION lock_wait_timeout = COALESCE(v_opt_lwt, v_lwt);
 
-  IF v_mode = 'source' THEN
+  IF v_mode = 'source' AND v_ivl THEN
+    -- One batch per partition interval: the oldest (newest with DESC) value still to move gives the interval, found
+    -- as the partition that holds it after creating the partitions up to it; the batch is every row of the source in
+    -- [value, upper bound) (DESC: [lower bound, value]). The position is the bound the next interval starts from, so
+    -- intervals without rows are skipped by the MIN/MAX and the source need not shrink (no delete_source).
+    interval_batches: LOOP
+      IF v_iend THEN
+        SET v_finished = TRUE;
+        LEAVE interval_batches;
+      END IF;
+      SET v_nlit = IF(v_inext IS NULL, NULL, IF(v_ptype = 'time', QUOTE(v_inext), v_inext));
+      SET @partman_cmax = NULL;
+      SET @partman_q = CONCAT('SELECT CAST(', IF(v_order = 'DESC', 'MAX(', 'MIN('), v_qcol, ') AS CHAR) INTO @partman_cmax FROM ', v_src_fq,
+                              IF(v_nlit IS NULL, '', CONCAT(' WHERE ', v_qcol, IF(v_order = 'DESC', ' < ', ' >= '), v_nlit)));
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_icur = @partman_cmax;
+      IF v_icur IS NULL THEN
+        SET v_finished = TRUE;
+        LEAVE interval_batches;
+      END IF;
+      IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
+        LEAVE interval_batches;
+      END IF;
+      SET v_pname = NULL, v_ilo = NULL, v_ihi = NULL;
+      IF v_ptype = 'time' THEN
+        SET v_vt = CAST(LEFT(v_icur, 19) AS DATETIME);
+        CALL _create_until(v_id, 'time', v_vt, NULL, TRUE);
+        CALL _bounds(v_id);
+        SELECT name, DATE_FORMAT(lower_t, IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s')),
+                     DATE_FORMAT(upper_t, IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s'))
+          INTO v_pname, v_ilo, v_ihi
+          FROM _partition_bounds
+         WHERE (lower_t IS NULL OR lower_t <= v_vt) AND (upper_t IS NULL OR v_vt < upper_t)
+         ORDER BY pos LIMIT 1;
+      ELSE
+        SET v_vi = CAST(v_icur AS SIGNED);
+        CALL _create_until(v_id, 'id', NULL, v_vi, TRUE);
+        CALL _bounds(v_id);
+        SELECT name, CAST(lower_i AS CHAR), CAST(upper_i AS CHAR)
+          INTO v_pname, v_ilo, v_ihi
+          FROM _partition_bounds
+         WHERE (lower_i IS NULL OR lower_i <= v_vi) AND (upper_i IS NULL OR v_vi < upper_i)
+         ORDER BY pos LIMIT 1;
+      END IF;
+      IF v_pname IS NULL OR (v_order = 'ASC' AND v_ihi IS NULL) THEN
+        CALL _fail(CONCAT('no partition with an upper bound holds the value ', v_icur, '; stopped'));
+      END IF;
+      IF v_ptype = 'time' THEN
+        SET v_nlit = QUOTE(v_icur);
+      ELSE
+        SET v_nlit = v_icur;
+      END IF;
+      IF v_order = 'DESC' THEN
+        SET v_where = CONCAT(v_qcol, ' <= ', v_nlit,
+                             IF(v_ilo IS NULL, '', CONCAT(' AND ', v_qcol, ' >= ', IF(v_ptype = 'time', QUOTE(v_ilo), v_ilo)))),
+            v_newnext = v_ilo, v_iend = (v_ilo IS NULL);
+      ELSE
+        SET v_where = CONCAT(v_qcol, ' >= ', v_nlit, ' AND ', v_qcol, ' < ', IF(v_ptype = 'time', QUOTE(v_ihi), v_ihi)),
+            v_newnext = v_ihi;
+      END IF;
+      SET v_in_txn = TRUE;
+      START TRANSACTION;
+      CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
+      SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_inext = v_newnext;
+      UPDATE part_config
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'interval', 1,
+                                                   'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED))
+       WHERE id = v_id;
+      COMMIT;
+      SET v_in_txn = FALSE;
+      CALL _log(v_id, 'partition_data', 'ok', NULL,
+                CONCAT('batch ', v_batches, ': ', v_rows, ' rows, ', v_total, ' in total, interval ', v_pname));
+      IF v_sleep > 0 THEN
+        DO SLEEP(v_sleep);
+      END IF;
+    END LOOP;
+  ELSEIF v_mode = 'source' THEN
     copy: LOOP
       CALL _batch_range(v_src_fq, v_pk, v_pkd, v_arr, v_isnum, v_order, v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
       IF v_upper IS NULL THEN
