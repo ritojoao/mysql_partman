@@ -316,7 +316,8 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 | `option max_history_length must be an integer from 1 to 2147483647 or null` | option `max_history_length` is zero, negative, or not an integer | pass a positive integer, or null |
 | `option max_applier_queue must be an integer from 1 to 2147483647 or null` | option `max_applier_queue` is zero, negative, or not an integer | pass a positive integer, or null |
 | `option max_wait must be an integer from 0 to 86400` | option `max_wait` is negative, above a day, or not an integer | pass seconds from 0 to 86400 |
-| `option max_wait needs option max_threads_running, max_history_length or max_applier_queue` | `max_wait` given without a load limit (also for `undo_partition_proc`) | add a limit, or drop `max_wait` |
+| `throttle_set needs a reason` | `throttle_set` called with a NULL, empty or blank reason | say why the flag is set |
+| `throttle_set seconds must be from 1 to 31536000 or NULL` | `p_seconds` is zero, negative or above a year | pass seconds from 1 to 31536000, or NULL for no expiry |
 | `option batch_interval needs a source table` | `batch_interval` given for a pmax drain | give a source table, or drop the option |
 | `option batch_interval does not apply to method stage` | `batch_interval` given with `method` `stage` | drop one of them |
 | `option batch_size cannot be combined with option batch_interval: a batch is one partition interval` | both options given | drop `batch_size`, or `batch_interval` |

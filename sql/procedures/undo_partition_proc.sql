@@ -12,9 +12,10 @@ DELIMITER $$
 --                   keep_partitions (false: true = leave the emptied table partitioned, only unmanage it),
 --                   delete_source (true, the only value: the rows leave the table), lock_wait_timeout,
 --                   max_threads_running, max_history_length, max_applier_queue and max_wait: the load limits of
---                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds, needs a
---                   limit). Before each batch the load is read; a pause longer than max_wait stops the run before the
---                   batch, as when batches is reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'
+--                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds). Before each
+--                   batch the load and the external throttle flag (partman.throttle_set) are read; a pause longer than max_wait
+--                   stops the run before the batch, as when batches is reached, and logs
+--                   'paused: <status> <value> > <limit> for <n> s, run stopped'
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
 -- partition was emptied are found by the final check, which then stops with an error and keeps the table.
@@ -32,7 +33,6 @@ BEGIN
   DECLARE v_upper JSON;
   DECLARE v_cmax VARCHAR(64);
   DECLARE v_pause VARCHAR(255);
-  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -70,10 +70,6 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
-  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
-  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
-  END IF;
   IF NOT v_delete THEN
     CALL _fail('option delete_source cannot be false: undo moves the rows out of the table');
   END IF;
@@ -158,12 +154,10 @@ BEGIN
           SET v_stop = TRUE;
           LEAVE parts;
         END IF;
-        IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-          IF v_pause IS NOT NULL THEN
-            SET v_stop = TRUE;
-            LEAVE parts;
-          END IF;
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          SET v_stop = TRUE;
+          LEAVE parts;
         END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;

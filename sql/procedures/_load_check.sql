@@ -3,7 +3,9 @@ DROP PROCEDURE IF EXISTS _load_check;
 DELIMITER $$
 
 -- Read the server load once. p_reason is NULL when every limit given is respected (a NULL limit is not checked),
--- else a short text such as 'Threads_running 12 > 5' or 'history list length 900 > 500'. A value that cannot be
+-- else a short text such as 'Threads_running 12 > 5' or 'history list length 900 > 500'. The external throttle flag
+-- (part_throttle, set by throttle_set, see _throttle_reason) is read on every call, whatever limits are given, and
+-- comes first: while it is on p_reason is 'throttled: <reason>' (the reason cut to 200 characters). A value that cannot be
 -- read (no row, no privilege, performance_schema off) counts as not exceeded. Threads_running comes from
 -- performance_schema.global_status on MySQL and from information_schema.GLOBAL_STATUS on MariaDB, where
 -- performance_schema is off by default; the table name is chosen at run time, so the routine compiles on both.
@@ -16,11 +18,16 @@ DELIMITER $$
 CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, OUT p_reason VARCHAR(255))
 BEGIN
   DECLARE v_threads, v_hist, v_applier BIGINT;
+  DECLARE v_flag VARCHAR(255);
   -- an unreadable value stays NULL: not exceeded
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
 
   SET p_reason = NULL;
-  IF p_max_threads IS NOT NULL THEN
+  SET v_flag = _throttle_reason();
+  IF v_flag IS NOT NULL THEN
+    SET p_reason = CONCAT('throttled: ', LEFT(v_flag, 200));
+  END IF;
+  IF p_reason IS NULL AND p_max_threads IS NOT NULL THEN
     IF @partman_test_threads_running IS NOT NULL THEN
       SET v_threads = @partman_test_threads_running;
     ELSE

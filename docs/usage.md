@@ -338,6 +338,30 @@ drain them:
    not anywhere else.
 4. Tables with triggers need `"allow_triggers": true`; a table without a pmax partition has nothing to drain.
 
+#### Pausing when replicas lag
+
+A source cannot read the lag of its asynchronous replicas in SQL, so the pause is an external flag on the source
+(0.9.0), as in gh-ost and freno. Something that watches the replicas sets it with `partman.throttle_set(reason, seconds)`
+and clears it with `partman.throttle_clear()`; `partition_data_proc` and `undo_partition_proc` read it before every batch,
+whatever limit options they were given, and wait while it is on. `bin/throttle_on_replica_lag.sh` is a ready cron example:
+
+```
+* * * * *  MYSQL_PWD=... /opt/mysql_partman/bin/throttle_on_replica_lag.sh --host src.example.com --user partman_watch --max-lag 30 --expiry 120 replica1.example.com replica2.example.com
+```
+
+It reads `SHOW REPLICA STATUS` on each replica (`SHOW SLAVE STATUS` on MariaDB before 10.5.1 and old MySQL) and sets
+the flag when the worst lag is over 30 seconds, or a replica's SQL thread is stopped; otherwise it clears it. The flag
+expires after `--expiry` seconds, so if the cron job dies the moves resume instead of waiting for ever. A run waits up
+to `max_wait` seconds (default 60) and then stops with the position kept and `paused: throttled: replica db2 lag 45 s > 30
+for 60 s, run stopped` in `part_log`; run it again to resume.
+
+```sql
+CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "max_wait": 600}');
+SELECT partman.throttle_status();        -- off, or on: <reason>, until <time> UTC
+CALL partman.throttle_set('maintenance window', NULL);   -- by hand, until throttle_clear
+CALL partman.throttle_clear();
+```
+
 ### Inspect and operate by hand
 
 Version 0.4.0 adds procedures for looking at the tables and for doing once what

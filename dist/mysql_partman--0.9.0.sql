@@ -122,6 +122,19 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
   ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given');
 
+-- The external throttle flag: one row = on, no row = off, an expired row (expires_at <= UTC_TIMESTAMP()) = off.
+-- id is always 1: throttle_set writes that row, and the CHECK keeps a hand-made insert to it too. set_at and
+-- expires_at are UTC, so that a session with another time zone reads the same moment. A watcher of the async replicas
+-- sets the flag with throttle_set and clears it with throttle_clear; partition_data_proc and undo_partition_proc pause
+-- while it is on (see _load_check).
+CREATE TABLE IF NOT EXISTS part_throttle (
+  id         TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  reason     VARCHAR(255) NOT NULL,
+  set_at     DATETIME     NOT NULL,
+  expires_at DATETIME     NULL COMMENT 'NULL = until throttle_clear',
+  set_by     VARCHAR(128) NULL,
+  CONSTRAINT ck_part_throttle_id CHECK (id = 1)
+) ENGINE = InnoDB;
 DROP FUNCTION IF EXISTS _bound_to_time;
 
 DELIMITER $$
@@ -426,6 +439,19 @@ RETURN CASE p_key
 END$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _throttle_reason;
+
+DELIMITER $$
+
+-- Reason of the external throttle flag while it is on, or NULL when it is off: no row in part_throttle, or a row whose
+-- expires_at has passed (UTC_TIMESTAMP(), as throttle_set writes it), so a watcher that died cannot block moves forever.
+CREATE FUNCTION _throttle_reason() RETURNS VARCHAR(255)
+  READS SQL DATA
+RETURN (SELECT reason FROM part_throttle
+         WHERE expires_at IS NULL OR expires_at > UTC_TIMESTAMP()
+         ORDER BY set_at DESC LIMIT 1)$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _time_add;
 
 DELIMITER $$
@@ -643,6 +669,26 @@ RETURN CASE
   WHEN p_method = 'range_columns_text' THEN STR_TO_DATE(p_val, _text_format(p_epoch))
   ELSE CAST(LEFT(p_val, 19) AS DATETIME)
 END$$
+
+DELIMITER ;
+DROP FUNCTION IF EXISTS throttle_status;
+
+DELIMITER $$
+
+-- State of the external throttle flag as one line of text:
+--   'off'                                  no row in part_throttle
+--   'off (expired: <reason>)'              a row whose expires_at has passed; it counts as off and stays until the next
+--                                          throttle_set or throttle_clear replaces it
+--   'on: <reason>'                         on until throttle_clear
+--   'on: <reason>, until <time> UTC'       on until that time (UTC_TIMESTAMP())
+CREATE FUNCTION throttle_status() RETURNS VARCHAR(300)
+  READS SQL DATA
+RETURN COALESCE(
+  (SELECT CASE WHEN expires_at IS NULL THEN CONCAT('on: ', reason)
+               WHEN expires_at > UTC_TIMESTAMP() THEN CONCAT('on: ', reason, ', until ', expires_at, ' UTC')
+               ELSE CONCAT('off (expired: ', reason, ')') END
+     FROM part_throttle ORDER BY set_at DESC LIMIT 1),
+  'off')$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS version;
@@ -2101,7 +2147,9 @@ DROP PROCEDURE IF EXISTS _load_check;
 DELIMITER $$
 
 -- Read the server load once. p_reason is NULL when every limit given is respected (a NULL limit is not checked),
--- else a short text such as 'Threads_running 12 > 5' or 'history list length 900 > 500'. A value that cannot be
+-- else a short text such as 'Threads_running 12 > 5' or 'history list length 900 > 500'. The external throttle flag
+-- (part_throttle, set by throttle_set, see _throttle_reason) is read on every call, whatever limits are given, and
+-- comes first: while it is on p_reason is 'throttled: <reason>' (the reason cut to 200 characters). A value that cannot be
 -- read (no row, no privilege, performance_schema off) counts as not exceeded. Threads_running comes from
 -- performance_schema.global_status on MySQL and from information_schema.GLOBAL_STATUS on MariaDB, where
 -- performance_schema is off by default; the table name is chosen at run time, so the routine compiles on both.
@@ -2114,11 +2162,16 @@ DELIMITER $$
 CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, OUT p_reason VARCHAR(255))
 BEGIN
   DECLARE v_threads, v_hist, v_applier BIGINT;
+  DECLARE v_flag VARCHAR(255);
   -- an unreadable value stays NULL: not exceeded
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
 
   SET p_reason = NULL;
-  IF p_max_threads IS NOT NULL THEN
+  SET v_flag = _throttle_reason();
+  IF v_flag IS NOT NULL THEN
+    SET p_reason = CONCAT('throttled: ', LEFT(v_flag, 200));
+  END IF;
+  IF p_reason IS NULL AND p_max_threads IS NOT NULL THEN
     IF @partman_test_threads_running IS NOT NULL THEN
       SET v_threads = @partman_test_threads_running;
     ELSE
@@ -2167,9 +2220,11 @@ DROP PROCEDURE IF EXISTS _load_wait;
 
 DELIMITER $$
 
--- Pause while the load is over a limit (see _load_check): re-check every second. p_reason is NULL when the load is
--- fine, or became fine within p_max_wait seconds; otherwise the load is still over a limit after p_max_wait seconds
--- of pausing and p_reason is e.g. 'Threads_running 12 > 5 for 60 s'. p_max_wait 0 never sleeps.
+-- Pause while the load is over a limit or the external throttle flag is on (see _load_check): re-check every second.
+-- p_reason is NULL when the load is fine, or became fine within p_max_wait seconds; otherwise it is still over a limit
+-- after p_max_wait seconds of pausing and p_reason is e.g. 'Threads_running 12 > 5 for 60 s' or 'throttled: replica
+-- db2 lag 45 s > 30 for 60 s'. p_max_wait 0 never sleeps. The callers always pass p_max_wait (default 60), also when
+-- no limit is given and only the flag can pause.
 CREATE PROCEDURE _load_wait(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, IN p_max_wait INT, OUT p_reason VARCHAR(255))
 BEGIN
   DECLARE v_reason VARCHAR(255);
@@ -3888,9 +3943,12 @@ DELIMITER $$
 --                   max_applier_queue (NULL = off; the same on the largest Group Replication applier queue,
 --                   COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats; MySQL
 --                   only: on MariaDB, or without Group Replication, it counts as not exceeded),
---                   max_wait (60 seconds; 0 or more; needs one of the three limits: the longest one pause may last. When the
---                   load is still over a limit after that long, the run stops before moving the batch, as when batches is
---                   reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
+--                   max_wait (60 seconds; 0 or more: the longest one pause may last. When the load is still over a limit after
+--                   that long, the run stops before moving the batch, as when batches is reached, and logs
+--                   'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
+-- Whatever limits are given, the external throttle flag (partman.throttle_set, table part_throttle) is read before
+-- each batch: while it is on the run pauses like for a limit, with the same max_wait, and logs
+-- 'paused: throttled: <reason> for <n> s, run stopped'. Without max_wait the 60 seconds apply here too.
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
 -- order, method and batch_interval too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
@@ -3940,7 +3998,6 @@ BEGIN
   DECLARE v_vi BIGINT;
   DECLARE v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pause VARCHAR(255);
-  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -3979,10 +4036,6 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
-  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
-  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
-  END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -4223,11 +4276,9 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
       END IF;
-      IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-        IF v_pause IS NOT NULL THEN
-          LEAVE interval_batches;
-        END IF;
+      CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+      IF v_pause IS NOT NULL THEN
+        LEAVE interval_batches;
       END IF;
       SET v_pname = NULL, v_ilo = NULL, v_ihi = NULL;
       IF v_ptype = 'time' THEN
@@ -4292,11 +4343,9 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE copy;
       END IF;
-      IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-        IF v_pause IS NOT NULL THEN
-          LEAVE copy;
-        END IF;
+      CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+      IF v_pause IS NOT NULL THEN
+        LEAVE copy;
       END IF;
       -- the partitions for the batch, before its transaction: DDL commits
       IF v_cmax IS NOT NULL THEN
@@ -4353,11 +4402,9 @@ BEGIN
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
         END IF;
-        IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-          IF v_pause IS NOT NULL THEN
-            LEAVE staging;
-          END IF;
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE staging;
         END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;
@@ -4388,11 +4435,9 @@ BEGIN
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
         END IF;
-        IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-          IF v_pause IS NOT NULL THEN
-            LEAVE staging;
-          END IF;
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE staging;
         END IF;
         -- the partitions for the batch, before its transaction: DDL commits
         IF v_cmax IS NOT NULL THEN
@@ -4445,11 +4490,9 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE drain;
       END IF;
-      IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-        IF v_pause IS NOT NULL THEN
-          LEAVE drain;
-        END IF;
+      CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+      IF v_pause IS NOT NULL THEN
+        LEAVE drain;
       END IF;
       SET v_cmax = CAST(@partman_cmax AS CHAR);
       IF v_prev IS NOT NULL AND v_cmax = v_prev THEN
@@ -5022,6 +5065,44 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS throttle_clear;
+
+DELIMITER $$
+
+-- Turn the external throttle flag off: delete its row. Nothing happens when it is already off.
+CREATE PROCEDURE throttle_clear()
+BEGIN
+  DELETE FROM part_throttle;
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS throttle_set;
+
+DELIMITER $$
+
+-- Turn the external throttle flag on: partition_data_proc and undo_partition_proc pause before each batch while it is
+-- on (see option max_wait there). Meant for whatever watches the async replicas, such as a cron script or an
+-- orchestrator hook (bin/throttle_on_replica_lag.sh). Calling it again replaces the reason and the expiry.
+--   p_reason   why, shown in part_log as 'paused: throttled: <reason> for <n> s, run stopped'; not empty
+--   p_seconds  the flag expires that many seconds from now (1 to 31536000), so a watcher that dies cannot block
+--              moves forever; NULL = until throttle_clear
+-- Raises an error for an empty reason or a p_seconds outside the range.
+CREATE PROCEDURE throttle_set(IN p_reason VARCHAR(255), IN p_seconds INT)
+BEGIN
+  IF p_reason IS NULL OR TRIM(p_reason) = '' THEN
+    CALL _fail('throttle_set needs a reason');
+  END IF;
+  IF p_seconds IS NOT NULL AND (p_seconds < 1 OR p_seconds > 31536000) THEN
+    CALL _fail('throttle_set seconds must be from 1 to 31536000 or NULL');
+  END IF;
+  INSERT INTO part_throttle (id, reason, set_at, expires_at, set_by)
+  VALUES (1, p_reason, UTC_TIMESTAMP(), IF(p_seconds IS NULL, NULL, UTC_TIMESTAMP() + INTERVAL p_seconds SECOND),
+          LEFT(USER(), 128))
+  ON DUPLICATE KEY UPDATE reason = VALUES(reason), set_at = VALUES(set_at), expires_at = VALUES(expires_at),
+                          set_by = VALUES(set_by);
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS undo_partition;
 
 DELIMITER $$
@@ -5090,9 +5171,10 @@ DELIMITER $$
 --                   keep_partitions (false: true = leave the emptied table partitioned, only unmanage it),
 --                   delete_source (true, the only value: the rows leave the table), lock_wait_timeout,
 --                   max_threads_running, max_history_length, max_applier_queue and max_wait: the load limits of
---                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds, needs a
---                   limit). Before each batch the load is read; a pause longer than max_wait stops the run before the
---                   batch, as when batches is reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'
+--                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds). Before each
+--                   batch the load and the external throttle flag (partman.throttle_set) are read; a pause longer than max_wait
+--                   stops the run before the batch, as when batches is reached, and logs
+--                   'paused: <status> <value> > <limit> for <n> s, run stopped'
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
 -- partition was emptied are found by the final check, which then stops with an error and keeps the table.
@@ -5110,7 +5192,6 @@ BEGIN
   DECLARE v_upper JSON;
   DECLARE v_cmax VARCHAR(64);
   DECLARE v_pause VARCHAR(255);
-  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -5148,10 +5229,6 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
-  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
-  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
-  END IF;
   IF NOT v_delete THEN
     CALL _fail('option delete_source cannot be false: undo moves the rows out of the table');
   END IF;
@@ -5236,12 +5313,10 @@ BEGIN
           SET v_stop = TRUE;
           LEAVE parts;
         END IF;
-        IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-          IF v_pause IS NOT NULL THEN
-            SET v_stop = TRUE;
-            LEAVE parts;
-          END IF;
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          SET v_stop = TRUE;
+          LEAVE parts;
         END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;

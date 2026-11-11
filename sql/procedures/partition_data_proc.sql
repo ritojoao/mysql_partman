@@ -45,9 +45,12 @@ DELIMITER $$
 --                   max_applier_queue (NULL = off; the same on the largest Group Replication applier queue,
 --                   COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats; MySQL
 --                   only: on MariaDB, or without Group Replication, it counts as not exceeded),
---                   max_wait (60 seconds; 0 or more; needs one of the three limits: the longest one pause may last. When the
---                   load is still over a limit after that long, the run stops before moving the batch, as when batches is
---                   reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
+--                   max_wait (60 seconds; 0 or more: the longest one pause may last. When the load is still over a limit after
+--                   that long, the run stops before moving the batch, as when batches is reached, and logs
+--                   'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
+-- Whatever limits are given, the external throttle flag (partman.throttle_set, table part_throttle) is read before
+-- each batch: while it is on the run pauses like for a limit, with the same max_wait, and logs
+-- 'paused: throttled: <reason> for <n> s, run stopped'. Without max_wait the 60 seconds apply here too.
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
 -- order, method and batch_interval too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
@@ -97,7 +100,6 @@ BEGIN
   DECLARE v_vi BIGINT;
   DECLARE v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pause VARCHAR(255);
-  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -136,10 +138,6 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
-  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
-  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
-  END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -380,11 +378,9 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
       END IF;
-      IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-        IF v_pause IS NOT NULL THEN
-          LEAVE interval_batches;
-        END IF;
+      CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+      IF v_pause IS NOT NULL THEN
+        LEAVE interval_batches;
       END IF;
       SET v_pname = NULL, v_ilo = NULL, v_ihi = NULL;
       IF v_ptype = 'time' THEN
@@ -449,11 +445,9 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE copy;
       END IF;
-      IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-        IF v_pause IS NOT NULL THEN
-          LEAVE copy;
-        END IF;
+      CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+      IF v_pause IS NOT NULL THEN
+        LEAVE copy;
       END IF;
       -- the partitions for the batch, before its transaction: DDL commits
       IF v_cmax IS NOT NULL THEN
@@ -510,11 +504,9 @@ BEGIN
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
         END IF;
-        IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-          IF v_pause IS NOT NULL THEN
-            LEAVE staging;
-          END IF;
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE staging;
         END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;
@@ -545,11 +537,9 @@ BEGIN
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
         END IF;
-        IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-          IF v_pause IS NOT NULL THEN
-            LEAVE staging;
-          END IF;
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE staging;
         END IF;
         -- the partitions for the batch, before its transaction: DDL commits
         IF v_cmax IS NOT NULL THEN
@@ -602,11 +592,9 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE drain;
       END IF;
-      IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
-        IF v_pause IS NOT NULL THEN
-          LEAVE drain;
-        END IF;
+      CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+      IF v_pause IS NOT NULL THEN
+        LEAVE drain;
       END IF;
       SET v_cmax = CAST(@partman_cmax AS CHAR);
       IF v_prev IS NOT NULL AND v_cmax = v_prev THEN
