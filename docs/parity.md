@@ -22,7 +22,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `create_partition` | `create_partition(table, control, interval, options)` | done |
 | `create_parent` | `create_parent(table, control, type, interval, premake)`, wrapper over `create_partition` | done |
 | `create_sub_partition` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | done (0.7.0), partial: HASH and KEY only, one level; RANGE or LIST subpartitions do not exist in MySQL |
-| `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval; `p_analyze` is option `analyze` (0.9.0, default false); no interval batching (see Still missing) |
+| `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval; `p_analyze` is option `analyze` (0.9.0, default false); `p_batch_interval` and `p_batch_count` are option `batch_interval` (one partition interval per batch, skipping empty ones) with `batches` (0.9.0) |
 | `partition_data_async` | none | not planned: `partition_data_proc` never hides rows from the table while it copies. The pmax drain has two methods: blocking `REORGANIZE` slices of `batch_size` rows (default), and opt-in `"method": "stage"` (0.8.0), which moves rows through a staging table with row locks only; the rows are out of the table until their partitions exist |
 | `create_partition_time`, `create_partition_id` | same names | done |
 | `run_maintenance`, `run_maintenance_proc` | `run_maintenance()`, `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)` | done |
@@ -172,7 +172,6 @@ Rows are ordered by value for a MySQL user, most useful first.
 |---|---|---|---|---|
 | `p_keep_index` of `drop_partition_time` and `drop_partition_id` | per-call override of whether archive tables keep their indexes | yes: the code path exists (`_retention_apply`), only the argument is missing | S | `test-time-daily.sql`, not confirmed |
 | `p_reference_timestamp` of `drop_partition_time` | decides "old" against a given time instead of now | yes: useful for dry runs and replays; `tap.set_now` exists for tests | S | `test-time-daily.sql`, not confirmed |
-| `p_batch_interval`, `p_batch_count` of `partition_data_time` and `partition_data_id` | moves data one partition interval per batch | partly: batches are by rows here; an interval option gives one partition per commit | M | `test-time-daily.sql`, `test-id-10.sql` |
 | gap fill on text and uuid control columns | creates missing partitions in the middle of a set | partly: unsure that `partition_gap_fill` handles `text_format` and `uuid` tables; no test shows it | M | `test-text-gap-fill.sql`, `test-uuid-gap-fill.sql` |
 | `pg_partman_bgw.dbname`, `.role` | which databases and which role the worker uses | partly: the event runs where the tables are installed, as its DEFINER; no helper installs one event per schema | M | `test_bgw/` |
 | `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: stored functions cannot be passed by name; a fixed set exists | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
@@ -190,13 +189,11 @@ Rows are ordered by value for a MySQL user, most useful first.
 Test names came from one call to the public GitHub contents API for `test/`. Names marked "not confirmed" were chosen
 from the family (daily time set), not from reading the file.
 
-### Suggested next five
+### Suggested next three
 
 1. `p_keep_index` on `drop_partition_time` and `drop_partition_id`: pass it to `_retention_apply` as `p_keep_index`;
    NULL keeps the `retention_keep_index` column.
 2. `p_reference_timestamp` on `drop_partition_time`: use the value instead of the current time for the cut-off, in
    the table time zone.
-3. `batch_interval` option for `partition_data_proc`: each batch moves one partition interval of the source, so each
-   commit maps to one partition.
-4. Gap fill on text and uuid control columns: add a test first; if it fails, build the missing grid from the
+3. Gap fill on text and uuid control columns: add a test first; if it fails, build the missing grid from the
    `text_format` and `uuid` helpers.
