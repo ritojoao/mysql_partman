@@ -745,7 +745,7 @@ main: BEGIN
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                       AND PARTITION_DESCRIPTION NOT REGEXP '^''[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{23}''$');
+                       AND PARTITION_DESCRIPTION NOT REGEXP '^''[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{22}''$');
       IF v_badn > 0 THEN
         CALL _fail('existing bounds do not look like UUID text (xxxxxxxx-xxxx-0000-0000-000000000000)');
       END IF;
