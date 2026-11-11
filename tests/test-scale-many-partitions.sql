@@ -120,7 +120,7 @@ CALL partman.run_maintenance();
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE action = ''premake'' AND status = ''alert''
                       AND message = ''would exceed 8192 partitions (1001 + 7500); nothing created''', '1', 'alert with the exact counts');
 CALL tap.partition_count_is('t', 'ev', 1001, 'nothing created');
-CALL tap.log_count_is('t.ev', 'premake', 'ok', 1, 'no new premake statement');
+CALL tap.log_count_is('t.ev', 'premake', 'ok', 0, 'no new premake statement (the old row is past log_retention_days at this clock and was purged)');
 CALL tap.log_count_is(NULL, NULL, 'error', 0, 'still no error rows');
 CALL tap.throws_ok('CALL partman.create_partition_time(''t.ev'', ''2026-12-21 00:00:00'')',
                    '^partman: would exceed 8192 partitions [(]1001 [+] [0-9]+[)]; nothing created$', 'create_partition_time refuses the same gap');
@@ -157,7 +157,7 @@ CALL tap.hasnt_table('t', 'ev_p20260101_000000', 'no archive table with retentio
 CALL partman.run_maintenance();
 CALL tap.partition_count_is('t', 'ev', 401, 'second run: same partitions');
 CALL tap.log_count_is('t.ev', 'retention', 'ok', 1, 'second run: no retention statement');
-CALL tap.log_count_is('t.ev', 'premake', 'ok', 1, 'second run: no premake statement');
+CALL tap.log_count_is('t.ev', 'premake', 'ok', 0, 'second run: no premake statement');
 CALL tap.query_is('SELECT COUNT(*) FROM t.ev', '3', 'second run: same rows');
 CALL tap.log_count_is(NULL, NULL, 'error', 0, 'second run: no error rows');
 CALL tap.log_count_is(NULL, NULL, 'alert', 1, 'second run: no new alert');
