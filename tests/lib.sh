@@ -86,6 +86,20 @@ tap_finish() {
   (( TAP_FAILED == 0 )) || echo "# Looks like you failed $TAP_FAILED of $TAP_N"
 }
 
+# skip desc reason: a passing result for something that cannot apply on this server.
+skip() { TAP_N=$((TAP_N + 1)); echo "ok $TAP_N - $1 # SKIP $2"; }
+
+# is_mariadb: true when the server under test is MariaDB (asks the server, so it also holds under run-local.sh).
+is_mariadb() {
+  if [[ -z "${MPM_IS_MARIADB:-}" ]]; then MPM_IS_MARIADB="$(q "SELECT VERSION() LIKE '%MariaDB%'")"; fi
+  [[ "$MPM_IS_MARIADB" == 1 ]]
+}
+
+# eq_mysql desc have want reason: eq on MySQL; on MariaDB a passing "# SKIP mariadb: reason" result.
+eq_mysql() {
+  if is_mariadb; then skip "$1" "mariadb: $4"; else eq "$1" "$2" "$3"; fi
+}
+
 # eq desc have want
 eq() {
   if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "have: $2" "want: $3"; fi

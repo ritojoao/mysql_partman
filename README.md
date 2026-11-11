@@ -59,7 +59,7 @@ Notes for RDS, Aurora, Cloud SQL and Azure are in [docs/managed_services.md](doc
 The install file is committed in `dist/`:
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.8.0.sql
+mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
 This creates the `partman` schema. Running it again keeps the tables and the event and replaces the routines and
@@ -158,7 +158,7 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 0.7.0 is the latest release (see the releases page for the install file of each version). The project is pre-1.0 and has not been used in
+Version 0.8.0 is the latest release (see the releases page for the install file of each version). The project is pre-1.0 and has not been used in
 production. The API may still change before 1.0. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 

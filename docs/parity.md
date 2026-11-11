@@ -1,9 +1,9 @@
 # Parity with pg_partman
 
-An item-by-item gap matrix between mysql_partman 0.8.0 and pg_partman, for maintainers deciding what to
+An item-by-item gap matrix between mysql_partman 0.9.0 (unreleased) and pg_partman, for maintainers deciding what to
 build next. User-facing map: [pg_partman_comparison.md](pg_partman_comparison.md). Milestone view:
 [scope.md](scope.md). This page is stricter than scope.md: a row says `done` only when the behaviour is listed in the
-0.8.0 section of [CHANGELOG.md](../CHANGELOG.md) or an earlier release section, or exists in `sql/` with a test.
+0.9.0 section of [CHANGELOG.md](../CHANGELOG.md) or an earlier release section, or exists in `sql/` with a test.
 
 Sources: the pg_partman 5.5.0 clone (`doc/pg_partman.md`, `sql/functions`, `sql/procedures`, `sql/tables/tables.sql`,
 `test/`) as read for the 0.6.0 version of this page, and this repository (`sql/`, `tests/`, `docs/`, `CHANGELOG.md`).

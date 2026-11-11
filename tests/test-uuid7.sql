@@ -5,7 +5,7 @@ CALL tap.plan(47);
 SET SESSION time_zone = '+00:00';
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 -- a UUIDv7-shaped value for a UTC instant (milliseconds), with version 7 and the variant bits set
 SET @ms = UNIX_TIMESTAMP('2026-11-10 12:00:00') * 1000;

@@ -49,6 +49,17 @@ Schema `tap`, installed by the runner, never in production.
 | `tap.set_now(datetime)` | `SET timestamp` for the session, so `NOW()` is fixed |
 | `tap.diag(message)` | |
 | `tap.finish()` | prints the plan line and fails on a count mismatch |
+| `tap.is_mariadb()` | true on MariaDB |
+| `tap.skip(description, reason)` | a passing `# SKIP` result |
+| `tap.skip_mariadb(n, reason)` | on MariaDB the next `n` assertions run but are reported as passing `# SKIP mariadb: reason`; nothing on MySQL |
+| `tap.mysql_only_set(assignment)` | `SET SESSION assignment` on MySQL only (for variables MariaDB lacks) |
+| `tap.set_recursion_depth(n)` | `cte_max_recursion_depth` on MySQL, `max_recursive_iterations` on MariaDB |
+| `tap.exec_mysql(sql)` / `tap.exec_mariadb(sql)` | run `sql` (prepared) on that server only |
+
+A skipped assertion still counts in the plan, so counts are equal on both servers; never weaken an assertion on MySQL.
+Shell tests use `skip` and `is_mariadb` from `tests/lib.sh`. The three upgrade tests report their whole plan as
+`# SKIP mariadb` (released fixtures cannot load there). `MYSQLDUMP` names the dump tool for `test-dump-partition.sh`
+(`mariadb-dump` on MariaDB; the runners set it).
 
 Each assertion prints `ok N - description` or `not ok N - description` followed
 by `# have: ... want: ...` lines. Output is valid TAP 12, so `prove` can consume
@@ -217,7 +228,7 @@ File names mirror pg_partman where the case is the same.
 | `test-odd-identifiers.sql` (96) | hostile but legal identifiers (quote, backslash, `LIKE` wildcards, reserved words, 64 characters, digit and `$`, accents, space, dots, backticks, a colliding pair) through `create_partition`, `run_maintenance`, retention, the `status` view and `undo_partition` | 0.7.0 |
 | `test-split-name.sql` (50) | `_split_name`: plain, quoted and mixed forms, dots and doubled backticks inside quoted names, refusals, parameter lengths | 0.7.0 |
 | `test-subpart-text-uuid.sql` (28) | HASH subpartitions on the text, UUID v7 and v1 binary, and UUID v7 text layouts: creation, subpartition count per partition, premake, retention | 0.7.0 |
-| `shell/test-upgrade-functional.sh` (160) | managed tables still work after the update chain from fixtures 0.2.0 to 0.7.0: config rows, premake, retention, views, `part_log`, row counts | 0.7.0 |
+| `shell/test-upgrade-functional.sh` (195) | managed tables still work after the update chain from fixtures 0.2.0 to 0.8.0: config rows, premake, retention, views, `part_log`, row counts | 0.7.0 |
 | `test-text-time.sql` (17) | `text_format`: bounds of the four formats, maintenance, retention, refusals, dump, adoption check | 0.7.0 |
 | `test-server-flavor.sql` (5) | `_server_flavor`, `_server_version`, `information_schema_stats_expiry` left unchanged by `run_maintenance` | 0.7.0 |
 | `shell/test-upgrade-script.sh` (15) | `bin/upgrade.sh`: `--dry-run` order and no change, real upgrade 0.5.0 to current, "already at", exit 2 when not installed | 0.7.0 |
@@ -227,7 +238,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
 | `shell/test-least-privilege.sh` (50) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | M7, done (7.1) |
 | `shell/test-dump-partition.sh` (38) | `bin/dump_partition.sh`: refusals (partitioned, missing, bad name, password option, usage, no connection), dry run changes nothing, dump with files and checksum, round trip restore with newline, quote, backslash, UTF-8 and NULL, damaged dump, truncated dump with a fresh checksum, missing row, tampered count, table changed since the dump (table kept every time), `--verify --drop`, one-run dump and drop uncompressed, empty table with `--defaults-file`, managed table refused | M7, done (7.2) |
-| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 to 0.7.0 to 0.8.0 chain (128 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.7.0 file refuses the 0.6.0 layout, the 0.6.0 file the 0.5.0 one), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 / M5 / M6 |
+| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 to 0.7.0 to 0.8.0 to 0.9.0 chain (141 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.7.0 file refuses the 0.6.0 layout, the 0.6.0 file the 0.5.0 one), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 / M5 / M6 |
 | `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | M4, done (4.2) |
 | `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | M4, done (4.4) |
 | `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | M4, done (4.4) |

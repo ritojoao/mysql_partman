@@ -5,7 +5,7 @@
 CALL tap.plan(21);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 -- recording: adopt a layout that needs no new partition, so no DDL carries the directory yet
 CREATE TABLE t.dd (id BIGINT NOT NULL, d DATETIME NOT NULL, PRIMARY KEY (id, d))

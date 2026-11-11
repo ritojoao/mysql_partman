@@ -19,18 +19,39 @@ INSERT INTO state (id) VALUES (1);
 
 DELIMITER $$
 
--- Internal: record and print one assertion.
+-- Internal: record and print one assertion. While @tap_skip_n > 0 (see skip_mariadb) the assertion is
+-- reported as a passing "# SKIP" result whatever its outcome, so the plan has the same count on every server.
 CREATE PROCEDURE _emit(IN p_ok INT, IN p_desc TEXT, IN p_have TEXT, IN p_want TEXT, IN p_diag INT)
 BEGIN
   DECLARE v_n INT;
   DECLARE v_ok INT DEFAULT COALESCE(p_ok, 0) <> 0;
+  DECLARE v_desc TEXT DEFAULT p_desc;
+  IF COALESCE(@tap_skip_n, 0) > 0 THEN
+    SET @tap_skip_n = @tap_skip_n - 1;
+    SET v_ok = 1, v_desc = CONCAT(COALESCE(p_desc, ''), ' # SKIP ', COALESCE(@tap_skip_reason, ''));
+  END IF;
   UPDATE tap.state SET count = count + 1, failed = failed + IF(v_ok, 0, 1) WHERE id = 1;
   SELECT count INTO v_n FROM tap.state WHERE id = 1;
-  SELECT CONCAT(IF(v_ok, 'ok ', 'not ok '), v_n, IF(p_desc IS NULL OR p_desc = '', '', CONCAT(' - ', p_desc)));
+  SELECT CONCAT(IF(v_ok, 'ok ', 'not ok '), v_n, IF(v_desc IS NULL OR v_desc = '', '', CONCAT(' - ', v_desc)));
   IF NOT v_ok AND p_diag THEN
     SELECT CONCAT('# have: ', COALESCE(REPLACE(p_have, '\n', ' '), 'NULL'));
     SELECT CONCAT('# want: ', COALESCE(REPLACE(p_want, '\n', ' '), 'NULL'));
   END IF;
+END$$
+
+-- Internal: 1 on MariaDB, 0 on MySQL (the tap schema does not depend on partman).
+CREATE FUNCTION is_mariadb() RETURNS INT DETERMINISTIC NO SQL
+BEGIN
+  RETURN VERSION() LIKE '%MariaDB%';
+END$$
+
+-- Internal: run a statement that only exists on MySQL; nothing on MariaDB. Dynamic SQL, so MariaDB never parses it.
+CREATE PROCEDURE _exec(IN p_sql TEXT)
+BEGIN
+  SET @tap_exec = p_sql;
+  PREPARE tap_exec_stmt FROM @tap_exec;
+  EXECUTE tap_exec_stmt;
+  DEALLOCATE PREPARE tap_exec_stmt;
 END$$
 
 -- Internal: run SQL text, return errno (0 = success) and message.
@@ -54,10 +75,56 @@ BEGIN
   SET p_have = @tap_v;
 END$$
 
+-- Portability helpers. A test file must run on MySQL and MariaDB with the same plan.
+-- skip(desc, reason): one passing "ok N - desc # SKIP reason" result, on every server.
+CREATE PROCEDURE skip(IN p_desc TEXT, IN p_reason TEXT)
+BEGIN
+  CALL tap._emit(1, CONCAT(COALESCE(p_desc, ''), ' # SKIP ', COALESCE(p_reason, '')), NULL, NULL, 0);
+END$$
+
+-- skip_mariadb(n, reason): on MariaDB the next n assertions run as usual but are reported as passing
+-- "# SKIP mariadb: reason" results; on MySQL it does nothing, so the asserts stay strict there.
+CREATE PROCEDURE skip_mariadb(IN p_n INT, IN p_reason TEXT)
+BEGIN
+  IF tap.is_mariadb() THEN
+    SET @tap_skip_n = p_n, @tap_skip_reason = CONCAT('mariadb: ', COALESCE(p_reason, ''));
+  END IF;
+END$$
+
+-- mysql_only_set(assignment): SET SESSION <assignment> on MySQL, nothing on MariaDB, for variables MariaDB
+-- does not have (for example information_schema_stats_expiry = 0).
+CREATE PROCEDURE mysql_only_set(IN p_assignment TEXT)
+BEGIN
+  IF NOT tap.is_mariadb() THEN
+    CALL tap._exec(CONCAT('SET SESSION ', p_assignment));
+  END IF;
+END$$
+
+-- set_recursion_depth(n): the recursive CTE limit, cte_max_recursion_depth on MySQL and
+-- max_recursive_iterations on MariaDB.
+CREATE PROCEDURE set_recursion_depth(IN p_n BIGINT)
+BEGIN
+  CALL tap._exec(CONCAT('SET SESSION ', IF(tap.is_mariadb(), 'max_recursive_iterations', 'cte_max_recursion_depth'),
+                        ' = ', p_n));
+END$$
+
+-- exec_mysql(sql) and exec_mariadb(sql): run a statement on one server flavor only (dynamic SQL, never parsed
+-- by the other one). A failing statement is an error in the test output.
+CREATE PROCEDURE exec_mysql(IN p_sql TEXT)
+BEGIN
+  IF NOT tap.is_mariadb() THEN CALL tap._exec(p_sql); END IF;
+END$$
+
+CREATE PROCEDURE exec_mariadb(IN p_sql TEXT)
+BEGIN
+  IF tap.is_mariadb() THEN CALL tap._exec(p_sql); END IF;
+END$$
+
 CREATE PROCEDURE plan(IN p_n INT)
 BEGIN
   DECLARE v_base BIGINT DEFAULT 0;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_base = 0;
+  SET @tap_skip_n = 0, @tap_skip_reason = NULL;
   SELECT COALESCE(MAX(id), 0) INTO v_base FROM partman.part_log;
   REPLACE INTO tap.state (id, plan, count, failed, started_at, log_base)
     VALUES (1, p_n, 0, 0, NOW(), v_base);

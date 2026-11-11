@@ -18,10 +18,10 @@ SELECT @@event_scheduler;
 
 ## 2. Install
 
-The install file is committed as `dist/mysql_partman--0.8.0.sql`. Only developers need to rebuild it, with `./build.sh`. Load it with:
+The install file is committed as `dist/mysql_partman--0.9.0.sql`. Only developers need to rebuild it, with `./build.sh`. Load it with:
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.8.0.sql
+mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
 This creates the `partman` schema with `part_config`, `part_log`, `part_settings`, the routines, two views and an hourly event. Running it again keeps the tables and the event and replaces the routines and views. To remove everything, `DROP DATABASE partman;`.

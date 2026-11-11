@@ -210,8 +210,11 @@ mkdir -p -- "$OUTDIR"
 DUMPCONN=(${CONN[@]+"${CONN[@]}"})
 PARTIAL="$FILE.partial"
 trap 'rm -f -- "$PARTIAL"' EXIT
+# --set-gtid-purged is a MySQL option; the MariaDB dump tool rejects it.
+GTIDOPT=(--set-gtid-purged=OFF)
+if "$MYSQLDUMP_BIN" --version 2>/dev/null | grep -qi mariadb; then GTIDOPT=(); fi
 "$MYSQLDUMP_BIN" ${DUMPCONN[@]+"${DUMPCONN[@]}"} --single-transaction --skip-extended-insert --no-tablespaces \
-    --set-gtid-purged=OFF --skip-triggers --default-character-set=utf8mb4 "$SCHEMA" "$TABLE" \
+    ${GTIDOPT[@]+"${GTIDOPT[@]}"} --skip-triggers --default-character-set=utf8mb4 "$SCHEMA" "$TABLE" \
   | compress_cmd > "$PARTIAL" || die "mysqldump failed; nothing was dropped"
 mv -- "$PARTIAL" "$FILE"
 OUTDIR_ABS="$(cd "$OUTDIR" && pwd)"

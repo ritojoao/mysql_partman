@@ -4,7 +4,7 @@
 CALL tap.plan(52);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 -- ---- undo_partition -----------------------------------------------------------------------------
 CREATE TABLE t.a (id BIGINT NOT NULL, created_at DATETIME NOT NULL, v INT NULL, PRIMARY KEY (id, created_at));

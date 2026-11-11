@@ -2,7 +2,7 @@
 CALL tap.plan(16);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 CREATE TABLE t.a (id BIGINT NOT NULL, d DATETIME NOT NULL, PRIMARY KEY (id, d))
   PARTITION BY RANGE COLUMNS (d) SUBPARTITION BY HASH (id) SUBPARTITIONS 3 (

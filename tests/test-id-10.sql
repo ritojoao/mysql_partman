@@ -6,7 +6,7 @@ CALL tap.lives_ok('CALL partman.create_parent(''t.items'', ''id'', ''id'', ''100
 CALL tap.partitions_are('t', 'items', 'p0,p1000,p2000,pmax', 'initial layout');
 CALL tap.partition_bound_is('t', 'items', 'p2000', '3000', 'bound');
 
-SET cte_max_recursion_depth = 10000;
+CALL tap.set_recursion_depth(10000);
 INSERT INTO t.items (id) WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 1500) SELECT n FROM s;
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.items'', NULL, FALSE)', 'maintenance at max(id) 1500');
 CALL tap.partitions_are('t', 'items', 'p0,p1000,p2000,p3000,pmax', 'premake from max(id)');

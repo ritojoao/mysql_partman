@@ -4,9 +4,13 @@ CALL tap.plan(38);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 -- time: created_day = DATE(created_at), part of the primary key
-CREATE TABLE t.gen_time (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL,
+-- MariaDB refuses NOT NULL on a generated column (the PRIMARY KEY makes it NOT NULL there), so the DDL is per server
+CALL tap.exec_mysql('CREATE TABLE t.gen_time (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL,
   created_day DATE GENERATED ALWAYS AS (DATE(created_at)) STORED NOT NULL, note VARCHAR(20),
-  PRIMARY KEY (id, created_day));
+  PRIMARY KEY (id, created_day))');
+CALL tap.exec_mariadb('CREATE TABLE t.gen_time (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL,
+  created_day DATE GENERATED ALWAYS AS (DATE(created_at)) STORED, note VARCHAR(20),
+  PRIMARY KEY (id, created_day))');
 CALL tap.query_is('SELECT EXTRA LIKE ''%STORED GENERATED%'' FROM information_schema.COLUMNS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''gen_time'' AND COLUMN_NAME = ''created_day''',
                   '1', 'the control column is a stored generated column');
@@ -51,8 +55,10 @@ CALL tap.query_is('SELECT COUNT(*) FROM t.gen_time_p20261111', '1', 'with the ro
 CALL tap.log_count_is('t.gen_time', NULL, 'error', 0, 'no error logged');
 
 -- integer: bucket = id DIV 2, interval 100 in the bucket
-CREATE TABLE t.gen_id (id BIGINT NOT NULL, bucket INT GENERATED ALWAYS AS (id DIV 2) STORED NOT NULL,
-  PRIMARY KEY (id, bucket));
+CALL tap.exec_mysql('CREATE TABLE t.gen_id (id BIGINT NOT NULL, bucket INT GENERATED ALWAYS AS (id DIV 2) STORED NOT NULL,
+  PRIMARY KEY (id, bucket))');
+CALL tap.exec_mariadb('CREATE TABLE t.gen_id (id BIGINT NOT NULL, bucket INT GENERATED ALWAYS AS (id DIV 2) STORED,
+  PRIMARY KEY (id, bucket))');
 CALL tap.lives_ok('CALL partman.create_parent(''t.gen_id'', ''bucket'', ''id'', ''100'', 2)', 'create_parent on an integer generated column');
 CALL tap.partitions_are('t', 'gen_id', 'p0,p100,p200,pmax', 'id layout');
 CALL tap.query_is('SELECT control_type FROM partman.part_config WHERE table_name = ''gen_id''', 'int', 'control_type int');
@@ -69,12 +75,15 @@ CALL tap.partitions_are('t', 'gen_id', 'p100,p200,p300,p400,pmax', 'id retention
 CALL tap.query_is('SELECT COUNT(*) FROM t.gen_id', '3', 'rows of bucket 0 gone');
 
 -- refusals: a generated column that is nullable, and one outside the primary key
-CREATE TABLE t.gen_null (id BIGINT NOT NULL, d DATETIME NOT NULL,
-  dd DATE GENERATED ALWAYS AS (DATE(d)) STORED NULL, PRIMARY KEY (id));
+CALL tap.exec_mysql('CREATE TABLE t.gen_null (id BIGINT NOT NULL, d DATETIME NOT NULL,
+  dd DATE GENERATED ALWAYS AS (DATE(d)) STORED NULL, PRIMARY KEY (id))');
+CALL tap.skip_mariadb(1, 'a generated column cannot be declared NULL or NOT NULL, so there is no nullable one to refuse');
 CALL tap.throws_ok('CALL partman.create_parent(''t.gen_null'', ''dd'', ''time'', ''1 day'', 1)',
                    '^partman: dd is nullable; the control column must be NOT NULL$', 'nullable generated column');
-CREATE TABLE t.gen_pk (id BIGINT NOT NULL, d DATETIME NOT NULL,
-  dd DATE GENERATED ALWAYS AS (DATE(d)) STORED NOT NULL, PRIMARY KEY (id));
+CALL tap.exec_mysql('CREATE TABLE t.gen_pk (id BIGINT NOT NULL, d DATETIME NOT NULL,
+  dd DATE GENERATED ALWAYS AS (DATE(d)) STORED NOT NULL, PRIMARY KEY (id))');
+CALL tap.exec_mariadb('CREATE TABLE t.gen_pk (id BIGINT NOT NULL, d DATETIME NOT NULL,
+  dd DATE GENERATED ALWAYS AS (DATE(d)) STORED, PRIMARY KEY (id))');
 CALL tap.throws_ok('CALL partman.create_parent(''t.gen_pk'', ''dd'', ''time'', ''1 day'', 1)',
                    'PRIMARY KEY must include', 'generated column outside the primary key');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name IN (''gen_null'', ''gen_pk'')', '0', 'no config left behind');
@@ -83,7 +92,7 @@ CALL tap.query_is('SELECT COALESCE(MAX(PARTITION_NAME), ''none'') FROM informati
 
 -- cleanup
 DELETE FROM partman.part_config WHERE table_schema = 't' AND table_name IN ('gen_time', 'gen_id');
-DROP TABLE t.gen_time_p20261111, t.gen_time, t.gen_id, t.gen_null, t.gen_pk;
+DROP TABLE IF EXISTS t.gen_time_p20261111, t.gen_time, t.gen_id, t.gen_null, t.gen_pk;
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME LIKE ''gen%''', '0', 'tables removed');
 
 CALL tap.finish();

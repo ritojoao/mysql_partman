@@ -17,6 +17,7 @@ CALL tap.matches(partman._skip_reason(0, 0, 1, 'SECONDARY'), '^server is read on
 CALL tap.ok(CHAR_LENGTH(partman._skip_reason(0, 0, 0, 'SECONDARY')) < 128, 'the message fits a log column');
 
 -- this server is not in a group: nothing to read, so the group makes no decision
+CALL tap.skip_mariadb(1, 'no Group Replication, no @@GLOBAL.server_uuid');
 CALL tap.query_is('SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ID = @@GLOBAL.server_uuid', '0',
                   'a plain server has no row in replication_group_members');
 CALL tap.lives_ok('CALL partman.run_maintenance()', 'run_maintenance goes on as before');
