@@ -220,6 +220,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
 | `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
 | `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
+| `test-scale-retention-archive.sql` (70) | `retention_keep_table = 1` at volume: 150 partitions from one `REORGANIZE`, 120 archived in one run (table, row and log counts), `retention_keep_index = 0`, `retention_schema`, pre-existing archive tables (empty, with rows, after an interrupted `EXCHANGE`) with the run going on after the refused one, dry run of `drop_partition_time`, a second full run that changes nothing | 0.9.0 |
 | `test-analyze.sql` | ANALYZE of the previous current partition, setting, column and argument precedence | M2 |
 | `shell/test-event-scheduler.sh` | the event fires every second and maintains, with `analyze` on: the analyze row has a run id and names yesterday's partition; schedule restored | M2 / M3 |
 | `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
