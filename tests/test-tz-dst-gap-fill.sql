@@ -23,14 +23,14 @@
 --   local 03-29 05:00 CEST = 03:00 UTC = 1774753200
 --   local 03-29 06:00 CEST = 04:00 UTC = 1774756800
 --   local 03-29 07:00 CEST = 05:00 UTC = 1774760400
-CALL tap.plan(49);
+CALL tap.plan(53);
 SET SESSION time_zone = '+00:00';
 SET @partman_quiet = 1;
 CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 SET @tz_ok = (CONVERT_TZ('2026-01-01 00:00:00', '+00:00', 'Europe/Berlin') IS NOT NULL);
 SET @z = IF(@tz_ok, 'Europe/Berlin', '+00:00');
-SET @tap_skip_n = IF(@tz_ok, 0, 49), @tap_skip_reason = 'time zone tables not loaded';
+SET @tap_skip_n = IF(@tz_ok, 0, 53), @tap_skip_reason = 'time zone tables not loaded';
 
 -- queries shared by several tables; #T# is the table name
 SET @q_inc = 'SELECT COUNT(*) FROM information_schema.PARTITIONS a JOIN information_schema.PARTITIONS b
@@ -157,9 +157,16 @@ CALL partman.show_partition_name('t.gf', '2026-03-29 00:00:00');
 CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists) FROM partman.partman_result', 'p20260329_000000/1', 'name: 00:00:00 is the first second of its partition');
 CALL partman.show_partition_name('t.gf', '2026-03-29 01:59:59');
 CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists) FROM partman.partman_result', 'p20260329_010000/1', 'name: 01:59:59 is before the gap');
--- 02:30:00 does not exist: the partition is one of the two that touch the gap, never one named after 02:00
+-- A local time in the gap does not exist: the server stores it at the instant of 03:00 CEST (1774746000), so the row
+-- is in p20260329_030000 [03:00, 04:00) local (upper 1774749600 = 04:00 CEST) and that is the answer. 02:00:00 and
+-- 02:59:59 are the two ends of the gap, 02:30:00 the middle; all three give UNIX_TIMESTAMP = 1774746000.
+CALL partman.show_partition_name('t.gf', '2026-03-29 02:00:00');
+CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists) FROM partman.partman_result', 'p20260329_030000/1', 'name: 02:00:00, the first second of the gap, is in the partition after it');
 CALL partman.show_partition_name('t.gf', '2026-03-29 02:30:00');
-CALL tap.query_is('SELECT partition_name IN (''p20260329_010000'', ''p20260329_030000'') AND partition_exists = 1 FROM partman.partman_result', '1', 'name: a value in the gap names an existing partition next to it, not p20260329_020000');
+CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists, ''/'', lower_bound, ''/'', upper_bound) FROM partman.partman_result',
+                  'p20260329_030000/1/2026-03-29 03:00:00/2026-03-29 04:00:00', 'name: a value in the gap is in the partition the server stores it in, p20260329_030000');
+CALL partman.show_partition_name('t.gf', '2026-03-29 02:59:59');
+CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists) FROM partman.partman_result', 'p20260329_030000/1', 'name: 02:59:59, the last second of the gap, is in the partition after it');
 CALL partman.show_partition_name('t.gf', '2026-03-29 03:00:00');
 CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists) FROM partman.partman_result', 'p20260329_030000/1', 'name: 03:00:00 is the first second after the gap');
 CALL partman.show_partition_name('t.gf', '2026-03-29 06:30:00');
@@ -195,6 +202,31 @@ CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists, ''/'',
 CALL partman.show_partition_name('t.gp', '2026-03-29 03:00:00');
 CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists, ''/'', lower_bound, ''/'', upper_bound) FROM partman.partman_result',
                   'p20260329_030000/0/2026-03-29 03:00:00/2026-03-29 04:00:00', 'name, to be created: 03:00:00 is the first second after the gap');
+
+-- ---- d. show_partition_name in the repeated hour of autumn --------------------------------------------------------------
+-- 2026-10-25 03:00 CEST becomes 02:00 CET: the local hour 02:00 .. 02:59 happens twice. 2026-10-25 00:00 UTC =
+-- 1774742400 + 210 days * 86400 = 1792886400 (210 = 3 days to 04-01 + 30 + 31 + 30 + 31 + 31 + 30 = 183 + 24 days to 10-25).
+--   pold                  < 1792882800   (01:00 CEST = 10-24 23:00 UTC)
+--   p20261025_010000      < 1792886400   (02:00 CEST = 00:00 UTC)
+--   p20261025_020000      < 1792890000   (first 02:00 .. 02:59, CEST: 00:00 .. 01:00 UTC)
+--   pcet                  < 1792893600   (second 02:00 .. 02:59, CET: 01:00 .. 02:00 UTC)
+--   p20261025_030000      < 1792897200   (03:00 CET = 02:00 UTC)
+-- A row inserted with the literal '2026-10-25 02:30:00' is stored at the first instant, 00:30 UTC = 1792888200, which is
+-- in p20261025_020000. That partition starts at 02:00 CEST and ends at 02:00 CET, so both bounds read 02:00:00 local.
+CALL tap._exec(CONCAT('SET SESSION time_zone = ', QUOTE(@z)));
+CREATE TABLE t.ga (id BIGINT NOT NULL AUTO_INCREMENT, created_at TIMESTAMP NOT NULL, PRIMARY KEY (id, created_at))
+  PARTITION BY RANGE (UNIX_TIMESTAMP(created_at)) (
+    PARTITION pold VALUES LESS THAN (1792882800),
+    PARTITION p20261025_010000 VALUES LESS THAN (1792886400),
+    PARTITION p20261025_020000 VALUES LESS THAN (1792890000),
+    PARTITION pcet VALUES LESS THAN (1792893600),
+    PARTITION p20261025_030000 VALUES LESS THAN (1792897200),
+    PARTITION pmax VALUES LESS THAN (MAXVALUE));
+CALL tap.lives_ok('CALL partman.create_partition(''t.ga'', ''created_at'', ''1 hour'', ''{"premake": 1}'')', 'name, autumn: adopt the hand-made table');
+SET SESSION time_zone = '+00:00';
+CALL partman.show_partition_name('t.ga', '2026-10-25 02:30:00');
+CALL tap.query_is('SELECT CONCAT(partition_name, ''/'', partition_exists, ''/'', lower_bound, ''/'', upper_bound) FROM partman.partman_result',
+                  'p20261025_020000/1/2026-10-25 02:00:00/2026-10-25 02:00:00', 'name, autumn: 02:30:00 of the repeated hour is in the partition of its first instant');
 SET @tap_skip_n = 0;
 
 SET SESSION time_zone = SYSTEM;
