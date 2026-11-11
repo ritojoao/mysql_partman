@@ -1057,7 +1057,9 @@ main: BEGIN
     END IF;
     IF v_need > v_cap THEN
       CALL _fail(CONCAT('option epoch: ', v_epoch, ' values up to the year 2100 (', v_need, ') do not fit a ',
-                        v_coltype, ' column; use a wider column or a coarser epoch'));
+                        -- MariaDB still reports the integer display width, int(11); MySQL 8 does not
+                        IF(_server_flavor() = 'mariadb', REGEXP_REPLACE(v_coltype, '^([a-z]*int)[(][0-9]+[)]', '\\1'), v_coltype),
+                        ' column; use a wider column or a coarser epoch'));
     END IF;
   ELSEIF v_ctype IN ('date', 'datetime') THEN
     SET v_type = 'time';
@@ -3171,28 +3173,37 @@ BEGIN
     control_is_last TINYINT NOT NULL,
     note            TEXT NOT NULL
   );
-  INSERT INTO partman_result
-  SELECT k.table_schema, k.table_name, k.key_name, k.key_columns, k.in_key, k.is_last,
-         CASE
-           WHEN NOT k.in_key THEN
-             CONCAT('control column ', k.control_column, ' is not in this key; MySQL refuses such a key on a partitioned table')
-           WHEN k.n_cols = 1 THEN
-             'unique on the control column alone: enforced across all partitions'
-           ELSE
-             CONCAT('unique only together with ', k.control_column,
-                    ': a value of the other columns can repeat in another partition or under another ',
-                    k.control_column, ' value')
-         END
-    FROM (SELECT c.table_schema, c.table_name, c.control_column, s.INDEX_NAME AS key_name,
-                 GROUP_CONCAT(COALESCE(s.COLUMN_NAME, CONCAT('(', s.EXPRESSION, ')')) ORDER BY s.SEQ_IN_INDEX) AS key_columns,
-                 COUNT(*) AS n_cols,
-                 COALESCE(MAX(s.COLUMN_NAME = c.control_column), 0) AS in_key,
-                 COALESCE(MAX(CASE WHEN s.COLUMN_NAME = c.control_column THEN s.SEQ_IN_INDEX END) = COUNT(*), 0) AS is_last
-            FROM part_config AS c
-            JOIN information_schema.STATISTICS AS s
-              ON s.TABLE_SCHEMA = c.table_schema AND s.TABLE_NAME = c.table_name AND s.NON_UNIQUE = 0
-           WHERE p_table IS NULL OR c.id = v_one
-           GROUP BY c.table_schema, c.table_name, c.control_column, s.INDEX_NAME) AS k;
+  -- STATISTICS.EXPRESSION (functional key parts) is MySQL 8 only, and a query that names it does not parse on
+  -- MariaDB: the statement is built here and run as dynamic SQL.
+  SET @partman_one = v_one;
+  SET @partman_q = CONCAT(
+    '  INSERT INTO partman_result ',
+    '  SELECT k.table_schema, k.table_name, k.key_name, k.key_columns, k.in_key, k.is_last, ',
+    '         CASE ',
+    '           WHEN NOT k.in_key THEN ',
+    '             CONCAT(''control column '', k.control_column, '' is not in this key; MySQL refuses such a key on a partitioned table'') ',
+    '           WHEN k.n_cols = 1 THEN ',
+    '             ''unique on the control column alone: enforced across all partitions'' ',
+    '           ELSE ',
+    '             CONCAT(''unique only together with '', k.control_column, ',
+    '                    '': a value of the other columns can repeat in another partition or under another '', ',
+    '                    k.control_column, '' value'') ',
+    '         END ',
+    '    FROM (SELECT c.table_schema, c.table_name, c.control_column, s.INDEX_NAME AS key_name, ',
+    '                 GROUP_CONCAT(',
+    IF(_server_flavor() = 'mysql', 'COALESCE(s.COLUMN_NAME, CONCAT(''('', s.EXPRESSION, '')''))', 's.COLUMN_NAME'),
+    ' ORDER BY s.SEQ_IN_INDEX) AS key_columns, ',
+    '                 COUNT(*) AS n_cols, ',
+    '                 COALESCE(MAX(s.COLUMN_NAME = c.control_column), 0) AS in_key, ',
+    '                 COALESCE(MAX(CASE WHEN s.COLUMN_NAME = c.control_column THEN s.SEQ_IN_INDEX END) = COUNT(*), 0) AS is_last ',
+    '            FROM part_config AS c ',
+    '            JOIN information_schema.STATISTICS AS s ',
+    '              ON s.TABLE_SCHEMA = c.table_schema AND s.TABLE_NAME = c.table_name AND s.NON_UNIQUE = 0 ',
+    '           WHERE @partman_one IS NULL OR c.id = @partman_one ',
+    '           GROUP BY c.table_schema, c.table_name, c.control_column, s.INDEX_NAME) AS k ');
+  PREPARE partman_q FROM @partman_q;
+  EXECUTE partman_q;
+  DEALLOCATE PREPARE partman_q;
   SET SESSION group_concat_max_len = v_old_gcml;
   CALL _emit_result('table_schema, table_name, (key_name <> ''PRIMARY''), key_name');
 END$$
@@ -3240,7 +3251,7 @@ BEGIN
     CALL _fail('premake must be >= 0');
   END IF;
   CALL _create_partition(p_table, p_column, p_type, p_interval,
-                         IF(p_premake IS NULL, JSON_OBJECT(), JSON_OBJECT('premake', p_premake)), 0);
+                         IF(p_premake IS NULL, '{}', CONCAT('{"premake": ', CAST(p_premake AS CHAR), '}')), 0);
 END$$
 
 DELIMITER ;
@@ -3754,7 +3765,7 @@ BEGIN
       CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
-         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', v_upper, 'rows', v_total)
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED))
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -3787,7 +3798,7 @@ BEGIN
           SET v_phase = 'in';
           UPDATE part_config
              SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
-                                                       'key', NULL, 'rows', v_total, 'rows_in', v_rows_in)
+                                                       'key', NULL, 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
            WHERE id = v_id;
           CALL _log(v_id, 'partition_data', 'ok', NULL,
                     CONCAT('phase out done: ', v_total, ' rows staged in ', v_stage_full, '; copying them back'));
@@ -3802,7 +3813,7 @@ BEGIN
         SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
         UPDATE part_config
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
-                                                     'key', v_upper, 'rows', v_total, 'rows_in', v_rows_in)
+                                                     'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
         COMMIT;
         SET v_in_txn = FALSE;
@@ -3839,7 +3850,7 @@ BEGIN
         SET v_rows_in = v_rows_in + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
         UPDATE part_config
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
-                                                     'key', v_upper, 'rows', v_total, 'rows_in', v_rows_in)
+                                                     'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
         COMMIT;
         SET v_in_txn = FALSE;
@@ -3887,7 +3898,7 @@ BEGIN
         CALL _create_until(v_id, 'id', NULL, CAST(v_cmax AS SIGNED), TRUE);
       END IF;
       SET v_batches = v_batches + 1;
-      UPDATE part_config SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'slices', v_batches) WHERE id = v_id;
+      UPDATE part_config SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'slices', CAST(v_batches AS SIGNED)) WHERE id = v_id;
       CALL _log(v_id, 'partition_data', 'ok', NULL, CONCAT('slice ', v_batches, ': partitions created up to ', v_cmax));
       IF v_sleep > 0 THEN
         DO SLEEP(v_sleep);

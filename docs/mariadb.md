@@ -6,10 +6,9 @@ Not supported yet. The harness can run MariaDB images (`MPM_IMAGES=mariadb:11.4 
 in the list below. MariaDB test failures are expected until they are fixed. The install-time fixes below are marked `fixed (unverified)`:
 no MariaDB server was available to confirm them.
 
-**Survey state (read this first).** The runner can target `mariadb:11.4` (see "Runner" below), but **no install error
-and no test result below was measured yet.** Sections marked *predicted* come from reading `sql/` against MariaDB 11.4
-documentation and known behaviour; they must be confirmed by running the install and the suite. The sections
-"Install errors" and "Test files" are placeholders to be filled in from a real run (procedure at the end).
+**Survey state (read this first).** The runner can target `mariadb:11.4` (see "Runner" below), but the install and the
+11.4 test run were measured by CI (see "Install errors" and "Test files"); the fixes of round 2 are not yet verified.
+Sections marked *predicted* come from reading `sql/` against MariaDB 11.4 documentation and still need a run.
 
 ## Runner
 
@@ -61,38 +60,29 @@ Effort: small = a line or two, medium = one routine rewritten, large = new desig
 | 24 | MariaDB `AUTO` partitions (`PARTITION BY RANGE ... INTERVAL`, 11.2+) | MariaDB can create partitions on demand with `INTERVAL`; the manager's premake model is not needed there but retention is | none | document as an alternative; do not manage `AUTO` tables | small | Status: reviewed (unverified): not managed (refused by the generic layout check); not an install problem |
 | 25 | `_run_maintenance`: Group Replication role query `SELECT MEMBER_ROLE FROM performance_schema.replication_group_members` | the table does not exist in MariaDB (Galera uses `wsrep_*` status variables instead); the query fails with errno 1146 unless it is guarded | 1146 | branch on flavor; on MariaDB treat the role as NULL, optionally skip when `wsrep_ready` is OFF or the node is not Primary | small | Status: fixed (unverified): the role query runs through PREPARE on MySQL only (`@@GLOBAL.server_uuid` fails at CREATE on MariaDB, errno 1193, measured by CI); the role stays NULL on MariaDB |
 
-### Install errors (to be measured)
+### Install errors (measured)
 
-Only one install error is measured, and by CI, not by this work: on both MariaDB images the install stopped with
-`ERROR 1193 (HY000) at line 2829: Unknown system variable 'server_uuid'` (`_run_maintenance`, row 25). That reference
-now goes through dynamic SQL on MySQL only. A sweep of `sql/` for other static MySQL-only system variables, tables
-and syntax found none left (`@@SESSION`/`@@GLOBAL` uses that remain are `time_zone`, `lock_wait_timeout`,
-`group_concat_max_len` and `read_only`, which MariaDB has). Rows 1 to 3 and 6 were done in 0.7.0. Row 11 (uuid7) is large and
-left as is. Rows 15 (`IF [NOT] EXISTS`) and 16 (`CONVERT PARTITION`) are optional extras and 18 (MariaDB privilege script) is a separate
-medium feature; all three are left open. Whether the install is now clean on MariaDB is **not verified**; nothing was run.
+The install file loads on MariaDB 10.11 and 11.4 (CI, after the `server_uuid` fix of row 25). Earlier install stops
+(`@@GLOBAL.server_uuid`, errno 1193) are fixed; the `_batch_range` message that was cut off in an earlier run did not
+come back. Rows 15 (`IF [NOT] EXISTS`), 16 (`CONVERT PARTITION`), 11 (uuid7) and 18 (privilege script) stay open.
 
-The suite starts with `sql < dist/mysql_partman--0.8.0.sql`; the runner stops at the first error. To list every error,
-run the install with `--force` on a scratch container and read the `ERROR` lines (procedure below). Predicted first
-failures, in order of the install file: none in `part_config`, `part_log`, `part_settings` (plain DDL); the guards use
-`SIGNAL` (works); the first runtime failures come from items 1, 2 and 6, which only fail when a routine runs, because a
-stored routine that references an unknown system variable (`@@SESSION.information_schema_stats_expiry`) is rejected at
-`CREATE` time in MariaDB with errno 1193. So expect the `CREATE PROCEDURE _bounds`, the procedures that read
-`super_read_only`, and any that read `information_schema_stats_expiry` to fail at install. Measured count: **not yet measured.**
+### Test files (measured, MariaDB 11.4, before round 2)
 
-The first install error seen by the runner on 11.4.13 was in `CREATE PROCEDURE _batch_range(IN p_from TEXT, IN p_pk
-TEXT, IN p_desc TEXT, IN p_arr TEXT, IN p_isnum VARCHAR(64), ...` (the message was cut off by the runner; the errno
-and message line was not captured before the host stopped answering). `_batch_range` is a statement-builder procedure
-that uses the `JSON` and `CAST` forms above, which makes item 2 or 4 the likely cause.
+118 files ran: 2189 assertions passed, 1016 failed. The failures group into a few root causes; most of the rest is
+cascade (a table that was never partitioned gives `PARTITION () clause on non partitioned table`, `not managed: t.events`,
+`Table 'partman.partman_result' doesn't exist` and `have: NULL`).
 
-### Test files (to be measured)
+| Root cause | Where | Effect | Status |
+|---|---|---|---|
+| `JSON_OBJECT` quotes numeric procedure parameters and variables, and JSON variables, as strings on MariaDB | `create_parent.sql` (`JSON_OBJECT('premake', p_premake)` gave `{"premake": "3"}`, rejected by the integer check: 51 errors, the start of most cascades); `partition_data_proc.sql` (`key`, `rows`, `rows_in`, `slices` stored as strings: `"[\"7\"]"`, `"1"`) | `create_parent` failed for every table, which explains the 79 `PARTITION ()`, the 38 missing `partman_result` and most NULL results | fixed (unverified): the options text is built with `CONCAT`; numbers are `CAST(... AS SIGNED)`, JSON values go through `JSON_EXTRACT(v, '$')` |
+| `information_schema.STATISTICS.EXPRESSION` does not exist | `check_unique.sql` | errno 1054 at run time | fixed (unverified): the statement runs as dynamic SQL, the column is named on MySQL only |
+| Integer display width in `COLUMN_TYPE` (`int(11)`) | `_create_partition.sql` epoch message | message differs from `int` | fixed (unverified): width stripped on MariaDB only |
+| Test files use MySQL-only syntax or tables | `test-generated-column.sql` (generated column syntax), `test-instant-column.sql` (`INNODB_TABLES`), `test-skip-reason.sql` (`server_uuid`) | test errors, not routine errors | left: the tests need a MariaDB variant or a skip |
+| uuid7 control columns are refused on MariaDB (row 11) | `test-uuid-variants.sql` | expected | left |
+| Old release files and upgrade tests (`information_schema_stats_expiry`, `super_read_only`, `JSON);` in fixtures) | `tests/fixtures/` | released files are never edited | left |
 
-74 SQL files (`tests/test-*.sql`) plus 10 shell tests. Because the install fails, every file is expected to
-"cannot load" until the install errors are fixed. Predicted outcome after fixing items 1, 2, 3, 6: the time and id
-families (`test-time-*`, `test-id-*`, `test-adopt-*`, `test-no-pmax`, `test-show-partitions`) should pass; the families
-that depend on JSON round trips (`test-create-partition-options`, `test-dump-definition`,
-`test-partition-data-*`, `test-create-parent-wrapper`) are the next risk; `test-uuid7` (if present) and
-`shell/test-least-privilege.sh`, `test-dump-partition.sh`, `test-event-scheduler.sh`, `test-read-only.sh`,
-`test-long-trx.sh` need MariaDB-specific changes. A table with the measured result per file goes here after the run.
+Not looked at in detail (cascade expected to clear once `create_parent` works; re-measure): `dump_partitioned_table_definition`
+(JSON_MERGE_PATCH output text), `test-dump-partition.sh`, `test-upgrade-functional.sh`.
 
 ## Design: `_server_flavor()`
 
