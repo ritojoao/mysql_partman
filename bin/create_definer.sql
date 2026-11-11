@@ -58,6 +58,9 @@ SET @partman_acct = CONCAT(QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner
 --    CREATE ROUTINE, ALTER ROUTINE    the routines; ALTER ROUTINE is also what DROP ROUTINE
 --                                     checks when the installer replaces them
 --    EXECUTE                          routines call each other as the definer
+--                                     (throttle_set and throttle_clear are operator routines: whoever has EXECUTE on
+--                                     partman.* can turn the throttle flag on or off, so grant application accounts
+--                                     EXECUTE per routine, not on the schema, when that matters)
 --    EVENT                            the hourly run_maintenance_event
 --    CREATE VIEW                      views partitions and status (SHOW VIEW was tried and is not needed)
 --    CREATE TEMPORARY TABLES          _bounds builds a temporary table per call

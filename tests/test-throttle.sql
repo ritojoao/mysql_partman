@@ -2,7 +2,8 @@
 -- partition_data_proc and undo_partition_proc (see _load_check). One row = on, no row = off, an expired row = off.
 -- The flag is read before every batch, whatever limit options are given; without max_wait the pause lasts up to 60
 -- seconds, as for a load limit, so the tests that pause pass max_wait 0 or 1. The expiry is tested with a row written
--- in the past: tap.set_now freezes the session clock, so waiting for it would never end.
+-- in the past: tap.set_now does SET timestamp, which fixes what NOW() and UTC_TIMESTAMP() return in this session (not
+-- SYSDATE()), so waiting for the flag to expire would never end.
 CALL tap.plan(71);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;

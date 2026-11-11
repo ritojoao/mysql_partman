@@ -346,11 +346,19 @@ and clears it with `partman.throttle_clear()`; `partition_data_proc` and `undo_p
 whatever limit options they were given, and wait while it is on. `bin/throttle_on_replica_lag.sh` is a ready cron example:
 
 ```
-* * * * *  MYSQL_PWD=... /opt/mysql_partman/bin/throttle_on_replica_lag.sh --host src.example.com --user partman_watch --max-lag 30 --expiry 120 replica1.example.com replica2.example.com
+* * * * *  /opt/mysql_partman/bin/throttle_on_replica_lag.sh --defaults-extra-file=/etc/partman/throttle.cnf --host src.example.com --user partman_watch --max-lag 30 --expiry 120 replica1.example.com replica2.example.com
 ```
 
-It reads `SHOW REPLICA STATUS` on each replica (`SHOW SLAVE STATUS` on MariaDB before 10.5.1 and old MySQL) and sets
-the flag when the worst lag is over 30 seconds, or a replica's SQL thread is stopped; otherwise it clears it. The flag
+The credentials are in `/etc/partman/throttle.cnf` (`[client]`, `password=...`, mode 600), not in the crontab or on the
+command line. The script reads `SHOW REPLICA STATUS` on each replica (`SHOW SLAVE STATUS` on MariaDB before 10.5.1 and old
+MySQL). It sets the flag when the worst lag is over `--max-lag` (30 here), or when any replica's SQL thread is stopped, its
+lag is NULL or not a whole number, it is not a replica (empty status) or it cannot be read (the client's error goes to
+stderr); with several replication channels on one replica the largest lag counts and a stopped or NULL channel counts as
+lagging. Otherwise it clears the flag. The watcher owns only a flag whose reason starts with `replica ` (all its reasons
+do): it clears the flag only when the reason starts with that prefix, and it sets the flag only when there is no row, the
+row is its own or the row has expired, each in one statement. A flag you set by hand (below) is never cleared or
+overwritten by it, so do not start a manual reason with `replica `. Because it writes `partman.part_throttle`
+directly, its account needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on that table, not only `EXECUTE`. The flag
 expires after `--expiry` seconds, so if the cron job dies the moves resume instead of waiting for ever. A run waits up
 to `max_wait` seconds (default 60) and then stops with the position kept and `paused: throttled: replica db2 lag 45 s > 30
 for 60 s, run stopped` in `part_log`; run it again to resume.
