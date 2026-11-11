@@ -621,10 +621,11 @@ main: BEGIN
                        AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
       IF v_badn = 0 THEN
         -- the first bound must be the instant that was written
+        CALL _encode_time(v_id, _time_add(v_t_first, v_n, v_unit), v_txt);
         SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                        WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1
                          AND UPPER(REGEXP_REPLACE(PARTITION_DESCRIPTION, '^(_binary )?(0[xX]|[xX]'')|''$', ''))
-                             <> SUBSTRING(_time_to_bound(_time_add(v_t_first, v_n, v_unit), v_pm, v_epoch, v_ctype), 3, 32));
+                             <> SUBSTRING(v_txt, 3, 32));
       END IF;
       IF v_badn > 0 THEN
         CALL _exec(v_id, 'create_parent', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);

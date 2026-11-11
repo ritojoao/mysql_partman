@@ -20,6 +20,7 @@ BEGIN
   DECLARE v_pm VARCHAR(32);
   DECLARE v_name VARCHAR(64);
   DECLARE v_lo, v_hi VARCHAR(40);
+  DECLARE v_b_lo, v_b_hi VARCHAR(40);
   DECLARE v_exists TINYINT DEFAULT 0;
   DECLARE v_n, v_k, v_i, v_i_last, v_i_lo, v_u BIGINT;
   DECLARE v_t, v_t_last, v_t_lo, v_t_hi DATETIME;
@@ -88,13 +89,17 @@ BEGIN
       END IF;
       -- A step with the same bound at both ends (the hour skipped in spring) is never created: the value
       -- belongs to the next step that has a width
-      WHILE _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) = _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) DO
+      CALL _encode_time(v_id, v_t_lo, v_b_lo);
+      CALL _encode_time(v_id, v_t_hi, v_b_hi);
+      WHILE v_b_lo = v_b_hi DO
         SET v_k = v_k + 1,
             v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit),
             v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit);
         IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range');
         END IF;
+        CALL _encode_time(v_id, v_t_lo, v_b_lo);
+        CALL _encode_time(v_id, v_t_hi, v_b_hi);
       END WHILE;
       SET v_name = _time_name(v_t_lo, v_unit, v_dts),
           v_lo = DATE_FORMAT(v_t_lo, v_fmt),

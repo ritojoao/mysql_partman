@@ -152,6 +152,8 @@ internal helpers `_bound_to_time` / `_time_to_bound` convert in both directions 
 method, so the planner works in DATETIME (or BIGINT for id) regardless of method.
 `_decode_bounds` calls `_bound_to_time` once per partition into the session table `_partition_decoded`;
 `_bounds`, `_retention_apply` and `_maintain_core` read that table.
+Procedures convert one instant or one row value through `_encode_time` and `_decode_value`, which wrap
+`_time_to_bound` and `_value_to_time` for the table's configuration id (the place where a by-name encoder would go).
 
 Time boundaries are truncated like pg_partman does: year multiples to the year,
 month multiples to the month, week to Monday, day to midnight, hour, minute and second to

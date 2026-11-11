@@ -34,6 +34,7 @@ proc: BEGIN
   DECLARE v_dd VARCHAR(255);
   DECLARE v_dts VARCHAR(32);
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
+  DECLARE v_b_lo, v_b_hi VARCHAR(40);
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -123,9 +124,11 @@ proc: BEGIN
         END IF;
         -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
         -- in a TIMESTAMP zone): no partition is made for it
-        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+        CALL _encode_time(p_id, v_t_lo, v_b_lo);
+        CALL _encode_time(p_id, v_t_hi, v_b_hi);
+        IF v_b_lo <> v_b_hi THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
-                              _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
         END IF;
       ELSE

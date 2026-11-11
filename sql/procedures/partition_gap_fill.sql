@@ -34,6 +34,7 @@ BEGIN
   DECLARE v_dd VARCHAR(255);
   DECLARE v_dts VARCHAR(32);
   DECLARE v_t_lo, v_t_hi, v_t_next DATETIME;
+  DECLARE v_b_lo, v_b_hi VARCHAR(40);
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE v_locked BOOL DEFAULT FALSE;
@@ -93,8 +94,9 @@ BEGIN
     IF v_ptype = 'time' THEN
       -- Nothing to split when one interval reaches the upper bound, or when the first piece ends at the
       -- same bound as the partition (the rest would be zero-width: the hour skipped in spring)
-      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi
-         OR _time_to_bound(_time_add(v_t_lo, v_n, v_unit), v_pm, v_epoch, v_ctype) = _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+      CALL _encode_time(v_id, _time_add(v_t_lo, v_n, v_unit), v_b_lo);
+      CALL _encode_time(v_id, v_t_hi, v_b_hi);
+      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi OR v_b_lo = v_b_hi THEN
         ITERATE pos_loop;
       END IF;
       -- pieces: lower + j*n for j = 0.. while below the old upper bound
@@ -131,10 +133,12 @@ BEGIN
         IF v_ptype = 'time' THEN
           SET v_t_next = LEAST(_time_add(v_t_lo, (v_j + 1) * v_n, v_unit), v_t_hi);
           -- a zero-width piece (both ends give the same bound) is left out
-          IF _time_to_bound(_time_add(v_t_lo, v_j * v_n, v_unit), v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype) THEN
+          CALL _encode_time(v_id, _time_add(v_t_lo, v_j * v_n, v_unit), v_b_lo);
+          CALL _encode_time(v_id, v_t_next, v_b_hi);
+          IF v_b_lo <> v_b_hi THEN
             SET v_list = CONCAT(v_list, IF(v_list = '', '', ', '), 'PARTITION ',
                                 _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
-                                ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
+                                ' VALUES LESS THAN (', v_b_hi, ')',
                                 _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts), v_sn, v_dd));
             SET v_np = v_np + 1;
           END IF;

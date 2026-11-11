@@ -1,6 +1,6 @@
 # Design: time encoder and decoder by name
 
-Status: not implemented. This page records why, and the steps to get there.
+Status: not implemented (steps 1 to 3 are in, with no behaviour change). This page records why, and the steps to get there.
 
 pg_partman partitions a text or uuid control column by time when you name two functions: an encoder
 (timestamp to control value, used to write partition bounds) and a decoder (control value to timestamp, used to
@@ -93,6 +93,15 @@ Each step can ship alone and keeps every existing test passing.
 3. **Encode procedure.** Add `_encode_time(id, t, OUT txt)` wrapping `_time_to_bound` and switch the five
    encode files above to it. Also the inline copy at `_create_partition.sql` (779), replaced by a call to the
    decode procedure. Value decode: `_decode_value(id, val, OUT t)` for the three files in the second table.
+   Done in part, with no behaviour change: `_encode_time` and `_decode_value` wrap `_time_to_bound` and
+   `_value_to_time` for the method, epoch and control type in `part_config`, and refuse an unknown id like
+   `_decode_bounds`. Converted: `_create_until.sql` (126, 128), `_maintain_core.sql` (165, 178, 191, 193),
+   `partition_gap_fill.sql` (97, 134, 137), `show_partition_name.sql` (91), `partition_data_proc.sql` (461, 557,
+   617) and the uuid check in `_create_partition.sql` (627). Left for step 6 (dynamic SQL): `_create_partition.sql`
+   (512, 513, 544, 546), which run before the `part_config` row exists, so the id based procedures cannot read
+   the method (they need the row, or a variant that takes the method, once step 6 reads the function names from
+   the options); and the inline `STR_TO_DATE` check at `_create_partition.sql` (779), which runs per row of
+   `information_schema.PARTITIONS` inside one `SELECT`, so it cannot become a `CALL`.
 4. **Views.** Decide the view story (raw bounds for custom tables, or a stored cache). Either change the
    `partitions` and `status` output for custom tables and document it, or add a cache table. The cache is a
    layout change and goes in `sql/updates/` for the release it ships in.

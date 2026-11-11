@@ -78,6 +78,7 @@ BEGIN
   DECLARE v_npk INT;
   DECLARE v_pos, v_lower, v_upper JSON;
   DECLARE v_cmax, v_prev VARCHAR(64);
+  DECLARE v_cmax_t DATETIME;
   DECLARE v_in_txn, v_started, v_finished BOOL DEFAULT FALSE;
   DECLARE v_resume, v_method_given, v_exists, v_ok, v_from_start, v_out_done BOOL DEFAULT FALSE;
   DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
@@ -458,7 +459,8 @@ BEGIN
       -- the partitions for the batch, before its transaction: DDL commits
       IF v_cmax IS NOT NULL THEN
         IF v_ptype = 'time' THEN
-          CALL _create_until(v_id, 'time', _value_to_time(v_cmax, v_pm, v_epoch), NULL, TRUE);
+          CALL _decode_value(v_id, v_cmax, v_cmax_t);
+          CALL _create_until(v_id, 'time', v_cmax_t, NULL, TRUE);
         ELSE
           CALL _create_until(v_id, 'id', NULL, CAST(v_cmax AS SIGNED), TRUE);
         END IF;
@@ -554,7 +556,8 @@ BEGIN
         -- the partitions for the batch, before its transaction: DDL commits
         IF v_cmax IS NOT NULL THEN
           IF v_ptype = 'time' THEN
-            CALL _create_until(v_id, 'time', _value_to_time(v_cmax, v_pm, v_epoch), NULL, TRUE);
+            CALL _decode_value(v_id, v_cmax, v_cmax_t);
+            CALL _create_until(v_id, 'time', v_cmax_t, NULL, TRUE);
           ELSE
             CALL _create_until(v_id, 'id', NULL, CAST(v_cmax AS SIGNED), TRUE);
           END IF;
@@ -614,7 +617,8 @@ BEGIN
       END IF;
       SET v_prev = v_cmax;
       IF v_ptype = 'time' THEN
-        CALL _create_until(v_id, 'time', _value_to_time(v_cmax, v_pm, v_epoch), NULL, TRUE);
+        CALL _decode_value(v_id, v_cmax, v_cmax_t);
+        CALL _create_until(v_id, 'time', v_cmax_t, NULL, TRUE);
       ELSE
         CALL _create_until(v_id, 'id', NULL, CAST(v_cmax AS SIGNED), TRUE);
       END IF;

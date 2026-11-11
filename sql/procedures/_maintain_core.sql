@@ -34,6 +34,8 @@ proc: BEGIN
   DECLARE v_t_last, v_t_target, v_t_lo, v_t_hi, v_t_cut, v_t_ref DATETIME;
   DECLARE v_i_last, v_i_target, v_i_lo, v_i_max, v_i_cut BIGINT;
   DECLARE v_sn BIGINT;
+  DECLARE v_b_lo, v_b_hi VARCHAR(40);
+  DECLARE v_t_pmax DATETIME;
 
   DECLARE v_dd VARCHAR(255);
   DECLARE v_dts VARCHAR(32);
@@ -162,7 +164,7 @@ proc: BEGIN
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
-      SET v_t_ref = _value_to_time(CAST(@partman_max AS CHAR), v_pm, v_epoch);
+      CALL _decode_value(p_id, CAST(@partman_max AS CHAR), v_t_ref);
     END IF;
     IF v_t_ref IS NULL THEN
       SET v_t_target = v_t_last;
@@ -173,9 +175,10 @@ proc: BEGIN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
     END IF;
+    CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
-      IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= _value_to_time(v_pmax_max, v_pm, v_epoch))) THEN
+      IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
         LEAVE grow;
       END IF;
       IF v_k >= v_maxrun THEN
@@ -188,9 +191,11 @@ proc: BEGIN
       END IF;
       -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
       -- in a TIMESTAMP zone): no partition is made for it
-      IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+      CALL _encode_time(p_id, v_t_lo, v_b_lo);
+      CALL _encode_time(p_id, v_t_hi, v_b_hi);
+      IF v_b_lo <> v_b_hi THEN
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
-                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                            v_b_hi, ')',
                             _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
       END IF;
       SET v_k = v_k + 1;
