@@ -4,6 +4,20 @@ pg_partman upgrades with one `ALTER EXTENSION pg_partman UPDATE`. MySQL has no e
 mysql_partman ships a helper that does the same three steps: detect the installed version, apply the update
 scripts in order, reinstall the routines from the dist file.
 
+## Getting the files
+
+Each GitHub release attaches `mysql_partman-X.Y.Z.tar.gz`, which holds the dist file, `updates/`, `bin/` (this upgrade
+script included), `README.md`, `CHANGELOG.md` and `docs/`, plus the dist file on its own and `SHA256SUMS`. Check the
+download before you use it, in the directory that holds the files:
+
+```bash
+sha256sum -c SHA256SUMS            # on macOS: shasum -a 256 -c SHA256SUMS
+tar xzf mysql_partman-X.Y.Z.tar.gz && cd mysql_partman-X.Y.Z
+```
+
+The checksums are not signed: they catch a damaged or swapped download when `SHA256SUMS` comes from the release page of
+the same tag. See [release.md](release.md).
+
 ## One command
 
 ```bash

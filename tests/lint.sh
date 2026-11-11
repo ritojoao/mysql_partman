@@ -82,12 +82,13 @@ for f in "${FILES[@]}"; do
   done < <(grep -n -E "_fail\([[:space:]]*'partman:" "$f" || true)
 done
 
-# Rule: every update script has an "already applied" guard (a script that is only DO 0; has nothing to guard)
+# Rule: every update script refuses to run twice. bin/check-update-guard.sh strips the SQL comments and looks for the
+# real guard (SIGNAL ... 'partman: update P--V already applied' and the CALL _guard(); that runs it); a script that is
+# only DO 0; has nothing to guard.
 for u in updates/*.sql; do
   [[ -e "$u" ]] || continue
-  if grep -q -E '^DO 0;' "$u"; then continue; fi
-  if ! grep -q 'already applied' "$u"; then
-    fail "$u" 1 "update script has no 'already applied' guard"
+  if ! msg="$(bash bin/check-update-guard.sh "$u")"; then
+    fail "$u" 1 "update script has no 'already applied' guard outside comments (${msg#"$u": })"
   fi
 done
 

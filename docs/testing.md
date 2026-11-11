@@ -99,6 +99,16 @@ Rules:
   long-transaction pre-check, read-only server, event scheduler firing) are shell
   scripts in `tests/shell/` that emit TAP using `lib.sh`.
 
+## Test hooks
+
+`_load_check` can read the server load from the session variables `@partman_test_threads_running`,
+`@partman_test_history_length` and `@partman_test_applier_queue`, so that a test can force a pause. They work only
+while the setting `test_hooks` in `partman.part_settings` is `on`. The installer seeds it `off`, so on a real install
+a session with just `EXECUTE` cannot fake a low load; only an account that can write `part_settings` can turn it on.
+`tests/tap/reset.sql`, which `tests/run.sh` runs before every test file, sets it `on`. A test that sets the variables
+needs nothing more; a shell test that installs a fresh `partman` must run `UPDATE partman.part_settings SET value =
+'on' WHERE name = 'test_hooks'` itself (none does today). `_test_hooks_on()` is the one helper that reads the setting.
+
 ## Running
 
 ```bash
@@ -177,9 +187,9 @@ File names mirror pg_partman where the case is the same.
 | `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` (34) | M5, done |
 | `test-partition-data-stage.sql` (80) | `partition_data_proc` `method` `stage`: time and id partitions, stop and resume in phase out and in phase in, position JSON, other method and other staging table refused on resume, existing and custom staging table, triggers refused unless `allow_triggers`, composite key, duplicate key on copy back, refusals, uuid7 binary key refused | 0.8.0 |
 | `test-partition-data-analyze.sql` (29) | `partition_data_proc` option `analyze`: absent, false and 0 write no `analyze` row; true and 1 write one `ANALYZE TABLE` row after the last batch; invalid values and an unknown `dry_run` key refused; a run stopped by `batches` writes none, the resumed run that finishes writes one; pmax drain with both methods | 0.9.0 |
-| `test-partition-data-throttle.sql` (53) | `partition_data_proc` options `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait`: limits far above the load change nothing; the server value is replaced by the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` (read by `_load_check`) to force a pause: after `max_wait` seconds the call returns with no row moved, the position and the `paused:` log row kept, and a later call resumes and finishes; `max_wait` 0 does not sleep; history length, applier queue and pmax drain; invalid values and `max_wait` alone refused | 0.9.0 |
+| `test-partition-data-throttle.sql` (53) | `partition_data_proc` options `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait`: limits far above the load change nothing; while the setting `test_hooks` is `on` (`tests/tap/reset.sql` turns it on before every test file; the installer seeds it `off`) the server value is replaced by the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` (read by `_load_check`) to force a pause: after `max_wait` seconds the call returns with no row moved, the position and the `paused:` log row kept, and a later call resumes and finishes; `max_wait` 0 does not sleep; history length, applier queue and pmax drain; invalid values and `max_wait` alone refused | 0.9.0 |
 | `test-undo-partition-throttle.sql` (39) | the same four options in `undo_partition_proc`: limits far above the load change nothing; forced pause with `max_wait` 0 (and 1 after a first batch) moves no row, keeps the undo marker and logs `paused:`; a later call finishes, one case per limit; invalid values and `max_wait` alone refused | 0.9.0 |
-| `test-throttle.sql` (71) | the external throttle flag: `throttle_set`, `throttle_clear`, `throttle_status`, validation, an expired row counts as off, `_load_check` reads the flag whatever limits are given, and `partition_data_proc` and `undo_partition_proc` pause with the flag on (`max_wait` 0 and 1), log `paused: throttled: ...`, and resume once it is cleared |
+| `test-throttle.sql` (75) | the external throttle flag: `throttle_set`, `throttle_clear`, `throttle_status`, validation, an expired row counts as off, `_load_check` reads the flag whatever limits are given, and `partition_data_proc` and `undo_partition_proc` pause with the flag on (`max_wait` 0 and 1), log `paused: throttled: ...`, and resume once it is cleared; with the setting `test_hooks` off the `@partman_test_*` variables are ignored and with it on they are honoured again (4 assertions) |
 | `test-partition-data-interval.sql` (64) | `partition_data_proc` option `batch_interval`: one day per call in ASC and DESC with an empty day skipped (counts per partition, position, batches logged), an id table, `delete_source`, refusals (no source table, `method` `stage`, invalid value, `batch_size`, epoch control column), a run resumed in the other mode refused, default still moves by rows | 0.9.0 |
 | `test-partition-data-names.sql` (30) | `partition_data_proc` `method` `stage` with awkward names: the same table name in two schemas drained side by side, a table name with a dot, a 64-character table name (staging name cut to 64), ordinary name keeps `<table>_pmax_stage` | 0.9.0 |
 | `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |

@@ -42,14 +42,15 @@ if [[ $FINAL -eq 1 ]]; then
   fi
 fi
 
-# Update script and its guard
+# Update script and its guard (bin/check-update-guard.sh)
 UPD="updates/mysql_partman--$P--$V.sql"
 if [[ -f "$UPD" ]]; then
   ok "$UPD exists"
-  if grep -Fq "$P--$V already applied" "$UPD"; then
-    ok "$UPD has the 'already applied' guard for $P--$V"
+  # Comments are stripped first, so a comment that names the guard does not count; a DO 0; placeholder passes.
+  if GUARD_MSG="$(bash bin/check-update-guard.sh "$UPD")"; then
+    ok "$UPD has the 'already applied' guard for $P--$V (or is a DO 0; placeholder)"
   else
-    fail "$UPD has no 'already applied' guard naming $P--$V"
+    fail "$GUARD_MSG"
   fi
 else
   fail "$UPD is missing"

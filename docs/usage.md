@@ -14,7 +14,9 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-Upgrading from 0.8.0: no table layout change; apply `updates/mysql_partman--0.8.0--0.9.0.sql` (a column comment only), then install the file over the old one.
+The install file is `dist/mysql_partman--X.Y.Z.sql` in a clone, or attached to each GitHub release on its own; the release also carries `mysql_partman-X.Y.Z.tar.gz` (dist file, `updates/`, `bin/`, `docs/`) and `SHA256SUMS` to verify them with `sha256sum -c SHA256SUMS` (see [upgrading.md](upgrading.md)).
+
+Upgrading from 0.8.0: apply `updates/mysql_partman--0.8.0--0.9.0.sql` (a column comment, the table `part_throttle`, the setting `test_hooks` and the index `ix_config_run` on `part_log`; it refuses to run twice), then install the file over the old one.
 
 Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
@@ -268,7 +270,7 @@ All per table, in `partman.part_config`:
 | `analyze_new_partition` | `NULL` | 1 or 0 overrides the `analyze` setting for this table |
 
 Global settings are in `partman.part_settings`: `maintenance_wait`, `analyze` (`off`),
-`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything) and `default_premake`.
+`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything), `default_premake` and `test_hooks` (`off`; tests only, see [testing.md](testing.md)).
 
 ### Monitoring
 

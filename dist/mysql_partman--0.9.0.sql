@@ -107,7 +107,10 @@ CREATE TABLE IF NOT EXISTS part_log (
   run_id       BIGINT UNSIGNED NULL COMMENT 'maintenance run that wrote the row',
   KEY ix_logged_at (logged_at),
   KEY ix_table (table_schema, table_name, logged_at),
-  KEY ix_run (run_id)
+  KEY ix_run (run_id),
+  -- The status view looks up rows by config_id: the latest run_id of a table, and its rows of one status in the last
+  -- 24 hours. config_id and run_id give the latest run; status and logged_at make the 24 hour counts covering.
+  KEY ix_config_run (config_id, run_id, status, logged_at)
 ) ENGINE = InnoDB;
 CREATE TABLE IF NOT EXISTS part_settings (
   name        VARCHAR(64)  NOT NULL PRIMARY KEY,
@@ -120,7 +123,8 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('analyze',            'off', 'on = ANALYZE TABLE after maintenance changes a table'),
   ('skip_read_only',     'on',  'on = maintenance does nothing while the server is read only'),
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
-  ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given');
+  ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given'),
+  ('test_hooks',         'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only');
 
 -- The external throttle flag: one row = on, no row = off, an expired row (expires_at <= UTC_TIMESTAMP()) = off.
 -- id is always 1: throttle_set writes that row, and the CHECK keeps a hand-made insert to it too. set_at and
@@ -414,6 +418,18 @@ CREATE FUNCTION _spirit_cmd(p_schema VARCHAR(64), p_table VARCHAR(64), p_clause 
   DETERMINISTIC NO SQL
 RETURN CONCAT('spirit --host=''<host:port>'' --username=''<user>'' --password=''<password>'' --database=',
               _shell_quote(p_schema), ' --table=', _shell_quote(p_table), ' --alter=', _shell_quote(p_clause))$$
+
+DELIMITER ;
+DROP FUNCTION IF EXISTS _test_hooks_on;
+
+DELIMITER $$
+
+-- 1 when the setting test_hooks is 'on', else 0 (also when the row is missing). The test hooks, session variables named
+-- @partman_test_*, are honoured only while it is on (see _load_check). Only an account that can write partman.part_settings
+-- can turn it on; a session with just EXECUTE cannot, so it cannot fake a server load. The installer seeds it as 'off'.
+CREATE FUNCTION _test_hooks_on() RETURNS TINYINT(1)
+  READS SQL DATA
+RETURN COALESCE(LOWER(_setting('test_hooks')) = 'on', 0)$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _text_format;
@@ -2157,22 +2173,26 @@ DELIMITER $$
 -- COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats (Group
 -- Replication, InnoDB Cluster): MySQL only, read with dynamic SQL so that MariaDB never parses the table name. On
 -- MariaDB it is not read; on a MySQL server without Group Replication the table is empty and MAX is NULL.
--- Test hooks: when the session variable @partman_test_threads_running, @partman_test_history_length or
--- @partman_test_applier_queue is not NULL, it replaces the value read from the server.
+-- Test hooks: while the setting test_hooks is 'on' (_test_hooks_on; off by default, writable only by an administrator
+-- of partman) and the session variable @partman_test_threads_running, @partman_test_history_length or
+-- @partman_test_applier_queue is not NULL, it replaces the value read from the server. With the setting off the
+-- variables are ignored.
 CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, OUT p_reason VARCHAR(255))
 BEGIN
   DECLARE v_threads, v_hist, v_applier BIGINT;
   DECLARE v_flag VARCHAR(255);
+  DECLARE v_hooks TINYINT(1) DEFAULT 0;
   -- an unreadable value stays NULL: not exceeded
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
 
   SET p_reason = NULL;
+  SET v_hooks = _test_hooks_on();
   SET v_flag = _throttle_reason();
   IF v_flag IS NOT NULL THEN
     SET p_reason = CONCAT('throttled: ', LEFT(v_flag, 200));
   END IF;
   IF p_reason IS NULL AND p_max_threads IS NOT NULL THEN
-    IF @partman_test_threads_running IS NOT NULL THEN
+    IF v_hooks = 1 AND @partman_test_threads_running IS NOT NULL THEN
       SET v_threads = @partman_test_threads_running;
     ELSE
       SET @partman_lc = NULL;
@@ -2189,7 +2209,7 @@ BEGIN
     END IF;
   END IF;
   IF p_reason IS NULL AND p_max_history IS NOT NULL THEN
-    IF @partman_test_history_length IS NOT NULL THEN
+    IF v_hooks = 1 AND @partman_test_history_length IS NOT NULL THEN
       SET v_hist = @partman_test_history_length;
     ELSE
       SELECT `COUNT` INTO v_hist FROM information_schema.INNODB_METRICS WHERE `NAME` = 'trx_rseg_history_len';
@@ -2199,7 +2219,7 @@ BEGIN
     END IF;
   END IF;
   IF p_reason IS NULL AND p_max_applier IS NOT NULL THEN
-    IF @partman_test_applier_queue IS NOT NULL THEN
+    IF v_hooks = 1 AND @partman_test_applier_queue IS NOT NULL THEN
       SET v_applier = @partman_test_applier_queue;
     ELSEIF _server_flavor() <> 'mariadb' THEN
       SET @partman_lc = NULL;

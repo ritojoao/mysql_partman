@@ -18,6 +18,8 @@ jobs:
         run: bin/release-check.sh --final
       - name: Build
         run: ./build.sh
+      - name: Pack the release bundle
+        run: bin/make-release-bundle.sh "${GITHUB_REF_NAME#v}" release-assets
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -29,5 +31,6 @@ jobs:
             found { print }
           ' CHANGELOG.md > release-notes.md
           test -s release-notes.md
-          gh release create "$GITHUB_REF_NAME" dist/mysql_partman--*.sql \
+          gh release create "$GITHUB_REF_NAME" \
+            "release-assets/mysql_partman-$V.tar.gz" "release-assets/mysql_partman--$V.sql" release-assets/SHA256SUMS \
             --title "$GITHUB_REF_NAME" --notes-file release-notes.md

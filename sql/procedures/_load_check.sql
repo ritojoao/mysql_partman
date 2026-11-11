@@ -13,22 +13,26 @@ DELIMITER $$
 -- COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats (Group
 -- Replication, InnoDB Cluster): MySQL only, read with dynamic SQL so that MariaDB never parses the table name. On
 -- MariaDB it is not read; on a MySQL server without Group Replication the table is empty and MAX is NULL.
--- Test hooks: when the session variable @partman_test_threads_running, @partman_test_history_length or
--- @partman_test_applier_queue is not NULL, it replaces the value read from the server.
+-- Test hooks: while the setting test_hooks is 'on' (_test_hooks_on; off by default, writable only by an administrator
+-- of partman) and the session variable @partman_test_threads_running, @partman_test_history_length or
+-- @partman_test_applier_queue is not NULL, it replaces the value read from the server. With the setting off the
+-- variables are ignored.
 CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, OUT p_reason VARCHAR(255))
 BEGIN
   DECLARE v_threads, v_hist, v_applier BIGINT;
   DECLARE v_flag VARCHAR(255);
+  DECLARE v_hooks TINYINT(1) DEFAULT 0;
   -- an unreadable value stays NULL: not exceeded
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
 
   SET p_reason = NULL;
+  SET v_hooks = _test_hooks_on();
   SET v_flag = _throttle_reason();
   IF v_flag IS NOT NULL THEN
     SET p_reason = CONCAT('throttled: ', LEFT(v_flag, 200));
   END IF;
   IF p_reason IS NULL AND p_max_threads IS NOT NULL THEN
-    IF @partman_test_threads_running IS NOT NULL THEN
+    IF v_hooks = 1 AND @partman_test_threads_running IS NOT NULL THEN
       SET v_threads = @partman_test_threads_running;
     ELSE
       SET @partman_lc = NULL;
@@ -45,7 +49,7 @@ BEGIN
     END IF;
   END IF;
   IF p_reason IS NULL AND p_max_history IS NOT NULL THEN
-    IF @partman_test_history_length IS NOT NULL THEN
+    IF v_hooks = 1 AND @partman_test_history_length IS NOT NULL THEN
       SET v_hist = @partman_test_history_length;
     ELSE
       SELECT `COUNT` INTO v_hist FROM information_schema.INNODB_METRICS WHERE `NAME` = 'trx_rseg_history_len';
@@ -55,7 +59,7 @@ BEGIN
     END IF;
   END IF;
   IF p_reason IS NULL AND p_max_applier IS NOT NULL THEN
-    IF @partman_test_applier_queue IS NOT NULL THEN
+    IF v_hooks = 1 AND @partman_test_applier_queue IS NOT NULL THEN
       SET v_applier = @partman_test_applier_queue;
     ELSEIF _server_flavor() <> 'mariadb' THEN
       SET @partman_lc = NULL;

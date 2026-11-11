@@ -3,7 +3,7 @@
 -- The flag is read before every batch, whatever limit options are given; without max_wait the pause lasts up to 60
 -- seconds, as for a load limit, so the tests that pause pass max_wait 0 or 1. The expiry is tested with a row written
 -- in the past: tap.set_now freezes the session clock, so waiting for it would never end.
-CALL tap.plan(71);
+CALL tap.plan(75);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 SET @partman_test_threads_running = NULL;
@@ -148,6 +148,21 @@ CALL partman.throttle_clear();
 CALL tap.lives_ok('CALL partman.undo_partition_proc(''t.u_t'', ''t.u_t_plain'', ''{"batch_size": 2}'')', 'undo: resume with the flag cleared');
 CALL tap.query_is('SELECT COUNT(*) FROM t.u_t_plain', '6', 'undo: all rows moved');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name = ''u_t''', '0', 'undo: part_config row deleted');
+
+-- the test hooks only work while the setting test_hooks is on (tests/tap/reset.sql turns it on); the flag is clear here
+UPDATE partman.part_settings SET value = 'off' WHERE name = 'test_hooks';
+CALL tap.query_is('SELECT partman._test_hooks_on()', '0', 'hooks: setting off');
+SET @partman_test_threads_running = 100;
+CALL partman._load_check(50, NULL, NULL, @r);
+CALL tap.query_is('SELECT COALESCE(@r, ''null'')', 'null', 'hooks: threads_running variable ignored while off');
+SET @partman_test_applier_queue = 900;
+CALL partman._load_check(NULL, NULL, 500, @r);
+CALL tap.query_is('SELECT COALESCE(@r, ''null'')', 'null', 'hooks: applier_queue variable ignored while off');
+UPDATE partman.part_settings SET value = 'on' WHERE name = 'test_hooks';
+CALL partman._load_check(50, NULL, NULL, @r);
+CALL tap.query_is('SELECT COALESCE(@r, ''null'')', 'Threads_running 100 > 50', 'hooks: honoured again once the setting is on');
+SET @partman_test_threads_running = NULL;
+SET @partman_test_applier_queue = NULL;
 
 CALL partman.throttle_clear();
 CALL tap.finish();

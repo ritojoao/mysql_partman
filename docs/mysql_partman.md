@@ -1097,6 +1097,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | `skip_read_only` | `on` | do nothing on read-only servers and on Group Replication members that are not PRIMARY |
 | `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
 | `default_premake` | `4` | |
+| `test_hooks` | `off` | `on` makes `_load_check` honour the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` in place of the server load; for the test suite only (0.9.0). With `off` the variables are ignored, so a session that only has `EXECUTE` cannot fake a low load to get past a throttle limit. Only an account that can write `part_settings` can turn it on; leave it `off` in production |
 
 ### part_throttle
 

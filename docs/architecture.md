@@ -110,6 +110,7 @@ Global key/value defaults, the counterpart of the `pg_partman_bgw.*` GUCs.
 | `skip_read_only` | `on` | do nothing when the server is read-only |
 | `log_retention_days` | `90` | `part_log` rows older than this are purged by maintenance |
 | `default_premake` | `4` | used when `premake` is NULL at creation |
+| `test_hooks` | `off` | `on` = `_load_check` honours the `@partman_test_*` session variables (tests only); read by `_test_hooks_on()` |
 
 The event interval is changed with `ALTER EVENT partman.run_maintenance_event ON SCHEDULE ...`.
 

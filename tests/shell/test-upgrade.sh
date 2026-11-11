@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upgrades: 0.2.0 -> 0.3.0 (guard, data kept, layout), 0.3.0 -> 0.4.0 (no table change), 0.4.0 -> 0.5.0
 # (partition_method, epoch, has_pmax, time_zone), 0.5.0 -> 0.6.0 (undo and partition_data markers), 0.6.0 -> 0.7.0
-# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), 0.8.0 -> 0.9.0 (a column comment), and the chain 0.2.0 -> 0.9.0.
+# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), 0.8.0 -> 0.9.0 (a column comment, an index), and the chain 0.2.0 -> 0.9.0.
 # The upgraded layout must equal a fresh install of the same version.
 # Drops and reinstalls schema partman; leaves a fresh install of the current version.
 # Usage: test-upgrade.sh <container>   (PW in the environment)
@@ -230,7 +230,7 @@ out=$(sql < "$UPD78" 2>&1) && pass "update 0.7.0--0.8.0 twice is harmless" || fa
 snapshot cols_chain_080
 same_layout "0.8.0 layout equals the 0.7.0 layout" cols_chain_070 cols_chain_080
 
-# 0.8.0 -> 0.9.0 (comment of part_log.action only), still on the chain database
+# 0.8.0 -> 0.9.0 (comment of part_log.action, index ix_config_run), still on the chain database
 cfg080=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
 log080=$(q "SELECT COUNT(*) FROM partman.part_log")
 parts_before=$(parts t up)
@@ -243,10 +243,12 @@ eq "status view works on $VERSION" "$(q "SELECT CONCAT(table_name, ' ', partitio
 do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
 eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
-out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 twice is harmless" || fail "update 0.8.0--0.9.0 twice is harmless" "$out"
+out=$(sql < "$UPD89" 2>&1); rc=$?
+if (( rc != 0 )); then has "update 0.8.0--0.9.0 twice is refused" "$out" "partman: update 0.8.0--0.9.0 already applied"
+else fail "update 0.8.0--0.9.0 twice is refused" "$out"; fi
 snapshot cols_chain_090
-eq "$VERSION layout differs from 0.8.0 only in the comment of part_log.action" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
-   UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name = 'action')")" "0"
+eq "$VERSION layout differs from 0.8.0 only in the comment of part_log.action and the index ix_config_run" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
+   UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name IN ('action', 'ix_config_run'))")" "0"
 
 q "DROP DATABASE partman"
 out=$(sql < "$FIX5" 2>&1) && pass "fresh 0.5.0 install" || fail "fresh 0.5.0 install" "$out"
