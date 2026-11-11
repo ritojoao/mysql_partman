@@ -16,7 +16,7 @@ INSERT INTO t.src VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60);
 -- limits far above any real load: the run completes as without them
 CREATE TABLE t.n_ok (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
 CALL partman.create_partition('t.n_ok', 'id', '4', '{"premake": 1}');
-CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_ok'', ''t.src'', ''{"batch_size": 2, "max_threads_running": 100000, "max_history_length": 1000000000000}'')', 'ok: copy with both limits');
+CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_ok'', ''t.src'', ''{"batch_size": 2, "max_threads_running": 100000, "max_history_length": 2000000000}'')', 'ok: copy with both limits');
 CALL tap.query_is('SELECT COUNT(*) FROM t.n_ok', '6', 'ok: all rows copied');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''n_ok'' AND action = ''partition_data'' AND message = ''done: 6 rows''', '1', 'ok: done logged');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''n_ok'' AND message LIKE ''paused:%''', '0', 'ok: no pause logged');
@@ -64,7 +64,7 @@ CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_h'', ''t.src'', ''{"ma
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''n_h'' AND message = ''paused: history list length 500 > 100 for 0 s, run stopped''', '1', 'history: logged');
 CALL tap.query_is('SELECT COUNT(*) FROM t.n_h', '0', 'history: no row moved');
 SET @partman_test_history_length = NULL;
-CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_h'', ''t.src'', ''{"max_history_length": 1000000000000}'')', 'history: resume');
+CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_h'', ''t.src'', ''{"max_history_length": 2000000000}'')', 'history: resume');
 CALL tap.query_is('SELECT COUNT(*) FROM t.n_h', '6', 'history: all rows copied');
 
 -- pmax drain: rows 100 to 105 wait in pmax
@@ -86,8 +86,8 @@ CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": -5}'')', '^partman: option max_threads_running must be an integer from 1 to 2147483647 or null$', 'invalid: max_threads_running negative');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": "5"}'')', '^partman: option max_threads_running must be an integer from 1 to 2147483647 or null$', 'invalid: max_threads_running string');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": 1.5}'')', '^partman: option max_threads_running must be an integer from 1 to 2147483647 or null$', 'invalid: max_threads_running fraction');
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_history_length": 0}'')', '^partman: option max_history_length must be an integer from 1 to 9223372036854775807 or null$', 'invalid: max_history_length 0');
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_history_length": -1}'')', '^partman: option max_history_length must be an integer from 1 to 9223372036854775807 or null$', 'invalid: max_history_length negative');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_history_length": 0}'')', '^partman: option max_history_length must be an integer from 1 to 2147483647 or null$', 'invalid: max_history_length 0');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_history_length": -1}'')', '^partman: option max_history_length must be an integer from 1 to 2147483647 or null$', 'invalid: max_history_length negative');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": 5, "max_wait": -1}'')', '^partman: option max_wait must be an integer from 0 to 86400$', 'invalid: max_wait negative');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": 5, "max_wait": 1.5}'')', '^partman: option max_wait must be an integer from 0 to 86400$', 'invalid: max_wait fraction');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running or max_history_length$', 'max_wait alone is refused');

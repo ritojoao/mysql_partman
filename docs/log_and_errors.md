@@ -281,7 +281,7 @@ can still stop one table with `partition boundary is past the supported DATETIME
 | `option stage_table needs a pmax drain with option method stage` | `stage_table` given without `method: stage`, or with a source table | add `method: stage`, or drop the option |
 | `option analyze must be true, false, 1 or 0` | option `analyze` has another value | pass `true`, `false`, `1` or `0` |
 | `option max_threads_running must be an integer from 1 to 2147483647 or null` | option `max_threads_running` is zero, negative, or not an integer | pass a positive integer, or null |
-| `option max_history_length must be an integer from 1 to 9223372036854775807 or null` | option `max_history_length` is zero, negative, or not an integer | pass a positive integer, or null |
+| `option max_history_length must be an integer from 1 to 2147483647 or null` | option `max_history_length` is zero, negative, or not an integer | pass a positive integer, or null |
 | `option max_wait must be an integer from 0 to 86400` | option `max_wait` is negative, above a day, or not an integer | pass seconds from 0 to 86400 |
 | `option max_wait needs option max_threads_running or max_history_length` | `max_wait` given without a load limit | add a limit, or drop `max_wait` |
 | `option batch_interval needs a source table` | `batch_interval` given for a pmax drain | give a source table, or drop the option |

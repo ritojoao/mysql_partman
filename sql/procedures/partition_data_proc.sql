@@ -130,7 +130,7 @@ BEGIN
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_analyze);
   CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
   CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
-  CALL _option_int(p_options, 'max_history_length', NULL, 1, 9223372036854775807, TRUE, v_max_hist);
+  CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
   SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL);
   IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
