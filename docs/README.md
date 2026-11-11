@@ -17,6 +17,7 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [scope.md](scope.md): what is in, what is out, and the roadmap.
 - [pg_partman_comparison.md](pg_partman_comparison.md): map from pg_partman to mysql_partman.
 - [parity.md](parity.md): item-by-item gap matrix against pg_partman.
+- [api_stability.md](api_stability.md): public API, internal objects and the change policy.
 
 ## Operations
 

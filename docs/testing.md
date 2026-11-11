@@ -252,6 +252,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-dry-run-commands.sh` (14) | the printed command lines parse back in a real shell to the original arguments | 0.7.0 |
 | `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
 | `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
+| `test-api-surface.sql` (29) | snapshot of the public API: routine names, parameter names and modes, view and table columns; internal `_` routines are not checked | 0.9.0 |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |

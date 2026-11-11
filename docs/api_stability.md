@@ -1,0 +1,74 @@
+# API stability
+
+mysql_partman is installed into the schema `partman`. This page says which parts of that schema are the public API,
+which are internal, and how each may change. `tests/test-api-surface.sql` checks the public surface listed here.
+
+## Public
+
+- Routines in `partman` whose name does not start with an underscore: their names, the names and the order of
+  their parameters, and the parameter modes (`IN`, `OUT`). Data types and lengths are not part of the check.
+- The option keys accepted in the JSON `p_options` arguments (`create_partition`, `partition_data_proc`,
+  `undo_partition_proc`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
+- The views `partman.partitions` and `partman.status` and their columns, in order.
+- The columns of the tables `partman.part_config`, `partman.part_log` and `partman.part_settings`, in order, and
+  the setting names in `part_settings`.
+- The columns of the result sets and of `partman.partman_result` that the routines document.
+- The prefix `partman: ` of every error message raised by the routines.
+
+## Internal
+
+- Routines whose name starts with an underscore. Their number, names and parameters may change in any release.
+- Staging and archive tables the routines create, and the temporary tables other than `partman_result`.
+- The wording of messages in `part_log` and of text after the `partman: ` prefix. Match the prefix, not the rest.
+- The `partman.run_maintenance_event` event definition other than its name.
+
+## Rules
+
+Before 1.0.0, a public change may land in a minor release. Every such change is listed in
+[CHANGELOG.md](../CHANGELOG.md) and is covered by an update script in `updates/`.
+
+From 1.0.0, a public change that removes or renames an object, changes the name, mode or order of a parameter, or
+removes or reorders a column happens only in a major release. New routines, new optional keys, new views and new
+trailing columns can come in a minor release. `tests/test-api-surface.sql` guards this: it fails when the public
+surface differs from its snapshot. An intended change updates the test in the same commit.
+
+## Public routines
+
+Parameters are listed as `MODE name` in declaration order. The list is the one asserted by the test.
+
+| Routine | Parameters | Purpose |
+| --- | --- | --- |
+| `check_default` | `IN p_exact_count` | Managed tables that have rows in pmax. |
+| `check_unique` | `IN p_table` | Every PRIMARY and UNIQUE key of a managed table and what partitioning means for it. |
+| `config_cleanup` | `IN p_table` | Stop managing a table: delete its `part_config` row, leave the table and its data. |
+| `create_parent` | `IN p_table, IN p_column, IN p_type, IN p_interval, IN p_premake` | Put a table under management (short form of `create_partition`). |
+| `create_partition` | `IN p_table, IN p_control, IN p_interval, IN p_options` | Put a table under management, with options. |
+| `create_partition_id` | `IN p_table, IN p_until` | Create every partition of an id table up to the one that holds a value. |
+| `create_partition_time` | `IN p_table, IN p_until` | Create every partition of a time table up to the one that holds a timestamp. |
+| `drop_partition_id` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to an id table, without changing `part_config`. |
+| `drop_partition_time` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to a time table, without changing `part_config`. |
+| `dump_partitioned_table_definition` | `IN p_table` | Print the statements that recreate the partitioning of a managed table elsewhere. |
+| `partition_data_proc` | `IN p_table, IN p_source_table, IN p_options` | Move rows into a managed table in batches, one transaction per batch. |
+| `partition_gap_fill` | `IN p_table, IN p_dry_run` | Split partitions that span more than one interval into interval-sized partitions. |
+| `run_analyze` | `IN p_table` | `ANALYZE TABLE` on one managed table, or on all of them when NULL. |
+| `run_maintenance` | (none) | Maintain every table with `automatic_maintenance = 1`. |
+| `run_maintenance_proc` | `IN p_wait, IN p_analyze` | Same work as `run_maintenance()`, with the wait and analyze arguments. |
+| `run_maintenance_table` | `IN p_table, IN p_analyze, IN p_dry_run` | Maintain one table, or every automatic table when NULL. |
+| `show_partition_info` | `IN p_table, IN p_partition` | The `show_partitions` row for one partition. |
+| `show_partition_name` | `IN p_table, IN p_value` | The partition that holds a value, or that would hold it by the naming rule. |
+| `show_partitions` | `IN p_table, IN p_order` | One row per partition of a managed table, pmax included. |
+| `undo_partition` | `IN p_table, IN p_keep_config` | Take the partitioning off a managed table in one blocking copy. |
+| `undo_partition_proc` | `IN p_table, IN p_target_table, IN p_options` | Take the partitioning off a managed table in batches. |
+| `version` | (none) | Installed version. |
+
+## Public views
+
+| View | Columns |
+| --- | --- |
+| `partitions` | `table_schema`, `table_name`, `position`, `partition_name`, `lower_bound`, `upper_bound`, `table_rows`, `data_bytes`, `index_bytes`, `is_pmax` |
+| `status` | `table_schema`, `table_name`, `partitions`, `premade`, `premake`, `pmax_rows_estimate`, `oldest_partition`, `newest_partition`, `maintenance_last_run`, `seconds_since_last_run`, `last_status`, `errors_24h`, `alerts_24h`, `partitions_left` |
+
+## Public tables
+
+The column lists of `part_config`, `part_log` and `part_settings` are in `tests/test-api-surface.sql` and in the
+reference, [mysql_partman.md](mysql_partman.md).
