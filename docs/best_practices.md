@@ -112,6 +112,11 @@ mysql_partman: `lock_wait_timeout` 5 s, `lock_retries`, `long_trx_threshold`,
 - Do ADD and DROP in separate statements. If one fails the other still happens,
   and the log shows exactly which.
 - Never drop the newest partition, whatever the retention arithmetic says.
+- Very large partitions (tens of GB and up): the unlink of the `.ibd` file runs inside
+  the DDL, on the primary and again on every replica. Keep `retention_keep_table = 1`
+  so the managed table only holds its lock for the exchange, and drop the archive
+  table off peak. Smaller intervals give smaller files. See
+  [design_large_drop.md](design_large_drop.md).
 
 mysql_partman: `retention`, `retention_keep_table`, `retention_schema`,
 `bin/dump_partition.sh`.
@@ -123,8 +128,10 @@ mysql_partman: `retention`, `retention_keep_table`, `retention_schema`,
   the new primary (or schedule externally against the writer endpoint).
 - A partition ALTER blocked by a long query on a replica stalls the applier.
   The same metadata lock caution applies there.
-- `DROP PARTITION` of a large partition is cheap on the primary and on replicas;
-  a batched `DELETE` is not. This is the main reason to partition for retention.
+- `DROP PARTITION` costs about the same on the primary and on each replica, and far
+  less than a batched `DELETE` of the same rows. This is the main reason to partition
+  for retention. For very large files the unlink still stalls the applier for its
+  duration; see the retention section above.
 
 mysql_partman: read-only check at the start of every run.
 
