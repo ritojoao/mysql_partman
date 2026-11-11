@@ -25,16 +25,26 @@ mkdir -p "$ROOT/dist"
 
 emit() { cat "$1"; }
 
+# Files of one directory in byte order, by glob: no dependency on ls, which some shells wrap or alias.
+emit_dir() {
+  local dir="$1" pattern="$2" f
+  local LC_ALL=C
+  for f in "$dir"/$pattern; do
+    [[ -e "$f" ]] || continue
+    emit "$f"
+  done
+}
+
 {
   emit "$ROOT/sql/header.sql"
   emit "$ROOT/sql/tables/part_config.sql"
   emit "$ROOT/sql/guards.sql"
   for t in part_log part_settings; do emit "$ROOT/sql/tables/$t.sql"; done
-  for f in $(cd "$ROOT/sql/functions" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/functions/$f"; done
-  for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls _*.sql 2>/dev/null | sort); do emit "$ROOT/sql/procedures/$f"; done
-  for f in $(cd "$ROOT/sql/procedures" && LC_ALL=C ls [!_]*.sql | sort); do emit "$ROOT/sql/procedures/$f"; done
-  for f in $(cd "$ROOT/sql/views" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/views/$f"; done
-  for f in $(cd "$ROOT/sql/events" && LC_ALL=C ls *.sql | sort); do emit "$ROOT/sql/events/$f"; done
+  emit_dir "$ROOT/sql/functions" '*.sql'
+  emit_dir "$ROOT/sql/procedures" '_*.sql'
+  emit_dir "$ROOT/sql/procedures" '[!_]*.sql'
+  emit_dir "$ROOT/sql/views" '*.sql'
+  emit_dir "$ROOT/sql/events" '*.sql'
 } > "$OUT.tmp"
 
 if [[ -n "$DEFINER" ]]; then

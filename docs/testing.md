@@ -198,6 +198,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-long-trx.sh` | pre-check skips the table | M2 |
 | `shell/test-concurrent-run.sh` | second run skips | M1 |
 | `shell/test-concurrent-data.sh` (9) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released | M5, done |
+| `shell/test-stage-concurrent.sh` (8) | the stage drain of `pmax` runs while a second session inserts single rows: no row lost or duplicated, staging table dropped, late rows left in `pmax` are drained by one more call, no `error` in `part_log` | 0.8.0 |
 | `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | M5, done |
 | `test-long-statement.sql` (8) | statements over 64 KB are logged and executed (`LONGTEXT`) | M5, done |
 | `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
