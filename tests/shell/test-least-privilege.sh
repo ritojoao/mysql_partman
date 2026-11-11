@@ -153,9 +153,9 @@ eq "drop_partition_time archived the five expired partitions" \
 ps_on=$(q "SELECT @@performance_schema")
 q "UPDATE partman.part_config SET long_trx_threshold = 2, lock_wait_timeout = 1, lock_retries = 0 WHERE table_name = 'ev'"
 if [[ "$ps_on" == "1" ]]; then
-  q "BEGIN; SELECT COUNT(*) FROM t.ev; DO SLEEP(9); COMMIT;" >/dev/null 2>&1 &
+  q "BEGIN; SELECT COUNT(*) FROM t.ev; DO SLEEP(14); COMMIT;" >/dev/null 2>&1 &
   holder=$!
-  sleep 3
+  sleep 6
   app '2026-11-20 12:00:00' "CALL partman.run_maintenance_table('t.ev', NULL, FALSE)" >/dev/null
   eq "old transaction seen through PROCESS and performance_schema: table skipped" \
     "$(q "SELECT COUNT(*) FROM partman.part_log WHERE table_name = 'ev' AND status = 'skipped'")" "1"
