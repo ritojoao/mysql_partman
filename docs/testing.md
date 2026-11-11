@@ -223,6 +223,7 @@ File names mirror pg_partman where the case is the same.
 | `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
 | `test-create-partition-options.sql` | every option key and its validation | M2 |
 | `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
+| `test-scale-many-tables.sql` (41) | one `run_maintenance` over 60 managed tables (40 daily, 20 id): partition counts per table by aggregated queries, premake after five days, one `run_id` for all 60, no error or alert, the `status` view, idempotent second run, retention on 10 tables after thirty days, one table dropped behind partman's back logged as an error while the other 59 are maintained | 0.9.0 |
 | `test-generated-column.sql` (38) | control column is a `STORED` generated column (`DATE` from a `DATETIME`, `INT` from an expression): create_parent, premake, rows per partition, retention by drop and by exchange; nullable and outside-the-primary-key refusals | gap vs pg_partman |
 | `test-mixed-case-names.sql` (23) | backtick-quoted schema, table and column names with mixed case, a space or a dash: part_config as typed, partitions, premake, retention by exchange (archive name with a space) and drop, exact quoted statements in `part_log` | gap vs pg_partman |
 | `test-partition-name-comma.sql` (11) | a partition named `p20261109,p20261110` on an adopted table: retention drops (and archives) exactly that partition, the real `p20261109` and `p20261110` after it stay; the dry-run statement quotes one name | 0.7.0 |
