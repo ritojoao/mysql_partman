@@ -10,6 +10,8 @@ installs straight over 0.8.0. The routine count stays 69.
 - `dump_partitioned_table_definition` writes the option keys in the order MySQL stores them, so MariaDB prints the same text; the MySQL output is unchanged. `bin/dump_partition.sh` drops `--set-gtid-purged=OFF` when the dump tool is MariaDB's.
 - Fixed: `run_analyze`, `undo_partition`, `create_partition_time`/`create_partition_id` and `check_unique` restore the caller's `lock_wait_timeout` / `group_concat_max_len` when a statement fails.
 - Fixed: a configuration row that disappears during a maintenance run is logged as an error for that table instead of ending the whole run.
+- Fixed: `create_partition_time`/`create_partition_id`, `partition_gap_fill` and retention (`run_maintenance`, `drop_partition_time`/`drop_partition_id`) held their partition lists in 64 KB variables, so one call that created more than about 850 partitions or dropped more than about 1900 failed with a data too long error. The lists and the dry-run `statement` column are now `LONGTEXT`.
+- Scale tests: `test-scale-many-partitions` (one table with 1000 partitions) and `test-scale-long-lists` (2259 partitions, 2253 dropped by one retention run).
 - `examples/`: five runnable scripts (daily time series, id ranges, adopting an existing table, retention and archive, monitoring queries), run by `tests/shell/test-examples.sh`.
 - docs: the reference, usage, how-to and FAQ were checked against the code; missing options, `version()`, `range_columns_text` and wrong signatures corrected.
 - Fixed: option keys of `partition_data_proc` and `undo_partition_proc` are matched case sensitively (`{"Batch_Size": 5}`

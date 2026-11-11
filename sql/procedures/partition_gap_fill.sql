@@ -26,7 +26,8 @@ BEGIN
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
   DECLARE v_n, v_k, v_j, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
-  DECLARE v_fq, v_list, v_sql, v_msg TEXT;
+  DECLARE v_fq, v_msg TEXT;
+  DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_ok, v_found BOOL;
   DECLARE v_sn BIGINT;
 
@@ -69,7 +70,7 @@ BEGIN
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     action    VARCHAR(32) NOT NULL,
-    statement TEXT NULL,
+    statement LONGTEXT NULL,
     message   TEXT NULL
   );
 

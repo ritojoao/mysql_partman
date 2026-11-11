@@ -28,7 +28,8 @@ BEGIN
   DECLARE v_retention VARCHAR(32);
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
   DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
-  DECLARE v_fq, v_afq, v_sql, v_drop, v_dropq, v_idx, v_msg TEXT;
+  DECLARE v_fq, v_afq, v_idx, v_msg TEXT;
+  DECLARE v_sql, v_drop, v_dropq LONGTEXT;
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
