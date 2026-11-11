@@ -40,7 +40,7 @@ No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a
 - docs: `docs/mariadb.md` is now the MariaDB support document (known differences, what the suite skips).
 - tests: `test-partition-data-names.sql` (stage drain with the same table name in two schemas, dotted and 64-character names), `test-handler-paths.sql`.
 
-## 0.8.0
+## 0.8.0 (2026-11-10)
 
 No table change: `updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder, and `dist/mysql_partman--0.8.0.sql`
 installs straight over 0.7.0. The routine count stays 69.
@@ -63,7 +63,7 @@ installs straight over 0.7.0. The routine count stays 69.
   0.7.0 to 0.8.0, with the fixture of 0.7.0.
 - Tests: `shell/test-stage-concurrent.sh` (8) drains `pmax` with the stage method while a second session keeps inserting: no row lost or duplicated, staging table dropped, no error logged.
 
-## 0.7.0
+## 0.7.0 (2026-11-10)
 
 Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install
 `dist/mysql_partman--0.7.0.sql`. The install file refuses to run on the 0.6.0 layout, and the update refuses
@@ -163,7 +163,7 @@ to run twice. The new routines `_part_place`, `_innodb_name`, `_text_format`, `_
   property: it sees the schema and name of every managed table (from `part_config`) but no partition, and cannot call
   any routine; grant the views to operators only (`docs/architecture.md`, `docs/monitoring.md`).
 
-## 0.6.0
+## 0.6.0 (2026-11-10)
 
 Table change: apply `updates/mysql_partman--0.5.0--0.6.0.sql` to a 0.5.0 install, then install
 `dist/mysql_partman--0.6.0.sql`. The install file refuses to run on the 0.5.0 layout, and the update refuses
@@ -211,7 +211,7 @@ to run twice.
 - Review fixes: retention quotes a backtick in a partition name when dropping; `build.sh --definer` refuses characters that break sed or the SQL.
 - Maintenance also skips (one `skipped` row) when `@@innodb_read_only = 1` (Aurora readers) or when this server is a Group Replication member that is not PRIMARY (`_skip_reason`; the live Group Replication read is untested). Tests `test-skip-reason`, `test-session-restore`, `test-retention-odd-names`, `shell/test-manual-lock.sh`, `shell/test-build-definer.sh`.
 
-## 0.5.0
+## 0.5.0 (2026-11-10)
 
 Table change: apply `updates/mysql_partman--0.4.0--0.5.0.sql` to a 0.4.0 install, then install
 `dist/mysql_partman--0.5.0.sql`. The install file refuses to run on the 0.4.0 layout, and the update refuses
@@ -264,7 +264,7 @@ to run twice.
 - Documentation corrected: `part_config.id` is `INT UNSIGNED`, `control_type` holds the `DATA_TYPE`, the guide
   no longer says the zone of the maintenance session decides the `TIMESTAMP` bounds.
 
-## 0.4.0
+## 0.4.0 (2026-11-10)
 
 No table changes: install `dist/mysql_partman--0.4.0.sql` over 0.3.0.
 `updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder.
@@ -291,7 +291,7 @@ No table changes: install `dist/mysql_partman--0.4.0.sql` over 0.3.0.
   `check_unique` output, `partitions` view has no `is_current`, `status` columns, `drop_partition_*`
   errors, `partman_result`), the parity matrix and the test inventory are updated.
 
-## 0.3.0
+## 0.3.0 (2026-11-10)
 
 BREAKING CHANGES
 
@@ -366,7 +366,7 @@ FIXES
   `tests/shell/test-upgrade.sh` upgrades a 0.2.0 install and compares the layout
   with a fresh install.
 
-## 0.2.0
+## 0.2.0 (2026-11-10)
 
 NEW FEATURES
 
@@ -385,7 +385,7 @@ NEW FEATURES
   EXCHANGE (same schema, `retention_schema`, id tables), `max_partitions_per_run`,
   error isolation between tables and concurrent runs.
 
-## 0.1.0
+## 0.1.0 (2026-11-10)
 
 First cut.
 

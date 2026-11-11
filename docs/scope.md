@@ -2,11 +2,13 @@
 
 mysql_partman aims to be for MySQL what [pg_partman](https://github.com/pgpartman/pg_partman)
 is for PostgreSQL: the standard, boring, well-tested way to create and maintain
-partitions. This document fixes what "parity" means, what is out of scope, and the
-milestones that get there. The baseline is pg_partman 5.5.0 (July 2026).
+partitions. This document fixes what "parity" means, what is out of scope, and what each release delivered. The
+baseline is pg_partman 5.5.0 (July 2026). For the current status of each item, [parity.md](parity.md) is the
+source of truth; if a row here disagrees with it, parity.md is right.
 
 Companion documents:
 
+- [parity.md](parity.md): the item-by-item gap matrix with the current status.
 - [architecture.md](architecture.md): how it is built.
 - [mysql_partman.md](mysql_partman.md): reference for every object.
 - [mysql_partman_howto.md](mysql_partman_howto.md): step-by-step examples.
@@ -59,8 +61,9 @@ Companion documents:
 
 ## Parity matrix
 
-Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equivalent),
-**differs** (exists with different semantics, explained in the reference).
+Status: **done** (released, or in the unreleased 0.9.0), **in progress**, **partial** (works with a narrower scope,
+stated), **not planned** (no MySQL equivalent or decided against), **differs** (exists with different semantics,
+explained in the reference).
 
 ### Creation
 
@@ -71,18 +74,18 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | id control with interval | integer columns, RANGE COLUMNS | done |
 | `p_offset_id` | `offset_id` option | done (0.3.0) |
 | epoch: seconds, milliseconds, microseconds, nanoseconds | `epoch` option on integer columns | done (0.5.0) |
-| text/uuid control with encoder/decoder (UUIDv7) | `BINARY(16)` UUIDv7, option `uuid`: bounds are the smallest UUID of the boundary instant; no encoder/decoder, CHAR(36) refused | done (0.5.0, experimental) |
+| text/uuid control with encoder/decoder (UUIDv7) | `BINARY(16)` UUIDv7, option `uuid`: bounds are the smallest UUID of the boundary instant. Text UUIDs (`CHAR(36)`) with `uuid: "v7"` and `"v1"` on `BINARY(16)` since 0.7.0. Arbitrary encoder and decoder functions: see [design_time_encoder.md](design_time_encoder.md) | UUID methods done (0.5.0, text and v1 in 0.7.0), experimental; arbitrary encoder and decoder in progress |
 | list partitioning for id interval 1 | `LIST COLUMNS` (option `list`), one partition per id, no catch-all | done (0.5.0) |
-| numeric control (experimental) | not allowed by RANGE COLUMNS | n/a |
+| numeric control (experimental) | not allowed by RANGE COLUMNS | not planned |
 | intervals from 1 second up | second, minute, hour, day, week, month, year multiples; sub-day intervals must divide one day | done (minute and up 0.3.0, second 0.7.0) |
 | `p_date_trunc_interval` | `date_trunc_interval` option | done (0.3.0) |
 | `p_start_partition` | `start_partition` option | done (0.3.0) |
 | `p_default_table` | `pmax` is created by default; option `pmax false` for a strict layout with no catch-all, grown with `ADD PARTITION` | done (0.5.0) |
-| `p_template_table`, property inheritance | partitions share the table definition | n/a |
-| `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | n/a |
+| `p_template_table`, property inheritance | partitions share the table definition | not planned |
+| `p_constraint_cols`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | pruning only on the partition key | not planned |
 | `create_partition_time`, `create_partition_id` | same names; create every partition up to the one holding `p_until`, by splitting `pmax` (`ADD PARTITION` without `pmax`) | done (0.4.0; no-`pmax` and LIST in 0.5.0) |
 | `create_sub_partition` / `create_sub_parent` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` (HASH/KEY only), adoption of subpartitioned tables; `retention_keep_table` refused | done (0.7.0) |
-| per-partition tablespace | `partition_data_directory` option (`DATA DIRECTORY`); `TABLESPACE` is out: MySQL refuses shared tablespaces for partitioned tables | `DATA DIRECTORY` done (0.7.0) |
+| per-partition tablespace | `partition_data_directory` option (`DATA DIRECTORY`); `TABLESPACE` is out: MySQL refuses shared tablespaces for partitioned tables | partial: `DATA DIRECTORY` done (0.7.0), `TABLESPACE` not planned |
 | name length limit handling | partition names are short by construction; archive table names are cut to 64 as `<table prefix>_<8 hex SHA-256>_<partition>` | done (0.3.0) |
 | adopt an existing partitioned table | supported when the layout is compatible, including legacy `TO_DAYS`, `TO_SECONDS`, `YEAR` and `UNIX_TIMESTAMP` layouts, epoch, UUIDv7 and one-id `LIST COLUMNS` | done (0.5.0) |
 
@@ -92,21 +95,21 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 |---|---|---|
 | `run_maintenance(p_parent_table, p_analyze, p_jobmon)` | `run_maintenance()` and `run_maintenance_table(table, analyze, dry_run)` | done (0.3.0) |
 | `run_maintenance_proc(p_wait, ...)` | `run_maintenance_proc(wait, analyze)` | done (0.3.0) |
-| background worker, `pg_partman_bgw.*` GUCs | `run_maintenance_event`, `part_settings` | done (event) / M1 (settings) |
+| background worker, `pg_partman_bgw.*` GUCs | `run_maintenance_event`, `part_settings` | done (event and `part_settings`) |
 | premake with catch-up after missed runs | same | done |
 | `infinite_time_partitions` | same column; **default on** because an outgrown `pmax` is expensive in MySQL | done (0.3.0, differs) |
 | `automatic_maintenance` | same | done |
 | `maintenance_order` | same | done (0.3.0) |
 | `maintenance_last_run` | same | done (0.3.0) |
 | advisory lock against concurrent runs | `GET_LOCK` | done |
-| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check | done (0.3.0) / M7 |
+| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check (0.6.0) | done (0.3.0; Group Replication 0.6.0, no live test yet) |
 | per-set error isolation | same | done |
-| `p_analyze`, `run_analyze` | `ANALYZE TABLE ... ANALYZE PARTITION` on the partition that stopped being current (the one before it, when new partitions were created); `run_analyze` | done (0.3.0, `run_analyze` 0.4.0) |
+| `p_analyze`, `run_analyze` | `ALTER TABLE ... ANALYZE PARTITION` on the partition that stopped being current (the one before it, when new partitions were created); `run_analyze` runs `ANALYZE TABLE` | done (0.3.0, `run_analyze` 0.4.0) |
 | `check_default` | `check_default(exact_count)`: rows in `pmax` per table | done (0.4.0) |
 | `partition_gap_fill` | splits partitions wider than the interval | done (0.4.0, differs) |
 | `show_partitions`, `show_partition_info`, `show_partition_name` | same names, result sets; plus view `partitions` | done (0.4.0) |
 | `dump_partitioned_table_definition` | same | done (0.4.0) |
-| dry run (pg_partman has it only in `reapply_constraints_proc`) | on every maintenance and data-movement entry point | done / ongoing |
+| dry run (pg_partman has it only in `reapply_constraints_proc`) | on every maintenance and data-movement entry point | done |
 | lock wait handling (`p_lock_wait`, `p_lock_wait_tries`) | per-table `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`; pre-check for long transactions holding metadata locks | done (0.3.0) |
 
 ### Retention
@@ -117,8 +120,8 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `retention_keep_table` (default true: detach) | same; default true: exchange into `<table>_<partition>` | done (default changed in 0.3.0) |
 | `retention_schema` | same | done |
 | `retention_keep_index` | drop secondary indexes of the archive table when false | done (0.3.0) |
-| `retention_keep_publication`, `detach_before_drop`, `maintenance_role`, `inherit_privileges` | no equivalent mechanism | n/a |
-| `drop_partition_time`, `drop_partition_id` | same names | done (0.4.0) |
+| `retention_keep_publication`, `detach_before_drop`, `maintenance_role`, `inherit_privileges` | no equivalent mechanism | not planned |
+| `drop_partition_time`, `drop_partition_id` | same names; `drop_partition(table, options)` adds `keep_index` and `reference_timestamp` | done (0.4.0; `drop_partition` 0.9.0) |
 | never drop the newest partition | same | done |
 
 ### Data movement
@@ -128,9 +131,9 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `partition_data_time`, `partition_data_id`, `partition_data_proc` with `p_source_table` | `partition_data_proc(table, source_table, options)`: batched copy/move by primary key from a plain table into the managed one | done (0.6.0) |
 | `p_order` of `partition_data_proc` | `order` option (`ASC` default, `DESC`): pages the source by primary key, highest keys first with `DESC`; not for the pmax drain | done (0.7.0) |
 | moving rows out of the default | `partition_data_proc` with no source: creates the missing partitions under `pmax`'s rows, in slices of `batch_size` rows; option `method` `stage` (0.8.0) moves them through a staging table with row locks only | done (0.6.0, `stage` 0.8.0) |
-| `partition_data_async` | not needed: the source-table path never hides rows | n/a |
+| `partition_data_async` | none yet; `partition_data_proc` is resumable and does not hide rows on the source-table path | in progress |
 | offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | done (0.6.0) |
-| online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | howto and `docs/migrate_to_partman.md` (0.6.0); generated command lines not done |
+| online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | done: howto and `docs/migrate_to_partman.md` (0.6.0); the `dry_run` option of `create_partition` generates gh-ost, pt-osc and spirit command lines (spirit in 0.9.0), which CI checks for quoting but does not run |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | done (0.6.0) |
 | `config_cleanup` | same | done (0.4.0) |
 
@@ -138,8 +141,8 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 
 | pg_partman | mysql_partman | Status |
 |---|---|---|
-| `part_config_sub`, any type, any depth | one level, HASH or KEY, columns in `part_config` | M6 (differs) |
-| `check_subpartition_limits`, `sub_partition_set_full`, `stop_sub_partition` | n/a: subpartitions are created by MySQL with each new partition | n/a |
+| `part_config_sub`, any type, any depth | one level, HASH or KEY, columns in `part_config` | done (0.7.0, differs) |
+| `check_subpartition_limits`, `sub_partition_set_full`, `stop_sub_partition` | subpartitions are created by MySQL with each new partition | not planned |
 
 ### Operations
 
@@ -148,11 +151,11 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | pg_jobmon integration | `part_log`, views `status` and `partitions`, log purge | done (log purge 0.3.0, views 0.4.0) |
 | `dump_partition.py` | `bin/dump_partition.sh`: dump archive tables with a SHA-256 file, verify, then drop only with `--drop` | done (0.6.0) |
 | `check_unique_constraint.py` | `check_unique(table)` | done (0.4.0) |
-| `vacuum_maintenance.py` | `run_analyze` covers the MySQL need | done (0.4.0) |
-| extension packaging, `updates/*--*.sql` | generated `dist/mysql_partman--<version>.sql`, `updates/mysql_partman--<from>--<to>.sql`, `partman.version()` | M1 |
-| `partman_maintainer` role, non-superuser operation | `bin/create_definer.sql`, a least-privilege definer (0.6.0); install without SUPER needs `log_bin_trust_function_creators = 1` when the binary log is on; not run on real RDS/Aurora yet | done (0.6.0) / M7 (real instances) |
-| RLS on config tables | no row-level security in MySQL | n/a |
-| pgTAP suite, CI on every supported major | TAP suite in SQL, docker matrix, GitHub Actions | M1 |
+| `vacuum_maintenance.py` | `run_analyze` covers the statistics need; no transaction id freezing in MySQL | not planned |
+| extension packaging, `updates/*--*.sql` | generated `dist/mysql_partman--<version>.sql`, `updates/mysql_partman--<from>--<to>.sql`, `partman.version()` | done |
+| `partman_maintainer` role, non-superuser operation | `bin/create_definer.sql`, a least-privilege definer (0.6.0); install without SUPER needs `log_bin_trust_function_creators = 1` when the binary log is on; not run on real RDS/Aurora yet | done (0.6.0); the run on real RDS and Aurora is open |
+| RLS on config tables | no row-level security in MySQL | not planned |
+| pgTAP suite, CI on every supported major | TAP suite in SQL, docker matrix, GitHub Actions | done |
 
 ## Ideas adopted from the MySQL ecosystem
 
@@ -173,18 +176,19 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | Status view for exporters | Let's Encrypt Prometheus output |
 | Batched, resumable row movement with sleep between batches | pt-archiver, spirit checkpoints |
 
-## Milestones
+## Release history
 
-Each milestone ends with: all tests green on the full matrix, reference and howto
-updated, CHANGELOG entry, version bump, an upgrade script from the previous version.
+What each release delivered, in short; the full list is in [CHANGELOG.md](../CHANGELOG.md). Every release ends with
+all tests green on the full matrix, reference and howto updated, a CHANGELOG entry, a version bump and an upgrade
+script from the previous version.
 
-### M0 — 0.1.0 MVP (done)
+### 0.1.0 MVP
 
 `part_config`, `part_log`, `create_parent` (time on DATE/DATETIME, id), premake by
 splitting an empty `pmax`, `pmax` alert and repair, retention by DROP or EXCHANGE,
 dry run, lock wait retry, hourly event, shell test harness on three images.
 
-### M1 — 0.2.0 Foundations
+### 0.2.0 Foundations
 
 - Source split one object per file under `sql/`; `build.sh` generates
   `dist/mysql_partman--<version>.sql` with an optional `--definer`.
@@ -194,7 +198,7 @@ dry run, lock wait retry, hourly event, shell test harness on three images.
 - GitHub Actions workflow running the matrix.
 - CHANGELOG.
 
-### M2 — 0.3.0 Maintenance engine parity (delivered)
+### 0.3.0 Maintenance engine parity
 
 - `create_partition(table, control, interval, options)` with `premake`,
   `start_partition`, `offset_id`, `date_trunc_interval`, `automatic_maintenance`,
@@ -207,46 +211,46 @@ dry run, lock wait retry, hourly event, shell test harness on three images.
   `pmax_repair_max_rows` threshold; refuse EXCHANGE on tables with instant columns.
 - ANALYZE of the newly current partition; `part_log` purge.
 
-### M3 — 0.4.0 Inspection and manual operations (done)
+### 0.4.0 Inspection and manual operations
 
 `show_partitions`, `show_partition_info`, `show_partition_name`, `check_default`,
 `create_partition_time`, `create_partition_id`, `drop_partition_time`,
 `drop_partition_id`, `partition_gap_fill`, `dump_partitioned_table_definition`,
 `config_cleanup`, `run_analyze`, `check_unique`, views `partitions` and `status`.
 
-### M4 — 0.5.0 Control types
+### 0.5.0 Control types
 
 TIMESTAMP via `RANGE (UNIX_TIMESTAMP())`; integer epoch (s, ms, us, ns); adoption
 of legacy `RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(col))` layouts;
 `LIST COLUMNS` for id interval 1; layouts without `pmax`; UUIDv7 (experimental).
 
-### M5 — 0.6.0 Data movement
+### 0.6.0 Data movement
 
-Done. `partition_data_proc` (source table and pmax drain), offline partitioning
+`partition_data_proc` (source table and pmax drain), offline partitioning
 (`allow_copy`), the online recipe (howto and `docs/migrate_to_partman.md`),
-`undo_partition`, `undo_partition_proc`. Generated gh-ost / pt-osc / spirit command lines are done
-(`dry_run`). Not done: `max_lag` (replica lag pause; `sleep` is the substitute).
+`undo_partition`, `undo_partition_proc`. Generated gh-ost / pt-osc command lines (`dry_run`; spirit was added in
+0.9.0). Pausing on source-side load (`max_threads_running`, `max_history_length`) and on the Group Replication applier
+queue came in 0.9.0; `max_lag` for asynchronous replica lag is open (`sleep` is the substitute).
 
-### M6 — 0.7.0 Sub-partitioning and partition options
+### 0.7.0 Sub-partitioning and partition options
 
-Done. `sub_partition_*` options (HASH/KEY), adoption of subpartitioned layouts, 8192 limit
+`sub_partition_*` options (HASH/KEY), adoption of subpartitioned layouts, 8192 limit
 accounting with subpartitions, per-partition `DATA DIRECTORY` (`TABLESPACE` is not possible, see MySQL limits).
 
-### M7 — 0.8.0 Operations
+### 0.8.0 Operations
 
-Done and already in the 0.6.0 tree: `bin/dump_partition.sh`, `bin/create_definer.sql`
-with the least-privilege install test, the RDS/Aurora notes in `managed_services.md`,
-exporter query examples in `monitoring.md`. Left: the Group Replication primary
-check, the managed-services checklist run on real instances, a transportable-tablespace
-export helper, and the 0.8.0 release.
+`bin/dump_partition.sh`, `bin/create_definer.sql` with the least-privilege install test, the RDS/Aurora notes in
+`managed_services.md`, exporter query examples in `monitoring.md`, and the `stage` method of the pmax drain. The
+Group Replication primary check is done (0.6.0) but has no live test. Open: the managed-services checklist run on
+real instances. A transportable-tablespace export helper is not built and is not tracked in
+[parity.md](parity.md).
 
-### M8 — 0.9.0 MariaDB, then 1.0.0
+### 0.9.0 (unreleased) MariaDB, then 1.0.0
 
-MariaDB 10.11 and 11.4 in the matrix, with the same install file and runtime branches
-(decided; status in [mariadb.md](mariadb.md)). `SYSTEM_TIME` tables are refused. Not done yet:
-`CONVERT PARTITION TO TABLE`, `DROP PARTITION IF EXISTS`. 1.0.0: upgrade path tested
-from every released version, migration guides (hand-rolled procedures, yahoo
-partition manager, Zabbix scripts), license chosen, API frozen.
+MariaDB 10.11 and 11.4 run the whole suite in CI with the same install file and runtime branches (experimental
+until 1.0.0; status in [mariadb.md](mariadb.md)). `SYSTEM_TIME` tables are refused. Not done for MariaDB:
+`CONVERT PARTITION TO TABLE`, `DROP PARTITION IF EXISTS`. 1.0.0: upgrade path tested from every released version,
+migration guides (hand-rolled procedures, yahoo partition manager, Zabbix scripts), license chosen, API frozen.
 
 ## Open decisions
 

@@ -2,7 +2,8 @@
 
 How to work on mysql_partman, and the task breakdown per milestone. Read
 [architecture.md](architecture.md) and [testing.md](testing.md) first. The
-milestones and their contents are defined in [scope.md](scope.md).
+contents of each release are summarised in the release history of [scope.md](scope.md); the status of each
+pg_partman item is in [parity.md](parity.md).
 
 ## Ground rules
 

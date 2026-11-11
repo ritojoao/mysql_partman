@@ -513,7 +513,7 @@ CALL partman.run_maintenance();
 ```
 
 Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
-Never raises: failures are logged per table, `maintenance_last_run` becomes NULL for that table, and the run continues. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables. Returns
+A failure while maintaining one table does not raise: it is logged as a `maintenance` row with status `error` (`errno N: message`), `maintenance_last_run` becomes NULL for that table, and the run continues with the next one. An error outside the per-table work, such as a failed lock or cursor statement, is raised to the caller after the lock is released. A server that is skipped (read-only, non-primary member) or a run that finds another one in progress does not raise either; it logs `skipped` or `skip` and returns. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables. Returns
 immediately when the server is read-only (`read_only`, `super_read_only` or `innodb_read_only`, as on an Aurora
 reader), or is a Group Replication member whose role in `performance_schema.replication_group_members` is not
 `PRIMARY` (nothing is decided when that table is empty or unreadable), and the setting `skip_read_only` is `on`, logging one `skipped` row, or when another run is in progress (`skip`). A table is skipped, with a
@@ -800,7 +800,7 @@ column. Counterpart of pg_partman's `check_unique_constraint.py`.
 SELECT partman.version();
 ```
 
-A function with no arguments. Returns the installed release as `VARCHAR(16)`, for example `0.8.0`.
+A function with no arguments. Returns the installed release as `VARCHAR(16)`, for example `0.9.0`.
 
 ## Data movement
 

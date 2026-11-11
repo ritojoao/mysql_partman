@@ -14,14 +14,14 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [mysql_partman.md](mysql_partman.md): reference for every object in the `partman` schema.
 - [architecture.md](architecture.md): how the pieces fit and which DDL runs.
 - [best_practices.md](best_practices.md): MySQL partitioning practices behind the design.
-- [scope.md](scope.md): what is in, what is out, and the roadmap.
+- [scope.md](scope.md): what is in, what is out, and what each release delivered.
 - [pg_partman_comparison.md](pg_partman_comparison.md): map from pg_partman to mysql_partman.
 - [parity.md](parity.md): item-by-item gap matrix against pg_partman.
-- [design_time_encoder.md](design_time_encoder.md): design and steps for a user-supplied time encoder and decoder.
 - [api_stability.md](api_stability.md): public API, internal objects and the change policy.
 
 ## Operations
 
+- [troubleshooting.md](troubleshooting.md): runbook with symptom, check and fix for the common problems.
 - [cookbook.md](cookbook.md): recipes for change interval, restore, pause, failover and uninstall.
 - [monitoring.md](monitoring.md): views, queries and alerts.
 - [log_and_errors.md](log_and_errors.md): every `part_log` action and status, and every error message.
@@ -35,9 +35,10 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [migrate_to_partman.md](migrate_to_partman.md): partitioning a table that already has data, and the way back.
 - [upgrading.md](upgrading.md): moving between mysql_partman versions.
 
-## Development
+## For contributors
 
-- [development.md](development.md): development rules and the work plan per milestone.
+- [development.md](development.md): development rules and the work plan.
+- [design_time_encoder.md](design_time_encoder.md): design and steps for a user-supplied time encoder and decoder.
 - [testing.md](testing.md): the test suite.
 - [release.md](release.md): release checklist and `bin/release-check.sh`.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.

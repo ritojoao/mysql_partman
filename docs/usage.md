@@ -1,6 +1,6 @@
 # Usage guide
 
-The long-form walkthrough that used to be the README: install notes, every `create_partition` option, layouts, maintenance, retention, settings, monitoring, data movement and manual procedures. The reference for each object is [mysql_partman.md](mysql_partman.md). Version 0.7.0 is unreleased; 0.4.0 is the last release, and the project has not been used in production yet.
+The long-form walkthrough that used to be the README: install notes, every `create_partition` option, layouts, maintenance, retention, settings, monitoring, data movement and manual procedures. The reference for each object is [mysql_partman.md](mysql_partman.md). Version 0.9.0 is unreleased; 0.8.0 is the last release, and the project has not been used in production yet.
 
 ## Why
 
@@ -14,25 +14,7 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-Upgrading from 0.8.0: no table layout change; apply `updates/mysql_partman--0.8.0--0.9.0.sql` (a column comment only), then install the file over the old one.
-
-Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
-
-Upgrading from 0.5.0: apply `updates/mysql_partman--0.5.0--0.6.0.sql` first (it adds the
-`undo_in_progress`, `partition_data_in_progress` and `partition_data_position` columns to `part_config`;
-existing tables keep working unchanged), then `updates/mysql_partman--0.6.0--0.7.0.sql`, then the install file. The install file refuses to run on the 0.5.0 and 0.6.0 layouts.
-
-Upgrading from 0.4.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and then `updates/mysql_partman--0.5.0--0.6.0.sql` (the first adds
-`partition_method`, `epoch`, `has_pmax` and `time_zone` to `part_config`; existing tables keep
-working unchanged), then the install file. The install file refuses to run on the 0.4.0 layout.
-
-Upgrading from 0.3.0: apply `updates/mysql_partman--0.4.0--0.5.0.sql` and `updates/mysql_partman--0.5.0--0.6.0.sql` (the 0.3.0 to 0.4.0
-step has no table changes; `updates/mysql_partman--0.3.0--0.4.0.sql` is an empty placeholder),
-then the install file.
-
-Upgrading from 0.2.0: apply the update files in order (`0.2.0--0.3.0`, `0.3.0--0.4.0`, `0.4.0--0.5.0`, `0.5.0--0.6.0`); the first (it
-changes `part_config` and `part_log`), then the install file. The install file
-refuses to run on the old table layout.
+To upgrade an existing install, use `bin/upgrade.sh` or apply the files in `updates/` in order, then the install file. The steps for every version, including the table changes of each, are in [upgrading.md](upgrading.md). The install file refuses to run on an old table layout.
 
 `./build.sh` is only needed by developers: it assembles the files in `sql/` into
 that `dist/` file, which is committed.
@@ -417,8 +399,12 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 
 ## Later
 
-- Prometheus metrics.
-- Run only on the primary in a replication topology.
+Open items are tracked in [parity.md](parity.md). The main ones:
+
+- Arbitrary time encoder and decoder functions for text and uuid columns (in progress, see [design_time_encoder.md](design_time_encoder.md)).
+- `partition_data_async` (in progress).
+- Pausing on asynchronous replica lag (`max_lag`); `sleep` between batches is the substitute.
+- A live Group Replication test, a run of the managed-services checklist on real RDS and Aurora, and the 1.0.0 API freeze.
 
 ## Examples
 

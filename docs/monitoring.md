@@ -67,8 +67,8 @@ SELECT l.logged_at, l.table_schema, l.table_name, l.status, l.message
  ORDER BY l.logged_at DESC;
 ```
 
-`status.last_status` ranks `ok`, `dry_run`, `skip`, `retry`, `alert`, `error`. It does not know `skipped`:
-a table whose latest run only logged `skipped` shows `last_status = NULL`. Use the query above for those.
+`status.last_status` ranks `ok`, `dry_run`, `skip`, `skipped`, `retry`, `alert`, `error`. A `skipped` row of a
+whole server (read only, not primary) belongs to no table, so no table shows it: use the query above for those.
 
 Size per partition:
 

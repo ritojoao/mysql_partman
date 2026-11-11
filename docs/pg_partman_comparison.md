@@ -23,13 +23,13 @@ when it is not stated in the pg_partman documentation this page was written from
 | `retention_schema` | `retention_schema` | Schema that receives the archive tables |
 | `retention_keep_index` | `retention_keep_index` | Drops the secondary indexes of the archive table when 0 |
 | `infinite_time_partitions` | `infinite_time_partitions` | Default is 1 here, because an outgrown `pmax` is expensive; the pg_partman default is false |
-| `partition_data_proc` | `partition_data_proc(table, source_table, options)` | Moves rows from a plain table (or drains `pmax`) in batches, one transaction each, resumable. Batches by rows, not by interval. Option `order` matches `p_order`. Option `method` `stage` (0.8.0) drains `pmax` through a staging table without a blocking REORGANIZE |
+| `partition_data_proc` | `partition_data_proc(table, source_table, options)` | Moves rows from a plain table (or drains `pmax`) in batches, one transaction each, resumable. Batches by rows (`batch_size`) or, with option `batch_interval` (0.9.0), by one partition interval per batch, skipping empty ones. Option `order` matches `p_order`. Option `method` `stage` (0.8.0) drains `pmax` through a staging table without a blocking REORGANIZE |
 | `partition_gap_fill` | `partition_gap_fill` | Splits partitions wider than the interval |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (blocking `REMOVE PARTITIONING`), `undo_partition_proc(table, target_table, options)` (batched) | |
 | `show_partitions`, `show_partition_info`, `show_partition_name` | same names, plus views `partitions` and `status` | Result sets. See [Inspection](mysql_partman.md#inspection) |
 | `dump_partitioned_table_definition` | `dump_partitioned_table_definition` | See [reference](mysql_partman.md#dump_partitioned_table_definition) |
 | `datetime_string` | `datetime_string` option (0.7.0) | A `DATE_FORMAT` pattern for the date part of partition names (tokens `%Y %m %d %H %i %s` and `_`), not free text. Stored in `part_config.datetime_string` |
-| `time_encoder`, `time_decoder` | `text_format`, `epoch` and `uuid` options | Fixed set instead of user functions: `text_format` is one of `datetime`, `date`, `compact`, `iso8601`, `yyyymmdd`; `epoch` is `seconds` to `nanoseconds` on integer columns; `uuid` is `"v7"` on `BINARY(16)` or text, `"v1"` on `BINARY(16)` (from `UUID_TO_BIN(UUID(), 1)`). Arbitrary encoders are not available: MySQL stored functions cannot be passed by name nor run dynamic SQL. See [Text time columns](mysql_partman.md#text-time-columns), [Integer epoch columns](mysql_partman.md#integer-epoch-columns), [UUID](mysql_partman.md#uuid-v1-swapped-and-v7-as-text) |
+| `time_encoder`, `time_decoder` | `text_format`, `epoch` and `uuid` options | Fixed set instead of user functions: `text_format` is one of `datetime`, `date`, `compact`, `iso8601`, `yyyymmdd`; `epoch` is `seconds` to `nanoseconds` on integer columns; `uuid` is `"v7"` on `BINARY(16)` or text, `"v1"` on `BINARY(16)` (from `UUID_TO_BIN(UUID(), 1)`). Arbitrary encoder and decoder functions are not available yet; they are feasible and in progress, see [design_time_encoder.md](design_time_encoder.md) and [parity.md](parity.md). See [Text time columns](mysql_partman.md#text-time-columns), [Integer epoch columns](mysql_partman.md#integer-epoch-columns), [UUID](mysql_partman.md#uuid-v1-swapped-and-v7-as-text) |
 | template table (`template_table`) | not available | Not needed: partitions of one MySQL table share its definition, indexes and privileges |
 | default partition | `pmax VALUES LESS THAN (MAXVALUE)` | Plays the default partition for RANGE layouts. It must stay empty: splitting it while empty is metadata-only, with rows it is a blocking copy. `check_default` counts its rows; maintenance repairs small amounts (`pmax_repair_max_rows`). Option `"pmax": false` gives a layout with no catch-all. LIST layouts have none |
 | sub-partitioning (`create_sub_parent`, `part_config_sub`) | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` options | One level, HASH or KEY only; the subpartition columns live in `part_config`. Time-in-time or time-in-id subpartitions are not available: MySQL allows only HASH/KEY subpartitions. See [Subpartitions](mysql_partman.md#subpartitions) |
@@ -37,7 +37,7 @@ when it is not stated in the pg_partman documentation this page was written from
 | constraint columns (`constraint_cols`, `apply_constraints`) | not available | MySQL prunes only on the partition key |
 | per-partition privileges and replica identity | not available | Partitions have neither |
 | per-partition tablespace | `partition_data_directory` option (`DATA DIRECTORY`) | `TABLESPACE` is not available: MySQL refuses shared tablespaces for partitioned tables |
-| `partition_data_async` | not available | `partition_data_proc` never hides rows from readers, so there is nothing to make async |
+| `partition_data_async` | not available yet | In progress, see [parity.md](parity.md). Meanwhile `partition_data_proc` is resumable and never hides rows from readers while it copies; the opt-in `stage` method of the pmax drain does take rows out of the table until their partitions exist |
 | online partitioning of a live table | recipe in [migrate_to_partman.md](migrate_to_partman.md#b-new-table-partition_data_proc-swap); the `dry_run` option of `create_partition` prints the `ALTER` and gh-ost, pt-online-schema-change and spirit command lines (the command lines are not exercised by CI) | Scheduled maintenance never copies a table |
 
 Not verified: whether `datetime_string` and `p_jobmon` are still present in every pg_partman 5.x minor release.
@@ -61,8 +61,9 @@ pointing to it are allowed. Registration refuses such tables; the integrity chec
 
 **Stored functions cannot run dynamic SQL.** Anything that reads a user table or runs DDL is a `PROCEDURE`, and
 "return values" are result sets or `OUT` parameters. That is why `run_maintenance` and `show_partitions` are
-`CALL`ed, and why `time_encoder`/`time_decoder` function names cannot be accepted; the fixed `text_format` set
-replaces them.
+`CALL`ed, and why `time_encoder`/`time_decoder` function names are not accepted yet: the bound handling sits in views and
+set-based queries that cannot call a function by name. The fixed `text_format` set stands in for them until the
+encoder work in [design_time_encoder.md](design_time_encoder.md) is done.
 
 **DDL is not transactional.** Every DDL statement commits by itself, so a failed run can leave work half done.
 Each statement is logged in `part_log`, and maintenance is re-entrant: the next run finds what is missing and

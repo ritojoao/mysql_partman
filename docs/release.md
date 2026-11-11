@@ -14,7 +14,7 @@ V is the new version and P the previous released one. Run every step from the re
 6. Extend `tests/shell/test-upgrade.sh` and `tests/shell/test-upgrade-functional.sh` with the fixture of P and
    the update `P--V`.
 7. Run `tests/run.sh` on all images.
-8. Finish `CHANGELOG.md`: the `## V` heading, without `(unreleased)`.
+8. Finish `CHANGELOG.md`: the `## V` heading, without `(unreleased)`, with the release date as `(YYYY-MM-DD)`.
 9. Run `bin/release-check.sh --final`. It checks the files above, builds the dist, and requires a clean git work
    tree and no tag `vV` on another commit. Commit the rebuilt `dist/mysql_partman--V.sql` first if it changed.
 10. Tag `vV`, signed if possible: `git tag -s vV -m "vV"` (or `git tag -a vV -m "vV"`).
@@ -32,6 +32,7 @@ V is the new version and P the previous released one. Run every step from the re
 
 ## First public release (owner decisions)
 
-- Which license applies? (License: TO BE DECIDED, reference it here and in the README once chosen.)
-- When does the repository become public? Versions 0.1.0 to 0.7.0 are tagged and have GitHub releases, made
+- Which license applies? No license has been chosen yet; until one is, all rights are reserved. Reference it here
+  and in the README once chosen.
+- When does the repository become public? Versions 0.1.0 to 0.8.0 are tagged and have GitHub releases, made
   while the repository was still private.
