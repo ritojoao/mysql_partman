@@ -287,7 +287,7 @@ proc: BEGIN
               CONCAT('skipped: MAX(', v_col, ') = ', v_i_max, ' is more than max_partitions_per_run (', v_maxrun,
                      ') partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.'));
   ELSEIF v_retention IS NOT NULL AND v_retention <> '' THEN
-    CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_rfail);
+    CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, NULL, p_dry_run, v_rfail);
     IF v_rfail THEN
       SET v_failed = TRUE;
     END IF;

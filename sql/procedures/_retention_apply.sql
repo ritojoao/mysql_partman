@@ -11,6 +11,7 @@ DELIMITER $$
 --   p_rschema     schema for archive tables; NULL = the schema of the table
 --   p_keep_index  0 = drop the secondary indexes of archive tables
 --   p_i_max       id tables: MAX(control column), NULL when the table is empty (nothing expires then)
+--   p_ref         time tables: the time "now" stands for in the cut-off; NULL = the current time
 --   p_failed      OUT: 1 when a statement failed (it is in part_log)
 -- The caller sets lock_wait_timeout and, for a TIMESTAMP table, the time zone of the table (_tz_enter).
 -- Partition names are never split on a separator: a name may hold a comma (a backtick-quoted name on an adopted
@@ -18,7 +19,7 @@ DELIMITER $$
 -- loop, decoded one by one (HEX has no comma). group_concat_max_len is raised here so no list is cut.
 CREATE PROCEDURE _retention_apply(IN p_id INT UNSIGNED, IN p_retention VARCHAR(32), IN p_keep TINYINT,
                                   IN p_rschema VARCHAR(64), IN p_keep_index TINYINT, IN p_i_max BIGINT,
-                                  IN p_dry_run BOOL, OUT p_failed BOOL)
+                                  IN p_ref DATETIME, IN p_dry_run BOOL, OUT p_failed BOOL)
 BEGIN
   DECLARE v_schema, v_table, v_rschema, v_part, v_aschema, v_aname VARCHAR(64);
   DECLARE v_archive VARCHAR(200);
@@ -52,7 +53,7 @@ BEGIN
   -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
   SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
-    SET v_t_cut = _time_add(_time_now(v_pm), -v_rn, v_runit);
+    SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
     SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
            GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
       INTO v_drop, v_dropq

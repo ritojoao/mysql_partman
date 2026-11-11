@@ -2,12 +2,12 @@
 -- modes (no data types: they print differently on MariaDB) and column names. A change of any of them fails here.
 -- An intended change updates this file in the same commit; see docs/api_stability.md. Internal routines (names
 -- starting with an underscore) are not checked.
-CALL tap.plan(29);
+CALL tap.plan(30);
 SET SESSION group_concat_max_len = 1000000;
 
 -- routines
 CALL tap.query_is('SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY BINARY ROUTINE_NAME SEPARATOR '','') FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ''partman'' AND LEFT(ROUTINE_NAME, 1) <> ''_''',
-                  'check_default,check_unique,config_cleanup,create_parent,create_partition,create_partition_id,create_partition_time,drop_partition_id,drop_partition_time,dump_partitioned_table_definition,partition_data_proc,partition_gap_fill,run_analyze,run_maintenance,run_maintenance_proc,run_maintenance_table,show_partition_info,show_partition_name,show_partitions,undo_partition,undo_partition_proc,version', 'public routines');
+                  'check_default,check_unique,config_cleanup,create_parent,create_partition,create_partition_id,create_partition_time,drop_partition,drop_partition_id,drop_partition_time,dump_partitioned_table_definition,partition_data_proc,partition_gap_fill,run_analyze,run_maintenance,run_maintenance_proc,run_maintenance_table,show_partition_info,show_partition_name,show_partitions,undo_partition,undo_partition_proc,version', 'public routines');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''check_default'' AND ORDINAL_POSITION > 0',
                   'IN p_exact_count', 'parameters of check_default');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''check_unique'' AND ORDINAL_POSITION > 0',
@@ -22,6 +22,8 @@ CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, 
                   'IN p_table, IN p_until', 'parameters of create_partition_id');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''create_partition_time'' AND ORDINAL_POSITION > 0',
                   'IN p_table, IN p_until', 'parameters of create_partition_time');
+CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''drop_partition'' AND ORDINAL_POSITION > 0',
+                  'IN p_table, IN p_options', 'parameters of drop_partition');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''drop_partition_id'' AND ORDINAL_POSITION > 0',
                   'IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run', 'parameters of drop_partition_id');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''drop_partition_time'' AND ORDINAL_POSITION > 0',

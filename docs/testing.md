@@ -163,6 +163,7 @@ File names mirror pg_partman where the case is the same.
 | `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
 | `test-retention-archive-failure.sql` (59) | `retention_keep_table = 1` failure paths: an archive name taken by a table of another structure (EXCHANGE refused, the later partitions are still archived, exact `part_log` rows, `maintenance_last_run` NULL), `retention_schema` naming an unknown database, a failure in the middle of three expired partitions (the third is still archived) and the second run that finishes them, the archive indexes with `retention_keep_index = 0` (new archive and an archive filled by an interrupted `EXCHANGE`, both lose their secondary indexes), a dry run in the failing setup | 0.9.0 |
 | `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | M3, done |
+| `test-drop-partition-options.sql` (45) | `drop_partition` with JSON options: `{}` equals the positional call, `retention`, `dry_run`, `keep_table` with `keep_index` true, false and absent, `reference_timestamp` (later and earlier than now, last partition kept), id table, refusals (unknown key, bad bool, bad timestamp, unmanaged, no retention), the two positional procedures unchanged | 0.9.0 |
 | `test-*-undo*.sql` | `test-undo-partition-time.sql` (52), `test-undo-partition-id.sql` (23): `undo_partition` and `undo_partition_proc` | M5, done |
 | `test-dump-definition.sql` | `test-dump-definition.sql` | M3, done |
 | `test-*-template*`, `-inherit-*`, `-constraint-cols`, `-publication`, `-privileges` | no counterpart (n/a features) | |
@@ -264,7 +265,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-dry-run-commands.sh` (14) | the printed command lines parse back in a real shell to the original arguments | 0.7.0 |
 | `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
 | `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
-| `test-api-surface.sql` (29) | snapshot of the public API: routine names, parameter names and modes, view and table columns; internal `_` routines are not checked | 0.9.0 |
+| `test-api-surface.sql` (30) | snapshot of the public API: routine names, parameter names and modes, view and table columns; internal `_` routines are not checked | 0.9.0 |
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |

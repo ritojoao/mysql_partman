@@ -260,6 +260,20 @@ can still stop one table with `partition boundary is past the supported DATETIME
 | `a maintenance run or another manual drop holds the lock partman.maintenance; try again later` | `GET_LOCK('partman.maintenance')` could not be taken within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
 | `retention failed: <message>` | a statement failed; `<message>` is the message of the first `error` row it wrote (`see part_log` when there is none) | read the `error` rows in `part_log` and fix the cause |
 
+### drop_partition
+
+Raises the messages of `drop_partition_time` and `drop_partition_id` above (except `table is partitioned by ...`: the type is read from `part_config`), `unknown option <key>` and `not managed: <table>`, and:
+
+| message | cause | what to do |
+|---|---|---|
+| `option retention must be a string of at most 32 characters` | `retention` is not a string, or is too long | pass a string such as `"90 day"` |
+| `option retention_schema must be a string of at most 64 characters` | `retention_schema` is not a string, or is too long | pass a schema name |
+| `option keep_table must be true, false, 1 or 0` | another value | pass `true`, `false`, `1` or `0` |
+| `option keep_index must be true, false, 1 or 0` | another value | pass `true`, `false`, `1` or `0` |
+| `option dry_run must be true, false, 1 or 0` | another value | pass `true`, `false`, `1` or `0` |
+| `option reference_timestamp must be a valid datetime, 'YYYY-MM-DD HH:MM:SS'` | not a string in that form, or not a real date | pass for example `"2026-12-31 00:00:00"` |
+| `option reference_timestamp is only for time tables` | the table is partitioned by id | leave the key out |
+
 ### partition_gap_fill
 
 | message | cause | what to do |

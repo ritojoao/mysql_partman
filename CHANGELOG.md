@@ -3,8 +3,9 @@
 ## 0.9.0 (unreleased)
 
 No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a column comment (see below), and
-`dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The routine count stays 69.
+`dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The routine count is 70 (new: `drop_partition`).
 
+- `drop_partition(table, options)`: retention once on a time or an id table with a JSON options argument, for the two pg_partman arguments the positional procedures lack. `keep_index` overrides `retention_keep_index` for this call (`p_keep_index`) and `reference_timestamp` decides which partitions are old against a given time instead of now (`p_reference_timestamp`, time tables only); `retention`, `keep_table`, `retention_schema` and `dry_run` work as in `drop_partition_time` and `drop_partition_id`, which are unchanged. Test `test-drop-partition-options`. Internal: `_retention_apply` and `_drop_partition` take the reference time and `keep_index`.
 - `partition_data_proc` option `analyze` (the equivalent of pg_partman's `p_analyze`): `true` runs `ANALYZE TABLE` on the managed table once, after the run has finished (logged as action `analyze`; not after a stop by `batches`; a failed `ANALYZE` is logged and does not fail the move). The default is false, unlike pg_partman, so existing calls are unchanged. Test `test-partition-data-analyze`.
 - The comment of `part_log.action` lists all eleven actions the code writes (it named five). Metadata only; the update script applies it to existing installs with `ALTER TABLE part_log MODIFY COLUMN action ...`, so upgraded and fresh schemas stay identical.
 

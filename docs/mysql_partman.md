@@ -905,6 +905,36 @@ and calling the id procedure on a time table (or the reverse) raises
 them. A real run returns no result set; the rows are in `partman.partman_result`. Logged
 as `retention`, with run_id NULL. A failure raises `partman: retention failed: <message>`.
 
+### drop_partition
+
+*Since 0.9.0.*
+
+```sql
+CALL partman.drop_partition(p_table, p_options);
+```
+
+The same work as `drop_partition_time` and `drop_partition_id`, for a time or an id table (read from
+`part_config`), with a JSON object instead of positional arguments. The two positional procedures keep their
+signatures. Every key is optional; NULL or absent means the configured value, as for the positional procedures.
+The lock, the retention rules, the result set, the logging and the errors are the same as for them.
+
+| key | default | meaning |
+|---|---|---|
+| `retention` | the `retention` column | string, as `p_retention` |
+| `keep_table` | the `retention_keep_table` column | true: exchange into archive tables, false: drop |
+| `retention_schema` | the `retention_schema` column, else the schema of the table | schema of the archive tables |
+| `keep_index` | the `retention_keep_index` column | true: archive tables keep their secondary indexes, false: only the primary key stays. The `p_keep_index` of pg_partman |
+| `reference_timestamp` | the current time | time tables only: `'YYYY-MM-DD HH:MM:SS[.ffffff]'`, the time that partitions are measured against instead of now. A wall-clock value in the time zone of the table (UTC for integer epoch and UUID tables), read the way the current time is; fractions are dropped. Refused on an id table. The `p_reference_timestamp` of pg_partman |
+| `dry_run` | false | true: return the statements (`action, statement, message`) without running them |
+
+An unknown key raises `partman: unknown option <key>`; a value of the wrong kind raises
+`partman: option <key> must be ...`. The last partition before `pmax` is never removed, whatever the reference time.
+
+```sql
+CALL partman.drop_partition('app.events', '{"keep_table": true, "keep_index": false}');
+CALL partman.drop_partition('app.events', '{"reference_timestamp": "2026-12-31 00:00:00", "dry_run": true}');
+```
+
 ### config_cleanup
 
 *Since 0.4.0.*

@@ -36,7 +36,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `stop_sub_partition` | none | not planned: the server creates subpartitions with each partition |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)`, `undo_partition_proc(table, target_table, options)` | done (0.6.0), the second is batched and resumable |
 | `config_cleanup` | same | done |
-| `drop_partition_time`, `drop_partition_id` | same names, `(table, retention, keep_table, retention_schema, dry_run)` | partial: no `p_keep_index` argument (only the `retention_keep_index` column) and, for time, no `p_reference_timestamp` |
+| `drop_partition_time`, `drop_partition_id` | same names, `(table, retention, keep_table, retention_schema, dry_run)` | done (0.9.0): the positional form is unchanged; `drop_partition(table, options)` adds `p_keep_index` and `p_reference_timestamp`, see 1.4 |
 
 ### 1.2 Other objects under `sql/functions` and `sql/procedures`
 
@@ -70,6 +70,8 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `p_default_table` | option `pmax` | done |
 | `p_template_table`, `p_constraint_cols`, `p_jobmon` | none | not planned |
 | `p_interval` of one second or more | units `second`, `minute`, `hour`, `day`, `week`, `month`, `year` | done (0.7.0): seconds on `DATETIME` and `TIMESTAMP` |
+| `p_keep_index` of `drop_partition_time` and `drop_partition_id` | option `keep_index` of `drop_partition` | done (0.9.0): per call; absent means the `retention_keep_index` column |
+| `p_reference_timestamp` of `drop_partition_time` | option `reference_timestamp` of `drop_partition` | done (0.9.0): time tables only, wall clock in the time zone of the table |
 | `p_order` (`ASC` or `DESC`) of `partition_data_*` | option `order` of `partition_data_proc` | done (0.7.0); `DESC` needs a source table |
 | `partition_data` of rows already in the default without a blocking move | option `method` `stage` of `partition_data_proc` (pmax drain through a staging table, row locks only) | done (0.8.0), opt-in; the rows are out of the table until phase `in` |
 | `p_ignored_columns`, `p_override_system_value` | `_move_columns` excludes generated columns by itself | done (`test-generated-column`) |
@@ -170,8 +172,6 @@ Rows are ordered by value for a MySQL user, most useful first.
 
 | pg_partman item | what it does | makes sense in MySQL? | effort | pg_partman test as a model |
 |---|---|---|---|---|
-| `p_keep_index` of `drop_partition_time` and `drop_partition_id` | per-call override of whether archive tables keep their indexes | yes: the code path exists (`_retention_apply`), only the argument is missing | S | `test-time-daily.sql`, not confirmed |
-| `p_reference_timestamp` of `drop_partition_time` | decides "old" against a given time instead of now | yes: useful for dry runs and replays; `tap.set_now` exists for tests | S | `test-time-daily.sql`, not confirmed |
 | `p_batch_interval`, `p_batch_count` of `partition_data_time` and `partition_data_id` | moves data one partition interval per batch | partly: batches are by rows here; an interval option gives one partition per commit | M | `test-time-daily.sql`, `test-id-10.sql` |
 | `pg_partman_bgw.dbname`, `.role` | which databases and which role the worker uses | partly: the event runs where the tables are installed, as its DEFINER; no helper installs one event per schema | M | `test_bgw/` |
 | `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: stored functions cannot be passed by name; a fixed set exists | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
@@ -189,11 +189,7 @@ Rows are ordered by value for a MySQL user, most useful first.
 Test names came from one call to the public GitHub contents API for `test/`. Names marked "not confirmed" were chosen
 from the family (daily time set), not from reading the file.
 
-### Suggested next three
+### Suggested next one
 
-1. `p_keep_index` on `drop_partition_time` and `drop_partition_id`: pass it to `_retention_apply` as `p_keep_index`;
-   NULL keeps the `retention_keep_index` column.
-2. `p_reference_timestamp` on `drop_partition_time`: use the value instead of the current time for the cut-off, in
-   the table time zone.
-3. `batch_interval` option for `partition_data_proc`: each batch moves one partition interval of the source, so each
+1. `batch_interval` option for `partition_data_proc`: each batch moves one partition interval of the source, so each
    commit maps to one partition.

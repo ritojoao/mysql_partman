@@ -1858,9 +1858,10 @@ DROP PROCEDURE IF EXISTS _drop_partition;
 
 DELIMITER $$
 
--- Behind drop_partition_time and drop_partition_id: apply retention once, with the given values, the
+-- Behind drop_partition_time, drop_partition_id and drop_partition: apply retention once, with the given values, the
 -- way maintenance does (same code, _retention_apply). part_config is not changed. A NULL argument
--- means the configured value. Raises an error when no retention is configured or given, or when a
+-- means the configured value (p_keep_index: the retention_keep_index column; p_reference, time tables only:
+-- the time "now" stands for in the cut-off, NULL = the current time). Raises an error when no retention is configured or given, or when a
 -- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
 -- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
 -- the same partitions at once; a dry run changes nothing and takes no lock. The session lock_wait_timeout,
@@ -1868,7 +1869,8 @@ DELIMITER $$
 -- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
-                                 IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
+                                 IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL,
+                                 IN p_keep_index TINYINT, IN p_reference DATETIME)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_col, v_cschema, v_rschema VARCHAR(64);
@@ -1909,7 +1911,7 @@ BEGIN
     CALL _fail('no retention: pass p_retention or configure one');
   END IF;
   CALL _parse_interval(v_ptype, v_retention, v_n, v_unit);
-  SET v_keep = COALESCE(p_keep_table, v_keep),
+  SET v_keep = COALESCE(p_keep_table, v_keep), v_keepidx = COALESCE(p_keep_index, v_keepidx),
       v_rschema = COALESCE(NULLIF(p_retention_schema, ''), v_cschema);
   IF v_keep = 1 AND v_sn IS NOT NULL THEN
     CALL _fail('p_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; pass 0');
@@ -1941,7 +1943,7 @@ BEGIN
   SET SESSION group_concat_max_len = 1048576;
   -- the cut and the bounds are in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_failed);
+  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, p_dry_run, v_failed);
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
@@ -2386,7 +2388,7 @@ proc: BEGIN
               CONCAT('skipped: MAX(', v_col, ') = ', v_i_max, ' is more than max_partitions_per_run (', v_maxrun,
                      ') partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.'));
   ELSEIF v_retention IS NOT NULL AND v_retention <> '' THEN
-    CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_rfail);
+    CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, NULL, p_dry_run, v_rfail);
     IF v_rfail THEN
       SET v_failed = TRUE;
     END IF;
@@ -2656,6 +2658,7 @@ DELIMITER $$
 --   p_rschema     schema for archive tables; NULL = the schema of the table
 --   p_keep_index  0 = drop the secondary indexes of archive tables
 --   p_i_max       id tables: MAX(control column), NULL when the table is empty (nothing expires then)
+--   p_ref         time tables: the time "now" stands for in the cut-off; NULL = the current time
 --   p_failed      OUT: 1 when a statement failed (it is in part_log)
 -- The caller sets lock_wait_timeout and, for a TIMESTAMP table, the time zone of the table (_tz_enter).
 -- Partition names are never split on a separator: a name may hold a comma (a backtick-quoted name on an adopted
@@ -2663,7 +2666,7 @@ DELIMITER $$
 -- loop, decoded one by one (HEX has no comma). group_concat_max_len is raised here so no list is cut.
 CREATE PROCEDURE _retention_apply(IN p_id INT UNSIGNED, IN p_retention VARCHAR(32), IN p_keep TINYINT,
                                   IN p_rschema VARCHAR(64), IN p_keep_index TINYINT, IN p_i_max BIGINT,
-                                  IN p_dry_run BOOL, OUT p_failed BOOL)
+                                  IN p_ref DATETIME, IN p_dry_run BOOL, OUT p_failed BOOL)
 BEGIN
   DECLARE v_schema, v_table, v_rschema, v_part, v_aschema, v_aname VARCHAR(64);
   DECLARE v_archive VARCHAR(200);
@@ -2697,7 +2700,7 @@ BEGIN
   -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
   SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
-    SET v_t_cut = _time_add(_time_now(v_pm), -v_rn, v_runit);
+    SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
     SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
            GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
       INTO v_drop, v_dropq
@@ -3375,6 +3378,89 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS drop_partition;
+
+DELIMITER $$
+
+-- Apply retention once to a time or an id table (read from part_config), now, without changing part_config.
+-- Same as drop_partition_time and drop_partition_id, with options in a JSON object instead of positional
+-- arguments. Every key is optional; NULL or absent means the configured value:
+--   retention            string, as part_config.retention
+--   keep_table           true = exchange the partitions into archive tables, false = drop them
+--   retention_schema     schema for the archive tables (default: retention_schema, else the table's schema)
+--   keep_index           true = archive tables keep their secondary indexes, false = they lose them
+--                        (default: the retention_keep_index column)
+--   reference_timestamp  time tables only: 'YYYY-MM-DD HH:MM:SS[.ffffff]', the time to decide "old" against
+--                        instead of the current time. A wall-clock value in the time zone of the table (UTC for
+--                        integer epoch and UUID tables), read the way the current time is. Fractions are dropped.
+--   dry_run              true = return the statements (action, statement, message) without running them
+-- The last partition before pmax (the last one when there is no pmax) is never removed. Logged as retention.
+CREATE PROCEDURE drop_partition(IN p_table VARCHAR(261), IN p_options JSON)
+BEGIN
+  DECLARE v_id INT UNSIGNED;
+  DECLARE v_ptype VARCHAR(8);
+  DECLARE v_val JSON;
+  DECLARE v_txt TEXT;
+  DECLARE v_retention VARCHAR(32);
+  DECLARE v_rschema VARCHAR(64);
+  DECLARE v_keep, v_keepidx, v_dry TINYINT;
+  DECLARE v_ref DATETIME;
+
+  CALL _option_keys(p_options, 'retention,keep_table,retention_schema,keep_index,reference_timestamp,dry_run');
+  IF p_options IS NOT NULL THEN
+    IF JSON_CONTAINS_PATH(p_options, 'one', '$.retention') THEN
+      SET v_val = JSON_EXTRACT(p_options, '$.retention');
+      IF JSON_TYPE(v_val) = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) <= 32 THEN
+        SET v_retention = JSON_UNQUOTE(v_val);
+      ELSEIF JSON_TYPE(v_val) <> 'NULL' THEN
+        CALL _fail('option retention must be a string of at most 32 characters');
+      END IF;
+    END IF;
+    IF JSON_CONTAINS_PATH(p_options, 'one', '$.retention_schema') THEN
+      SET v_val = JSON_EXTRACT(p_options, '$.retention_schema');
+      IF JSON_TYPE(v_val) = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_val)) <= 64 THEN
+        SET v_rschema = JSON_UNQUOTE(v_val);
+      ELSEIF JSON_TYPE(v_val) <> 'NULL' THEN
+        CALL _fail('option retention_schema must be a string of at most 64 characters');
+      END IF;
+    END IF;
+    IF JSON_CONTAINS_PATH(p_options, 'one', '$.keep_table') AND JSON_TYPE(JSON_EXTRACT(p_options, '$.keep_table')) <> 'NULL' THEN
+      CALL _option_bool(p_options, 'keep_table', 0, FALSE, v_keep);
+    END IF;
+    IF JSON_CONTAINS_PATH(p_options, 'one', '$.keep_index') AND JSON_TYPE(JSON_EXTRACT(p_options, '$.keep_index')) <> 'NULL' THEN
+      CALL _option_bool(p_options, 'keep_index', 0, FALSE, v_keepidx);
+    END IF;
+    IF JSON_CONTAINS_PATH(p_options, 'one', '$.dry_run') AND JSON_TYPE(JSON_EXTRACT(p_options, '$.dry_run')) <> 'NULL' THEN
+      CALL _option_bool(p_options, 'dry_run', 0, FALSE, v_dry);
+    END IF;
+    IF JSON_CONTAINS_PATH(p_options, 'one', '$.reference_timestamp') THEN
+      SET v_val = JSON_EXTRACT(p_options, '$.reference_timestamp');
+      IF JSON_TYPE(v_val) = 'STRING' THEN
+        SET v_txt = JSON_UNQUOTE(v_val);
+        IF v_txt REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?$' THEN
+          SET v_ref = CAST(LEFT(v_txt, 19) AS DATETIME);
+        END IF;
+        IF v_ref IS NULL OR v_ref < '1000-01-01 00:00:00' OR DATE_FORMAT(v_ref, '%Y-%m-%d %H:%i:%s') <> LEFT(v_txt, 19) THEN
+          CALL _fail('option reference_timestamp must be a valid datetime, ''YYYY-MM-DD HH:MM:SS''');
+        END IF;
+      ELSEIF JSON_TYPE(v_val) <> 'NULL' THEN
+        CALL _fail('option reference_timestamp must be a valid datetime, ''YYYY-MM-DD HH:MM:SS''');
+      END IF;
+    END IF;
+  END IF;
+
+  SET v_id = _config_id(p_table);
+  IF v_id IS NULL THEN
+    CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
+  END IF;
+  SET v_ptype = (SELECT partition_type FROM part_config WHERE id = v_id);
+  IF v_ref IS NOT NULL AND v_ptype <> 'time' THEN
+    CALL _fail('option reference_timestamp is only for time tables');
+  END IF;
+  CALL _drop_partition(p_table, v_ptype, v_retention, v_keep, v_rschema, COALESCE(v_dry, FALSE), v_keepidx, v_ref);
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS drop_partition_id;
 
 DELIMITER $$
@@ -3387,7 +3473,7 @@ DELIMITER $$
 CREATE PROCEDURE drop_partition_id(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
-  CALL _drop_partition(p_table, 'id', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE));
+  CALL _drop_partition(p_table, 'id', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE), NULL, NULL);
 END$$
 
 DELIMITER ;
@@ -3403,7 +3489,7 @@ DELIMITER $$
 CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
-  CALL _drop_partition(p_table, 'time', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE));
+  CALL _drop_partition(p_table, 'time', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE), NULL, NULL);
 END$$
 
 DELIMITER ;

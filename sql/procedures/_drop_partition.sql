@@ -2,9 +2,10 @@ DROP PROCEDURE IF EXISTS _drop_partition;
 
 DELIMITER $$
 
--- Behind drop_partition_time and drop_partition_id: apply retention once, with the given values, the
+-- Behind drop_partition_time, drop_partition_id and drop_partition: apply retention once, with the given values, the
 -- way maintenance does (same code, _retention_apply). part_config is not changed. A NULL argument
--- means the configured value. Raises an error when no retention is configured or given, or when a
+-- means the configured value (p_keep_index: the retention_keep_index column; p_reference, time tables only:
+-- the time "now" stands for in the cut-off, NULL = the current time). Raises an error when no retention is configured or given, or when a
 -- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
 -- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
 -- the same partitions at once; a dry run changes nothing and takes no lock. The session lock_wait_timeout,
@@ -12,7 +13,8 @@ DELIMITER $$
 -- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
-                                 IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
+                                 IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL,
+                                 IN p_keep_index TINYINT, IN p_reference DATETIME)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_col, v_cschema, v_rschema VARCHAR(64);
@@ -53,7 +55,7 @@ BEGIN
     CALL _fail('no retention: pass p_retention or configure one');
   END IF;
   CALL _parse_interval(v_ptype, v_retention, v_n, v_unit);
-  SET v_keep = COALESCE(p_keep_table, v_keep),
+  SET v_keep = COALESCE(p_keep_table, v_keep), v_keepidx = COALESCE(p_keep_index, v_keepidx),
       v_rschema = COALESCE(NULLIF(p_retention_schema, ''), v_cschema);
   IF v_keep = 1 AND v_sn IS NOT NULL THEN
     CALL _fail('p_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; pass 0');
@@ -85,7 +87,7 @@ BEGIN
   SET SESSION group_concat_max_len = 1048576;
   -- the cut and the bounds are in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_failed);
+  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, p_dry_run, v_failed);
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;

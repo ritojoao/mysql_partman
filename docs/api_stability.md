@@ -7,7 +7,7 @@ which are internal, and how each may change. `tests/test-api-surface.sql` checks
 
 - Routines in `partman` whose name does not start with an underscore: their names, the names and the order of
   their parameters, and the parameter modes (`IN`, `OUT`). Data types and lengths are not part of the check.
-- The option keys accepted in the JSON `p_options` arguments (`create_partition`, `partition_data_proc`,
+- The option keys accepted in the JSON `p_options` arguments (`create_partition`, `drop_partition`, `partition_data_proc`,
   `undo_partition_proc`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
 - The views `partman.partitions` and `partman.status` and their columns, in order.
 - The columns of the tables `partman.part_config`, `partman.part_log` and `partman.part_settings`, in order, and
@@ -45,6 +45,7 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 | `create_partition` | `IN p_table, IN p_control, IN p_interval, IN p_options` | Put a table under management, with options. |
 | `create_partition_id` | `IN p_table, IN p_until` | Create every partition of an id table up to the one that holds a value. |
 | `create_partition_time` | `IN p_table, IN p_until` | Create every partition of a time table up to the one that holds a timestamp. |
+| `drop_partition` | `IN p_table, IN p_options` | Apply retention once to a time or id table, with options (`keep_index`, `reference_timestamp`, ...). |
 | `drop_partition_id` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to an id table, without changing `part_config`. |
 | `drop_partition_time` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to a time table, without changing `part_config`. |
 | `dump_partitioned_table_definition` | `IN p_table` | Print the statements that recreate the partitioning of a managed table elsewhere. |
