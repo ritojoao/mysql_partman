@@ -782,6 +782,7 @@ it.
 | `method` | `'reorganize'` | pmax drain only (*since 0.8.0*). `'reorganize'` is the blocking slices above; `'stage'` moves the rows through a staging table with row locks only, see below. Case-insensitive. Refused with a source table |
 | `stage_table` | `<table>_pmax_stage` | name of the staging table, in the schema of the managed table; needs `method` `stage`. It must not exist when a drain starts |
 | `allow_triggers` | false | `method` `stage` refuses a table with triggers, because they would fire for every row moved out and back; `true` accepts that |
+| `analyze` | false | `true` runs `ANALYZE TABLE` on the managed table once, when the run has finished (*since 0.9.0*). It is not run when the run stopped by `batches` or failed; a later run that finishes does it. A failed `ANALYZE` is logged (`analyze`, `error`) and does not fail the move. Accepts `true`, `false`, `1` and `0`; anything else is refused. pg_partman's `p_analyze` defaults to true; here the default is false, so calls that do not pass the key behave as before |
 
 The stage method (*since 0.8.0*, opt-in) has two phases. In phase `out` each batch
 is moved from `pmax` into the staging table (`CREATE TABLE ... LIKE`, then `REMOVE
@@ -818,7 +819,8 @@ refused. Only one run per table at a time (`GET_LOCK`).
 Log action `partition_data`: `started`, one row per batch or slice, `resumed after
 N rows`, `stopped after N batches`, `done: N rows` or `done: pmax is empty` (with
 `method` `stage`: `phase out done`, batches `staged` and `copied back`, and `done: pmax is
-empty, N rows moved through <staging table>`), and an `error` row.
+empty, N rows moved through <staging table>`), and an `error` row. With `analyze` true, the `ANALYZE TABLE`
+statement is logged as action `analyze` after the `done` row.
 
 ### Partitioning an existing table
 

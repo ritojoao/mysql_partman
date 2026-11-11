@@ -5,6 +5,7 @@
 No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a column comment (see below), and
 `dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The routine count stays 69.
 
+- `partition_data_proc` option `analyze` (the equivalent of pg_partman's `p_analyze`): `true` runs `ANALYZE TABLE` on the managed table once, after the run has finished (logged as action `analyze`; not after a stop by `batches`; a failed `ANALYZE` is logged and does not fail the move). The default is false, unlike pg_partman, so existing calls are unchanged. Test `test-partition-data-analyze`.
 - The comment of `part_log.action` lists all eleven actions the code writes (it named five). Metadata only; the update script applies it to existing installs with `ALTER TABLE part_log MODIFY COLUMN action ...`, so upgraded and fresh schemas stay identical.
 
 - MariaDB 10.11 and 11.4 install port: `_run_maintenance` reads `@@GLOBAL.server_uuid` with dynamic SQL on MySQL only, so the install file no longer stops with error 1193; `_create_partition` refuses `PARTITION BY SYSTEM_TIME` tables. MySQL behaviour is unchanged. CI measured the suite on MariaDB 11.4 (2936 passed, 239 failed) and 10.11 (2931 passed, 244 failed); MySQL 8.0.39, 8.4 and latest stay at 3158 passed, 0 failed. See `docs/mariadb.md`.
