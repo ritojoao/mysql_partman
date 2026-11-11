@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.0
 
 No table change: `updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder, and `dist/mysql_partman--0.8.0.sql`
 installs straight over 0.7.0. The routine count stays 69.
