@@ -5,6 +5,7 @@
 No table change: `updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder, and `dist/mysql_partman--0.8.0.sql`
 installs straight over 0.7.0. The routine count stays 69.
 
+- MariaDB 10.11 and 11.4 install port (unverified, no MariaDB run yet): `_run_maintenance` reads `@@GLOBAL.server_uuid` with dynamic SQL on MySQL only, so the install file no longer stops with error 1193; `_create_partition` refuses `PARTITION BY SYSTEM_TIME` tables. MySQL behaviour is unchanged. See `docs/mariadb.md`.
 - `partition_data_proc` option `method` for the pmax drain (no source table): `'reorganize'` (the default, the
   REORGANIZE slices of 0.6.0, unchanged) or `'stage'`. The stage method moves the rows of `pmax` in batches with row
   locks only, as pg_partman does for its default table: phase `out` moves them, `batch_size` rows per transaction,

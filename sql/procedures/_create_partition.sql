@@ -475,6 +475,11 @@ main: BEGIN
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
 
+  -- MariaDB system-versioned tables (PARTITION BY SYSTEM_TIME) and INTERVAL/AUTO layouts are not managed here.
+  IF v_method = 'SYSTEM_TIME' THEN
+    CALL _fail('tables partitioned by SYSTEM_TIME (system versioning) are not supported');
+  END IF;
+
   IF v_method IS NULL THEN
     -- Unpartitioned: must be empty, so PARTITION BY copies nothing, unless allow_copy accepts one blocking copy.
     SET @partman_rows = NULL;
