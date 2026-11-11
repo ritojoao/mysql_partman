@@ -274,6 +274,7 @@ File names mirror pg_partman where the case is the same.
 | `test-cov-plain-helpers.sql` (40) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval` | 0.9.0 |
 | `test-cov-exec-log.sql` (28) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, run id, clock | 0.9.0 |
 | `test-scale-id-and-gap-fill.sql` (86) | volume on the id side and in `partition_gap_fill`: `create_partition_id` for 700 partitions (two statements), rows at the edges, maintenance after a high id, id retention dropping 500 partitions, `max_partitions_per_run` error and alert, id retention skipped with it; a 300-day and a 4-day partition split by `partition_gap_fill` (dry run, real run, no hole left, second run) | 0.9.0 |
+| `test-gap-fill-text-uuid.sql` (69) | `partition_gap_fill` on a `text_format` table and on UUIDv7 tables (`BINARY(16)` and `CHAR(36)`): a four-day partition split into daily pieces, dry run statement, names, bounds in the column's format, contiguous bounds, rows per piece, second run changes nothing; the uuid assertions are reported as skipped on MariaDB | 0.9.0 |
 | `test-upgrade.sql` + `shell/test-upgrade.sh` | install each released version, apply updates, compare schema with a fresh install | M1 onward |
 
 Every new feature lands with its test file in the same change, and a bug fix

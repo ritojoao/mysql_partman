@@ -26,6 +26,7 @@ No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a
 - CI: MariaDB 10.11 and 11.4 are in the required matrix; the whole suite passes on both.
 - `tests/test-api-surface.sql` pins the public routines, their parameters, the views and the columns of the
   configuration tables; `docs/api_stability.md` states what is public and how it may change.
+- tests: `test-gap-fill-text-uuid.sql` (69 assertions) runs `partition_gap_fill` on a `text_format` table and on UUIDv7 tables (`BINARY(16)` and `CHAR(36)`): dry run, daily pieces, bounds in the column's format, rows per piece, second run. No code change was needed.
 - docs: `docs/mariadb.md` is now the MariaDB support document (known differences, what the suite skips).
 - tests: `test-partition-data-names.sql` (stage drain with the same table name in two schemas, dotted and 64-character names), `test-handler-paths.sql`.
 

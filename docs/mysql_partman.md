@@ -629,7 +629,8 @@ interval-sized pieces with `REORGANIZE PARTITION`. Pieces start at the lower bou
 and step by the interval (time: calendar-aware; id: lower bound plus a multiple of
 the interval); the last one ends at the old upper bound, so it can be shorter. The
 first partition (no lower bound) and `pmax` are never split. Splitting a partition
-with rows copies them and blocks writes to it; use the dry run first.
+with rows copies them and blocks writes to it; use the dry run first. Tables with a text
+(`text_format`) or UUIDv7 control column are supported: the piece bounds are written in the format of the column.
 
 A partition is refused, left as it is, with an `alert` in `part_log` (action
 `gap_fill`) and a row in the result with `statement` NULL, when it holds more than

@@ -111,7 +111,7 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 | seconds interval (`test_manual/test-time-30sec`) | `test-interval-second` | none |
 | id | `test-id-10`, `-1000000`, `-bigint`, `-offset`, `-gap-fill`, `-list`, `-retention` | none |
 | epoch | `test-time-epoch-seconds/milliseconds/microseconds/nanoseconds`, `test-adopt-epoch` | none |
-| uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-datetime-string`, `test-subpart-text-uuid` | only HASH subpartitions are covered on text and uuid columns |
+| uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-gap-fill-text-uuid`, `test-datetime-string`, `test-subpart-text-uuid` | only HASH subpartitions are covered on text and uuid columns |
 | sub-partition | `test-subpart-hash`, `-key`, `-adopt`, `-id` | time-in-time and time-in-id: not planned |
 | undo | `test-undo-partition-time`, `test-undo-partition-id` | none |
 | procedures | `test-partition-data-source-time/id`, `-pmax`, `-resume`, `-order`, `test-run-maintenance-proc` | async: not planned |
@@ -174,7 +174,6 @@ Rows are ordered by value for a MySQL user, most useful first.
 | `p_reference_timestamp` of `drop_partition_time` | decides "old" against a given time instead of now | yes: useful for dry runs and replays; `tap.set_now` exists for tests | S | `test-time-daily.sql`, not confirmed |
 | `p_analyze` of `partition_data_*` | runs ANALYZE when the data move ends | yes: `run_analyze` exists, so it is one call at the end | S | `test-time-daily.sql`, not confirmed |
 | `p_batch_interval`, `p_batch_count` of `partition_data_time` and `partition_data_id` | moves data one partition interval per batch | partly: batches are by rows here; an interval option gives one partition per commit | M | `test-time-daily.sql`, `test-id-10.sql` |
-| gap fill on text and uuid control columns | creates missing partitions in the middle of a set | partly: unsure that `partition_gap_fill` handles `text_format` and `uuid` tables; no test shows it | M | `test-text-gap-fill.sql`, `test-uuid-gap-fill.sql` |
 | `pg_partman_bgw.dbname`, `.role` | which databases and which role the worker uses | partly: the event runs where the tables are installed, as its DEFINER; no helper installs one event per schema | M | `test_bgw/` |
 | `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: stored functions cannot be passed by name; a fixed set exists | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
 | `partition_data_async` | moves data in a separate job | partly: `partition_data_proc` is resumable and shows all rows, `stage` is opt-in | M | `test_procedure/` |
@@ -191,7 +190,7 @@ Rows are ordered by value for a MySQL user, most useful first.
 Test names came from one call to the public GitHub contents API for `test/`. Names marked "not confirmed" were chosen
 from the family (daily time set), not from reading the file.
 
-### Suggested next five
+### Suggested next four
 
 1. `p_keep_index` on `drop_partition_time` and `drop_partition_id`: pass it to `_retention_apply` as `p_keep_index`;
    NULL keeps the `retention_keep_index` column.
@@ -200,5 +199,3 @@ from the family (daily time set), not from reading the file.
 3. `analyze` option for `partition_data_proc`: call `run_analyze` on the target table after the last batch.
 4. `batch_interval` option for `partition_data_proc`: each batch moves one partition interval of the source, so each
    commit maps to one partition.
-5. Gap fill on text and uuid control columns: add a test first; if it fails, build the missing grid from the
-   `text_format` and `uuid` helpers.
