@@ -215,6 +215,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-stage-concurrent.sh` (8) | the stage drain of `pmax` runs while a second session inserts single rows: no row lost or duplicated, staging table dropped, late rows left in `pmax` are drained by one more call, no `error` in `part_log` | 0.8.0 |
 | `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | M5, done |
 | `test-long-statement.sql` (8) | statements over 64 KB are logged and executed (`LONGTEXT`) | M5, done |
+| `test-scale-many-partitions.sql` (71) | one hourly table with 1000 partitions: one premake statement for the whole gap, names and bounds in order, rows per partition, `show_partitions`, the views and the dump (clause over 64 KB) see all of them, retention drops 600 in one statement, a second run changes nothing, the 8192 guard refused by configuration with the exact alert | 0.9.0 |
 | `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
 | `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
 | `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
