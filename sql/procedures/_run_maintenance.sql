@@ -10,8 +10,10 @@ DELIMITER $$
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
--- The lock and the session values are released and restored also when a statement fails.
--- A run over every table ends by purging part_log rows older than setting log_retention_days.
+-- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
+-- returns no rows). The lock and the session values are released and restored also when a statement fails.
+-- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
+-- at most 10000 rows per call.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
 proc: BEGIN

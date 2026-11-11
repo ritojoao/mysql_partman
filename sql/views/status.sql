@@ -2,7 +2,7 @@
 -- estimates or counts of the moment you read; nothing is scanned.
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
---                           after now (UTC for epoch tables). Id: after the last partition that holds rows (estimates).
+--                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked

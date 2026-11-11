@@ -4,8 +4,8 @@ DELIMITER $$
 
 -- Retention for one managed table, with explicit values: the partitions that expired are dropped, or
 -- exchanged into archive tables (p_keep = 1). The last partition before pmax (the last one, without pmax) is never removed.
--- Used by _maintain_one with the configured values and by drop_partition_time and drop_partition_id
--- with the ones the caller gave. Nothing in part_config changes.
+-- Used by _maintain_core (through _maintain_one) with the configured values and by _drop_partition (behind
+-- drop_partition_time and drop_partition_id) with the ones the caller gave. Nothing in part_config changes.
 --   p_retention   time: interval '<n> <unit>'; id: an integer in a string
 --   p_keep        1 = EXCHANGE into archive tables, 0 = DROP PARTITION
 --   p_rschema     schema for archive tables; NULL = the schema of the table

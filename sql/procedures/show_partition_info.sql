@@ -3,7 +3,7 @@ DROP PROCEDURE IF EXISTS show_partition_info;
 DELIMITER $$
 
 -- The row show_partitions returns for one partition (same columns, also in partman.partman_result).
--- Raises 'partman: partition not found' when the table has no partition of that name.
+-- Raises 'partman: partition not found: <name>' when the table has no partition of that name.
 CREATE PROCEDURE show_partition_info(IN p_table VARCHAR(261), IN p_partition VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);

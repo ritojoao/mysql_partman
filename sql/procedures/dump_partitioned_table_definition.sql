@@ -11,7 +11,7 @@ DELIMITER $$
 --                   (a subpartitioned table: ... SUBPARTITION BY HASH(expr) SUBPARTITIONS n (...); the subpartitions
 --                   take their default names, and DATA DIRECTORY of single partitions is not part of it)
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
---                   the options that are not the default (premake at least 1, as create_partition requires);
+--                   the options of the table, null ones left out (premake at least 1, as create_partition requires);
 --                   no start_partition: run it on a table already carrying the PARTITION BY clause (the subpartitioning
 --                   is read from the table, so it has no option here; partition_data_directory does)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
