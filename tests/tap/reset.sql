@@ -7,6 +7,7 @@ DROP DATABASE IF EXISTS t_archive;
 CREATE DATABASE t_archive;
 TRUNCATE partman.part_config;
 TRUNCATE partman.part_log;
+TRUNCATE partman.part_async_queue;
 TRUNCATE partman.part_settings;
 INSERT INTO partman.part_settings (name, value) VALUES
   ('maintenance_wait', '0'),

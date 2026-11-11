@@ -30,11 +30,11 @@ plugin and no daemon. The only things that must exist outside are a scheduler
 
 ```
 sql/
-  tables/      part_config.sql, part_log.sql, part_settings.sql
+  tables/      part_config.sql, part_log.sql, part_settings.sql, part_async_queue.sql
   functions/   one file per stored function (pure, no dynamic SQL)
   procedures/  one file per stored procedure
   views/       partitions.sql, status.sql
-  events/      run_maintenance_event.sql
+  events/      run_maintenance_event.sql, partition_data_async_event.sql (disabled)
   header.sql   CREATE DATABASE, USE, version table row
 build.sh       concatenates the above into dist/mysql_partman--<version>.sql
 dist/          generated install files (committed for each release)

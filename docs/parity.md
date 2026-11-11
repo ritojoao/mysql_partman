@@ -23,7 +23,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `create_parent` | `create_parent(table, control, type, interval, premake)`, wrapper over `create_partition` | done |
 | `create_sub_partition` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | done (0.7.0), partial: HASH and KEY only, one level; RANGE or LIST subpartitions do not exist in MySQL |
 | `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval; `p_analyze` is option `analyze` (0.9.0, default false); `p_batch_interval` and `p_batch_count` are option `batch_interval` (one partition interval per batch, skipping empty ones) with `batches` (0.9.0) |
-| `partition_data_async` | none | not planned: `partition_data_proc` never hides rows from the table while it copies. The pmax drain has two methods: blocking `REORGANIZE` slices of `batch_size` rows (default), and opt-in `"method": "stage"` (0.8.0), which moves rows through a staging table with row locks only; the rows are out of the table until their partitions exist |
+| `partition_data_async` | `partition_data_async(table, options)`, `partition_data_async_cancel(job_id)`, `partition_data_async_run()`, table `part_async_queue`, event `partition_data_async_event` | done (0.9.0), differs: there is no background worker process, so a job is a row in a queue that the event (created disabled, every minute) or a call of `partition_data_async_run` works off, one run of `partition_data_proc` per tick, resuming a run that stopped early (`batches`, `max_wait`). The pmax drain itself is as in `partition_data_proc`: blocking `REORGANIZE` slices of `batch_size` rows (default), or opt-in `"method": "stage"` (0.8.0) through a staging table with row locks only |
 | `create_partition_time`, `create_partition_id` | same names | done |
 | `run_maintenance`, `run_maintenance_proc` | `run_maintenance()`, `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)` | done |
 | `run_analyze` | `run_analyze` | done |
@@ -116,7 +116,7 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 | uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-gap-fill-text-uuid`, `test-datetime-string`, `test-subpart-text-uuid` | only HASH subpartitions are covered on text and uuid columns |
 | sub-partition | `test-subpart-hash`, `-key`, `-adopt`, `-id` | time-in-time and time-in-id: not planned |
 | undo | `test-undo-partition-time`, `test-undo-partition-id` | none |
-| procedures | `test-partition-data-source-time/id`, `-pmax`, `-resume`, `-order`, `test-run-maintenance-proc` | async: not planned |
+| procedures | `test-partition-data-source-time/id`, `-pmax`, `-resume`, `-order`, `-async`, `test-run-maintenance-proc` | none |
 | retention | `test-time-retention-*`, `test-id-retention`, `test-retention-keep-index`, `test-archive-*` | none |
 | default-table data | `test-check-default`, `test-pmax-repair`, `test-no-pmax`, `test-partition-data-pmax`, `test-partition-data-stage` | none |
 | dump definition | `test-dump-definition` | none |
@@ -163,8 +163,8 @@ re-counted for this version.
 Audit of 2026-11-11 against the current pg_partman `doc/pg_partman.md`, `doc/pg_partman_howto.md`, `README.md` and the
 file names in `test/` (public files, read as data). Reviewed: 29 documented objects (functions, procedures, scripts),
 about 65 parameters, 26 `part_config` columns and 5 background-worker settings. Everything not in the table below
-exists here, in the same or a different form, and is covered by sections 1 to 5. `partition_data_async`,
-`config_cleanup` and `run_analyze` are not in the current `pg_partman.md`; they stay tracked in section 1.1.
+exists here, in the same or a different form, and is covered by sections 1 to 5. `config_cleanup` and
+`run_analyze` are not in the current `pg_partman.md`; they stay tracked in section 1.1.
 
 Rows are ordered by value for a MySQL user, most useful first.
 
@@ -173,7 +173,6 @@ Rows are ordered by value for a MySQL user, most useful first.
 | pg_partman item | what it does | makes sense in MySQL? | effort | pg_partman test as a model |
 |---|---|---|---|---|
 | `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: a fixed set exists; by-name functions need a refactor of the bound handling, see [design_time_encoder.md](design_time_encoder.md) | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
-| `partition_data_async` | moves data in a separate job | partly: `partition_data_proc` is resumable and shows all rows, `stage` is opt-in | M | `test_procedure/` |
 | time and id subpartitions (`create_sub_parent`, `part_config_sub`) | a second partition level by time or id | no: MySQL allows only HASH and KEY subpartitions | L | `test-id-time-subpart-custom-start.sql`, `test-time-epoch-id-subpart-native.sql` |
 | tablespace per partition | places each child in a tablespace | partly: only `DATA DIRECTORY`; MySQL refuses `TABLESPACE` on partitioned tables | - | `test_tablespace/` |
 | `stop_sub_partition`, `sub_partition_set_full` | stops creating child sets, speeds up maintenance | no: the server creates subpartitions with each partition | - | none |

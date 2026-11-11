@@ -24,7 +24,7 @@ The install file is committed as `dist/mysql_partman--0.9.0.sql`. Only developer
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-This creates the `partman` schema with `part_config`, `part_log`, `part_settings`, the routines, two views and an hourly event. Running it again keeps the tables and the event and replaces the routines and views. To remove everything, `DROP DATABASE partman;`.
+This creates the `partman` schema with `part_config`, `part_log`, `part_settings`, `part_async_queue`, the routines, two views and two events (an hourly one, and `partition_data_async_event`, disabled). Running it again keeps the tables and the event and replaces the routines and views. To remove everything, `DROP DATABASE partman;`.
 
 Upgrading from an older version needs the update files first; see the install section of the [README](../README.md).
 

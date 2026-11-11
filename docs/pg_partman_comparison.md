@@ -37,7 +37,7 @@ when it is not stated in the pg_partman documentation this page was written from
 | constraint columns (`constraint_cols`, `apply_constraints`) | not available | MySQL prunes only on the partition key |
 | per-partition privileges and replica identity | not available | Partitions have neither |
 | per-partition tablespace | `partition_data_directory` option (`DATA DIRECTORY`) | `TABLESPACE` is not available: MySQL refuses shared tablespaces for partitioned tables |
-| `partition_data_async` | not available | `partition_data_proc` never hides rows from readers, so there is nothing to make async |
+| `partition_data_async` | `partition_data_async(table, options)`, `partition_data_async_cancel(job_id)`, `partition_data_async_run()` (0.9.0) | A job is a row in `partman.part_async_queue`, worked off by the event `partition_data_async_event` (created disabled, every minute) or by `partition_data_async_run`; each tick is one run of `partition_data_proc` on the pmax drain, so the caller does not wait. No background worker process is involved |
 | online partitioning of a live table | recipe in [migrate_to_partman.md](migrate_to_partman.md#b-new-table-partition_data_proc-swap); the `dry_run` option of `create_partition` prints the `ALTER` and gh-ost, pt-online-schema-change and spirit command lines (the command lines are not exercised by CI) | Scheduled maintenance never copies a table |
 
 Not verified: whether `datetime_string` and `p_jobmon` are still present in every pg_partman 5.x minor release.
