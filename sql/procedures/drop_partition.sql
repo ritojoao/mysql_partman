@@ -57,8 +57,11 @@ BEGIN
       SET v_val = JSON_EXTRACT(p_options, '$.reference_timestamp');
       IF JSON_TYPE(v_val) = 'STRING' THEN
         SET v_txt = JSON_UNQUOTE(v_val);
-        IF v_txt REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?$' THEN
-          SET v_ref = CAST(LEFT(v_txt, 19) AS DATETIME);
+        -- Checked as text first: under strict mode a CAST of a date that does not exist is an error, not NULL.
+        IF v_txt REGEXP '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]) ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,6})?$' THEN
+          IF CAST(SUBSTRING(v_txt, 9, 2) AS UNSIGNED) <= DAY(LAST_DAY(CONCAT(LEFT(v_txt, 7), '-01'))) THEN
+            SET v_ref = CAST(LEFT(v_txt, 19) AS DATETIME);
+          END IF;
         END IF;
         IF v_ref IS NULL OR v_ref < '1000-01-01 00:00:00' OR DATE_FORMAT(v_ref, '%Y-%m-%d %H:%i:%s') <> LEFT(v_txt, 19) THEN
           CALL _fail('option reference_timestamp must be a valid datetime, ''YYYY-MM-DD HH:MM:SS''');
