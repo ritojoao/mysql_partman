@@ -600,7 +600,7 @@ main: BEGIN
       SELECT v_sql AS alter_sql, v_clause AS partition_clause,
              _gh_ost_cmd(v_schema, v_table, v_clause) AS gh_ost,
              _pt_osc_cmd(v_schema, v_table, v_clause) AS pt_osc,
-             IF(_server_flavor() = 'mysql', _spirit_cmd(v_schema, v_table, v_clause), CAST(NULL AS CHAR)) AS spirit,
+             IF(_server_flavor() = 'mysql', _spirit_cmd(v_schema, v_table, v_clause), NULL) AS spirit,
              IF(LOCATE(',', v_schema) > 0 OR LOCATE(',', v_table) > 0,
                 'pt_osc is NULL: a comma in the schema or table name cannot be written in the DSN; write it by hand',
                 CAST(NULL AS CHAR)) AS note;
