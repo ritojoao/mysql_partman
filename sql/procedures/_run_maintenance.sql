@@ -59,8 +59,9 @@ proc: BEGIN
       SET v_role = NULL;
       IF _server_flavor() = 'mysql' THEN
         SET @partman_role = NULL;
-        SET @partman_q = CONCAT('SELECT MEMBER_ROLE INTO @partman_role FROM performance_schema.replication_group_members ',
-                                'WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1');
+        -- A scalar subquery, not SELECT ... INTO: no row must not raise NOT FOUND for the cursor handler below.
+        SET @partman_q = CONCAT('SET @partman_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members ',
+                                'WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1)');
         PREPARE partman_q FROM @partman_q;
         EXECUTE partman_q;
         DEALLOCATE PREPARE partman_q;
