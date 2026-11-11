@@ -5,8 +5,10 @@ DELIMITER $$
 -- Read the server load once. p_reason is NULL when every limit given is respected (a NULL limit is not checked),
 -- else a short text such as 'Threads_running 12 > 5' or 'history list length 900 > 500'. The external throttle flag
 -- (part_throttle, set by throttle_set, see _throttle_reason) is read on every call, whatever limits are given, and
--- comes first: while it is on p_reason is 'throttled: <reason>' (the reason cut to 200 characters). A value that cannot be
--- read (no row, no privilege, performance_schema off) counts as not exceeded. Threads_running comes from
+-- comes first: while it is on p_reason is 'throttled: <reason>' (the reason cut to 200 characters). The flag fails
+-- closed: when reading it raises an error (table missing, privilege lost) p_reason is 'throttled: the throttle flag
+-- cannot be read'. Any other value that cannot be read (no row, no privilege, performance_schema off) counts as not
+-- exceeded. Threads_running comes from
 -- performance_schema.global_status on MySQL and from information_schema.GLOBAL_STATUS on MariaDB, where
 -- performance_schema is off by default; the table name is chosen at run time, so the routine compiles on both.
 -- The history list length is the InnoDB metric trx_rseg_history_len. The applier queue is the largest
@@ -27,10 +29,15 @@ BEGIN
 
   SET p_reason = NULL;
   SET v_hooks = _test_hooks_on();
-  SET v_flag = _throttle_reason();
-  IF v_flag IS NOT NULL THEN
-    SET p_reason = CONCAT('throttled: ', LEFT(v_flag, 200));
-  END IF;
+  -- the flag read fails closed: when it raises (part_throttle missing after a partial upgrade, privilege lost) the
+  -- run is held, because an unreadable flag must not mean "not paused"; this handler covers the flag read only
+  BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION SET p_reason = 'throttled: the throttle flag cannot be read';
+    SET v_flag = _throttle_reason();
+    IF v_flag IS NOT NULL THEN
+      SET p_reason = CONCAT('throttled: ', LEFT(v_flag, 200));
+    END IF;
+  END;
   IF p_reason IS NULL AND p_max_threads IS NOT NULL THEN
     IF v_hooks = 1 AND @partman_test_threads_running IS NOT NULL THEN
       SET v_threads = @partman_test_threads_running;
