@@ -207,6 +207,7 @@ File names mirror pg_partman where the case is the same.
 | `test-log-purge.sql` | `log_retention_days` | M2 |
 | `test-instant-column.sql` | EXCHANGE refused, alert logged | M2 |
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | M1 |
+| `shell/test-examples.sh` | every script under `examples/` runs without error and cleans up | 0.9.0 |
 | `shell/test-long-trx.sh` | pre-check skips the table | M2 |
 | `shell/test-concurrent-run.sh` | second run skips | M1 |
 | `shell/test-concurrent-data.sh` (9) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released | M5, done |
