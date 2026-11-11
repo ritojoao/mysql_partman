@@ -253,7 +253,7 @@ All per table, in `partman.part_config`:
 | `retention` | `NULL` | same format as the interval; `NULL` keeps everything |
 | `retention_keep_table` | 1 | 1 = archive with EXCHANGE instead of dropping |
 | `retention_schema` | `NULL` | schema for archive tables |
-| `max_partitions_per_run` | 100 | refuse to add more than this in one run (guards against a far-future row in `pmax`) |
+| `max_partitions_per_run` | 100 | refuse to add more than this in one run (guards against a far-future row in `pmax`); on an `id` table the same run then skips retention, which is measured from `MAX(control)`, and logs a `retention` alert |
 | `lock_wait_timeout` | 5 | seconds, set for the session before each table's statements |
 | `lock_retries` | 3 | extra attempts after a lock wait timeout or deadlock |
 | `lock_retry_sleep` | 2 | seconds between attempts |
