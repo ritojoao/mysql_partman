@@ -65,7 +65,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 
 | pg_partman parameter | mysql_partman | status |
 |---|---|---|
-| `p_time_encoder`, `p_time_decoder` | options `time_encoder` and `time_decoder` (0.9.0, `schema.function` names, integer or `CHAR`/`VARCHAR` column), plus the fixed sets `text_format`, `epoch`, `uuid` (`v1`, `v7`) | done (0.9.0): procedures call the functions by name through dynamic SQL; the views `partitions` and `status` cannot, so `partitions` shows stored bounds and `status.premade` is 0, see [design_time_encoder.md](design_time_encoder.md) |
+| `p_time_encoder`, `p_time_decoder` | options `time_encoder` and `time_decoder` (0.9.0, `schema.function` names, integer or `CHAR`/`VARCHAR` column), plus the fixed sets `text_format`, `epoch`, `uuid` (`v1`, `v7`) | done (0.9.0): procedures call the functions by name through dynamic SQL; the views `partitions` and `status` cannot, so `partitions` shows stored bounds and `status.premade` is NULL, see [design_time_encoder.md](design_time_encoder.md) |
 | `p_control_not_null` | nullable control columns are refused | not planned: MySQL puts NULL in the lowest partition |
 | `p_default_table` | option `pmax` | done |
 | `p_template_table`, `p_constraint_cols`, `p_jobmon` | none | not planned |
