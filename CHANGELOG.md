@@ -32,6 +32,7 @@ Two new tables, `part_async_queue` and `part_throttle`, and two new columns in `
 - tests: `test-gap-fill-text-uuid.sql` (69 assertions) runs `partition_gap_fill` on a `text_format` table and on UUIDv7 tables (`BINARY(16)` and `CHAR(36)`): dry run, daily pieces, bounds in the column's format, rows per piece, second run.
 - tests: `test-partition-data-names.sql` (stage drain with the same table name in two schemas, dotted and 64-character names), `test-handler-paths.sql`.
 - tests: `test-subpart-key-text-uuid.sql` (24 assertions) runs KEY subpartitions on the text and UUID layouts: KEY on a `CHAR(19)` compact text column, KEY on two columns with a UUIDv7 `BINARY(16)` column, KEY on a case-insensitive `CHAR(36)` UUIDv7 column; creation, method in `information_schema`, subpartition count per partition, premake, retention.
+- tests: `test-migrate-zabbix.sql` (15 assertions) follows the Zabbix steps of `docs/migrate_to_partman.md`: a `RANGE (clock)` table on a signed `INT` with Zabbix partition names and no pmax is refused twice (epoch fit, then the method), rebuilt to `INT UNSIGNED` and `RANGE COLUMNS(clock)`, adopted with the guide's call; old names kept, premake by `ADD PARTITION`, an insert past the last bound refused, retention without archive tables.
 
 ### Changed
 
