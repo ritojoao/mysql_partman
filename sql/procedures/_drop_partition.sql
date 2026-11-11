@@ -97,7 +97,7 @@ BEGIN
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     action    VARCHAR(32) NOT NULL,
-    statement TEXT NULL,
+    statement LONGTEXT NULL,
     message   TEXT NULL
   );
   INSERT INTO partman_result

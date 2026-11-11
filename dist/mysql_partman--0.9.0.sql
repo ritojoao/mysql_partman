@@ -1706,7 +1706,8 @@ proc: BEGIN
   DECLARE v_limit BIGINT UNSIGNED;
   DECLARE v_n, v_k, v_j, v_done, v_nparts, v_i_last, v_i_lo BIGINT;
   DECLARE v_pos INT;
-  DECLARE v_fq, v_list, v_sql, v_msg TEXT;
+  DECLARE v_fq, v_msg TEXT;
+  DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_ok BOOL;
   DECLARE v_haspmax TINYINT;
   DECLARE v_sn BIGINT;
@@ -1934,7 +1935,7 @@ BEGIN
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     action    VARCHAR(32) NOT NULL,
-    statement TEXT NULL,
+    statement LONGTEXT NULL,
     message   TEXT NULL
   );
   INSERT INTO partman_result
@@ -2644,7 +2645,8 @@ BEGIN
   DECLARE v_retention VARCHAR(32);
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
   DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
-  DECLARE v_fq, v_afq, v_sql, v_drop, v_dropq, v_idx, v_msg TEXT;
+  DECLARE v_fq, v_afq, v_idx, v_msg TEXT;
+  DECLARE v_sql, v_drop, v_dropq LONGTEXT;
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
@@ -3983,7 +3985,8 @@ BEGIN
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
   DECLARE v_n, v_k, v_j, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
-  DECLARE v_fq, v_list, v_sql, v_msg TEXT;
+  DECLARE v_fq, v_msg TEXT;
+  DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_ok, v_found BOOL;
   DECLARE v_sn BIGINT;
 
@@ -4026,7 +4029,7 @@ BEGIN
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     action    VARCHAR(32) NOT NULL,
-    statement TEXT NULL,
+    statement LONGTEXT NULL,
     message   TEXT NULL
   );
 
