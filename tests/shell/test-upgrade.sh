@@ -59,11 +59,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 145
+tap_plan 146
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 145; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 146; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -234,6 +234,9 @@ same_layout "0.8.0 layout equals the 0.7.0 layout" cols_chain_070 cols_chain_080
 cfg080=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
 log080=$(q "SELECT COUNT(*) FROM partman.part_log")
 parts_before=$(parts t up)
+out=$(sql < "$DIST" 2>&1); rc=$?
+if (( rc != 0 )); then has "$VERSION install is refused on the 0.8.0 layout" "$out" "partman: part_config has an older layout; apply updates/mysql_partman--0.8.0--0.9.0.sql first"
+else fail "$VERSION install is refused on the 0.8.0 layout" "$out"; fi
 out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 applies" || fail "update 0.8.0--0.9.0 applies" "$out"
 eq "update 0.8.0--0.9.0 kept the part_log rows" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log080"
 eq "update 0.8.0--0.9.0 created part_async_queue with 10 columns" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_async_queue'")" "10"

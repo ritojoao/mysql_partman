@@ -1110,19 +1110,25 @@ DROP PROCEDURE IF EXISTS _check_time_codec;
 DELIMITER $$
 
 -- Check a custom time encoder and decoder before a table is created with them (method range_columns_custom).
--- p_encoder and p_decoder are 'schema.function'; p_ctype is the DATA_TYPE of the control column. Errors:
+-- p_encoder and p_decoder are 'schema.function'; p_ctype is the DATA_TYPE and p_coltype the COLUMN_TYPE of the
+-- control column (for the length of a CHAR/VARCHAR and for unsigned). Errors:
 --   - both names must be given, each as schema.function, with only the characters of a plain identifier
 --   - each must exist as a FUNCTION, be DETERMINISTIC and take exactly one parameter
 --   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
+--   - every sampled value must fit the control column: text no longer than the column, an integer inside the
+--     range of the column type (tinyint to bigint, signed or unsigned)
 --   - on a fixed set of instants (UTC, whole seconds) the bounds must be strictly increasing, and the decoder must
 --     give back the instant the encoder was given (round trip). A sample, not a proof: a function that breaks the
 --     order between the samples passes. Text must increase both byte by byte and with letter case folded, so the
 --     order holds under a binary and under a case-insensitive collation of the column
 -- Each user function is called through _encode_time_by and _decode_value_by (dynamic SQL).
-CREATE PROCEDURE _check_time_codec(IN p_encoder VARCHAR(140), IN p_decoder VARCHAR(140), IN p_ctype VARCHAR(16))
+CREATE PROCEDURE _check_time_codec(IN p_encoder VARCHAR(140), IN p_decoder VARCHAR(140), IN p_ctype VARCHAR(16),
+                                  IN p_coltype VARCHAR(64))
 BEGIN
   DECLARE v_i INT DEFAULT 0;
+  DECLARE v_k, v_len INT;
+  DECLARE v_min, v_max DECIMAL(20, 0);
   DECLARE v_t, v_back DATETIME;
   DECLARE v_txt, v_prev VARCHAR(40);
   DECLARE v_raw VARCHAR(140);
@@ -1160,6 +1166,19 @@ BEGIN
   END WHILE;
 
   SET v_is_text = p_ctype IN ('char', 'varchar');
+  IF v_is_text THEN
+    -- CHARACTER_MAXIMUM_LENGTH, from char(n) or varchar(n)
+    SET v_len = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(p_coltype, '(', -1), ')', 1) AS UNSIGNED);
+  ELSE
+    SET v_k = FIELD(p_ctype, 'tinyint', 'smallint', 'mediumint', 'int', 'bigint');
+    IF p_coltype LIKE '%unsigned%' THEN
+      SET v_min = 0,
+          v_max = CAST(ELT(v_k, '255', '65535', '16777215', '4294967295', '18446744073709551615') AS DECIMAL(20, 0));
+    ELSE
+      SET v_min = CAST(ELT(v_k, '-128', '-32768', '-8388608', '-2147483648', '-9223372036854775808') AS DECIMAL(20, 0)),
+          v_max = CAST(ELT(v_k, '127', '32767', '8388607', '2147483647', '9223372036854775807') AS DECIMAL(20, 0));
+    END IF;
+  END IF;
   SET v_prev = NULL;
   SET v_i = 0;
   WHILE v_i < 5 DO
@@ -1171,8 +1190,19 @@ BEGIN
       IF v_raw NOT REGEXP '^[0-9A-Za-z_.:-]{1,38}$' THEN
         CALL _fail('time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -');
       END IF;
-    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,19}$' THEN
+    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,20}$' THEN
       CALL _fail('time_encoder must return an integer');
+    END IF;
+
+    -- the value must fit the control column: text no longer than the column, an integer inside the type's range
+    IF v_is_text THEN
+      IF CHAR_LENGTH(v_raw) > v_len THEN
+        CALL _fail('time_encoder value does not fit the column');
+      END IF;
+    ELSE
+      IF CAST(v_raw AS DECIMAL(20, 0)) < v_min OR CAST(v_raw AS DECIMAL(20, 0)) > v_max THEN
+        CALL _fail('time_encoder value does not fit the column');
+      END IF;
     END IF;
 
     CALL _decode_value_by('range_columns_custom', 'none', p_decoder, v_raw, v_back);
@@ -1186,7 +1216,7 @@ BEGIN
            OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
           CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
         END IF;
-      ELSEIF CAST(v_raw AS SIGNED) <= CAST(v_prev AS SIGNED) THEN
+      ELSEIF CAST(v_raw AS DECIMAL(20, 0)) <= CAST(v_prev AS DECIMAL(20, 0)) THEN
         CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
       END IF;
     END IF;
@@ -1382,7 +1412,7 @@ main: BEGIN
   -- The partition type follows from the column type.
   IF v_enc IS NOT NULL THEN
     -- plain RANGE COLUMNS on the value the user function gives; bounds are the encoder of the boundary instant (UTC)
-    CALL _check_time_codec(v_enc, v_dec, v_ctype);
+    CALL _check_time_codec(v_enc, v_dec, v_ctype, v_coltype);
     SET v_type = 'time', v_pm = 'range_columns_custom';
   ELSEIF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
@@ -2242,8 +2272,8 @@ DELIMITER $$
 --   bound_desc  PARTITION_DESCRIPTION as stored ('MAXVALUE' for pmax)
 --   upper_t     time tables: the upper bound as an instant, by _bound_to_time; NULL for pmax and for id tables.
 --               Local time (session time zone, which the caller sets with _tz_enter) or UTC, as _bound_to_time says.
---               Method range_columns_custom: UTC, by the user function part_config.time_decoder, one partition at
---               a time (_decode_value_by).
+--               Method range_columns_custom: UTC, by the user function part_config.time_decoder, called once per
+--               bound in one ordered pass over the partitions (_decode_value_by).
 --   table_rows, data_bytes, index_bytes  statistics (estimates) summed over subpartitions, from the same read
 --               of information_schema as the bounds, so a partition cannot have a bound without its statistics.
 --               A caller that wants them fresh sets information_schema_stats_expiry = 0 first (_bounds does).
@@ -2257,8 +2287,6 @@ BEGIN
   DECLARE v_pm VARCHAR(32);
   DECLARE v_epoch VARCHAR(16);
   DECLARE v_dec VARCHAR(140);
-  DECLARE v_desc VARCHAR(64);
-  DECLARE v_pos, v_next INT;
   DECLARE v_t DATETIME;
 
   SELECT table_schema, table_name, partition_type, partition_method, epoch
@@ -2292,25 +2320,41 @@ BEGIN
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
    GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
 
-  -- custom encoder: the user function cannot be called inside a query by name, so decode one partition at a time
-  -- through _decode_value_by (dynamic SQL) and write the instant back. Text bounds lose their outer quotes first.
+  -- custom encoder: the user function cannot be called inside a query by name, so one ordered pass with a cursor
+  -- calls _decode_value_by (dynamic SQL) once per bound. The instants go to a second session table and are written
+  -- back with one UPDATE after the pass, so the cursor never reads a table that changes under it. Text bounds lose
+  -- their outer quotes first.
   IF v_pm = 'range_columns_custom' THEN
     SELECT time_decoder INTO v_dec FROM part_config WHERE id = p_id;
-    SET v_pos = 0;
-    decode_loop: LOOP
-      SET v_next = NULL;
-      SELECT MIN(pos) INTO v_next FROM _partition_decoded WHERE pos > v_pos AND bound_desc <> 'MAXVALUE';
-      IF v_next IS NULL THEN
-        LEAVE decode_loop;
-      END IF;
-      SET v_pos = v_next;
-      SELECT bound_desc INTO v_desc FROM _partition_decoded WHERE pos = v_pos;
-      IF LEFT(v_desc, 1) = '''' THEN
-        SET v_desc = SUBSTRING(v_desc, 2, CHAR_LENGTH(v_desc) - 2);
-      END IF;
-      CALL _decode_value_by(v_pm, v_epoch, v_dec, v_desc, v_t);
-      UPDATE _partition_decoded SET upper_t = v_t WHERE pos = v_pos;
-    END LOOP;
+    DROP TEMPORARY TABLE IF EXISTS _partition_decoded_t;
+    CREATE TEMPORARY TABLE _partition_decoded_t (pos INT NOT NULL PRIMARY KEY, upper_t DATETIME NULL);
+    BEGIN
+      DECLARE v_done TINYINT DEFAULT 0;
+      DECLARE v_cpos INT;
+      DECLARE v_cdesc VARCHAR(64);
+      DECLARE c_bounds CURSOR FOR
+        SELECT pos, bound_desc FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' ORDER BY pos;
+
+      OPEN c_bounds;
+      decode_loop: LOOP
+        -- the handler covers the FETCH alone: a NOT FOUND raised by the user function must not end the pass
+        BEGIN
+          DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
+          FETCH c_bounds INTO v_cpos, v_cdesc;
+        END;
+        IF v_done = 1 THEN
+          LEAVE decode_loop;
+        END IF;
+        IF LEFT(v_cdesc, 1) = '''' THEN
+          SET v_cdesc = SUBSTRING(v_cdesc, 2, CHAR_LENGTH(v_cdesc) - 2);
+        END IF;
+        CALL _decode_value_by(v_pm, v_epoch, v_dec, v_cdesc, v_t);
+        INSERT INTO _partition_decoded_t (pos, upper_t) VALUES (v_cpos, v_t);
+      END LOOP;
+      CLOSE c_bounds;
+    END;
+    UPDATE _partition_decoded d JOIN _partition_decoded_t t ON t.pos = d.pos SET d.upper_t = t.upper_t;
+    DROP TEMPORARY TABLE _partition_decoded_t;
   END IF;
 END$$
 
@@ -2566,6 +2610,10 @@ BEGIN
       DEALLOCATE PREPARE partman_q;
       IF @partman_cv IS NULL THEN
         CALL _fail('time_encoder returned NULL');
+      END IF;
+      -- p_txt holds 38 characters and two quotes; a longer value would be cut silently
+      IF CHAR_LENGTH(CAST(@partman_cv AS CHAR)) > 38 THEN
+        CALL _fail('time_encoder returned more than 38 characters');
       END IF;
       SET p_txt = IF(p_ctype IN ('char', 'varchar'), QUOTE(CAST(@partman_cv AS CHAR)), CAST(@partman_cv AS CHAR));
     END IF;
