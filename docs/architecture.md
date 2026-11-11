@@ -163,7 +163,7 @@ Procedures convert one instant or one row value through `_encode_time` and `_dec
 `_time_to_bound` and `_value_to_time` for the table's configuration id. For method `range_columns_custom` they call
 the user functions in `part_config.time_encoder` and `time_decoder` by name through dynamic SQL (`_encode_time_by`,
 `_decode_value_by`, which also serve `_create_partition` before the configuration row exists). `_decode_bounds` then
-decodes one partition at a time instead of with `_bound_to_time`. `_check_time_codec` validates a pair of functions at
+decodes the bounds in one ordered cursor pass instead of with `_bound_to_time`. `_check_time_codec` validates a pair of functions at
 create time and `_check_custom_bounds` checks the bounds of an adopted table. The views cannot call a user function, so
 `partitions` shows the stored bounds and `status.premade` is NULL for such a table.
 

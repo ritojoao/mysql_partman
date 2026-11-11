@@ -1190,7 +1190,7 @@ BEGIN
       IF v_raw NOT REGEXP '^[0-9A-Za-z_.:-]{1,38}$' THEN
         CALL _fail('time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -');
       END IF;
-    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,19}$' THEN
+    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,20}$' THEN
       CALL _fail('time_encoder must return an integer');
     END IF;
 
@@ -1216,7 +1216,7 @@ BEGIN
            OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
           CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
         END IF;
-      ELSEIF CAST(v_raw AS SIGNED) <= CAST(v_prev AS SIGNED) THEN
+      ELSEIF CAST(v_raw AS DECIMAL(20, 0)) <= CAST(v_prev AS DECIMAL(20, 0)) THEN
         CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
       END IF;
     END IF;
@@ -2334,11 +2334,14 @@ BEGIN
       DECLARE v_cdesc VARCHAR(64);
       DECLARE c_bounds CURSOR FOR
         SELECT pos, bound_desc FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' ORDER BY pos;
-      DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
 
       OPEN c_bounds;
       decode_loop: LOOP
-        FETCH c_bounds INTO v_cpos, v_cdesc;
+        -- the handler covers the FETCH alone: a NOT FOUND raised by the user function must not end the pass
+        BEGIN
+          DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
+          FETCH c_bounds INTO v_cpos, v_cdesc;
+        END;
         IF v_done = 1 THEN
           LEAVE decode_loop;
         END IF;
@@ -2607,6 +2610,10 @@ BEGIN
       DEALLOCATE PREPARE partman_q;
       IF @partman_cv IS NULL THEN
         CALL _fail('time_encoder returned NULL');
+      END IF;
+      -- p_txt holds 38 characters and two quotes; a longer value would be cut silently
+      IF CHAR_LENGTH(CAST(@partman_cv AS CHAR)) > 38 THEN
+        CALL _fail('time_encoder returned more than 38 characters');
       END IF;
       SET p_txt = IF(p_ctype IN ('char', 'varchar'), QUOTE(CAST(@partman_cv AS CHAR)), CAST(@partman_cv AS CHAR));
     END IF;

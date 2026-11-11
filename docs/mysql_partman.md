@@ -459,7 +459,7 @@ for an integer column). The names are stored in `part_config.time_encoder` and `
   `status.premade` is NULL.
 - Refused: adopting a table that has subpartitions (`cannot be adopted with options time_encoder and time_decoder`) and
   `partition_data_proc` with `"method": "stage"`.
-- Untested with this method: new tables with subpartition options, `show_partition_name`, `check_default` and gap fill. A function that reads tables or has side effects is the caller's risk (it is called once per
+- Untested with this method: new tables with subpartition options and gap fill. A function that reads tables or has side effects is the caller's risk (it is called once per
   partition per maintenance run, through dynamic SQL).
 - The functions are called with the privileges of the routine owner; keep them in a schema the maintenance account
   can read (`EXECUTE`).

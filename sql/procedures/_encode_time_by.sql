@@ -26,6 +26,10 @@ BEGIN
       IF @partman_cv IS NULL THEN
         CALL _fail('time_encoder returned NULL');
       END IF;
+      -- p_txt holds 38 characters and two quotes; a longer value would be cut silently
+      IF CHAR_LENGTH(CAST(@partman_cv AS CHAR)) > 38 THEN
+        CALL _fail('time_encoder returned more than 38 characters');
+      END IF;
       SET p_txt = IF(p_ctype IN ('char', 'varchar'), QUOTE(CAST(@partman_cv AS CHAR)), CAST(@partman_cv AS CHAR));
     END IF;
   ELSE

@@ -71,11 +71,14 @@ BEGIN
       DECLARE v_cdesc VARCHAR(64);
       DECLARE c_bounds CURSOR FOR
         SELECT pos, bound_desc FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' ORDER BY pos;
-      DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
 
       OPEN c_bounds;
       decode_loop: LOOP
-        FETCH c_bounds INTO v_cpos, v_cdesc;
+        -- the handler covers the FETCH alone: a NOT FOUND raised by the user function must not end the pass
+        BEGIN
+          DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
+          FETCH c_bounds INTO v_cpos, v_cdesc;
+        END;
         IF v_done = 1 THEN
           LEAVE decode_loop;
         END IF;

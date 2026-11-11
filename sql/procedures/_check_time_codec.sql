@@ -83,7 +83,7 @@ BEGIN
       IF v_raw NOT REGEXP '^[0-9A-Za-z_.:-]{1,38}$' THEN
         CALL _fail('time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -');
       END IF;
-    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,19}$' THEN
+    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,20}$' THEN
       CALL _fail('time_encoder must return an integer');
     END IF;
 
@@ -109,7 +109,7 @@ BEGIN
            OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
           CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
         END IF;
-      ELSEIF CAST(v_raw AS SIGNED) <= CAST(v_prev AS SIGNED) THEN
+      ELSEIF CAST(v_raw AS DECIMAL(20, 0)) <= CAST(v_prev AS DECIMAL(20, 0)) THEN
         CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
       END IF;
     END IF;

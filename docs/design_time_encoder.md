@@ -129,7 +129,8 @@ Steps 4 to 6 shipped in 0.9.0. What was decided while writing them, and where it
 - **Views: raw bounds, no cache.** `partitions` shows the bound as stored, without quotes, for custom tables;
   `status.premade` is NULL for them (the view cannot call the decoder). No layout change beyond the two columns.
 - **`_decode_bounds` loops.** A set-based `INSERT ... SELECT` cannot call a function by name, so for custom tables it
-  fills the table with NULL instants and then decodes one partition at a time, with an `UPDATE`.
+  fills the table with NULL instants, decodes the bounds in one ordered cursor pass and writes them back with one
+  `UPDATE`.
 - **Validation lives in `_check_time_codec`** and runs once the control column type is known: both names, strict
   identifier pattern, `FUNCTION`, `DETERMINISTIC`, one parameter, an encoder result that is an integer (integer
   column) or 1 to 38 characters of `0-9 A-Z a-z _ . : -` (text column, so quoting a bound and reading it back is
