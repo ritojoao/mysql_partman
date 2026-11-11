@@ -45,7 +45,7 @@ The full list and the status of each pg_partman feature is in [docs/parity.md](d
 ## Requirements
 
 - MySQL 8.0 or 8.4. CI runs the suite on `mysql:8.0.39`, `mysql:8.4` and `mysql:latest`.
-- MariaDB is not supported yet; see [docs/mariadb.md](docs/mariadb.md).
+- MariaDB 10.11 or 11.4 (experimental until 1.0.0). CI runs the suite on both images; see [docs/mariadb.md](docs/mariadb.md) for the known differences.
 - An account that can create the `partman` schema and alter the managed tables.
 - `event_scheduler = ON` if you use the installed event. It is ON by default in MySQL 8.0, but OFF in the default
   RDS and Aurora parameter groups.
@@ -126,7 +126,7 @@ See [Scheduling](docs/mysql_partman.md#scheduling) and [docs/replication.md](doc
 | [docs/replication.md](docs/replication.md) | Replicas, failover and Group Replication. |
 | [docs/concurrency.md](docs/concurrency.md) | Locks, metadata locks, online schema change tools and backups. |
 | [docs/managed_services.md](docs/managed_services.md) | RDS, Aurora, Cloud SQL and Azure. |
-| [docs/mariadb.md](docs/mariadb.md) | MariaDB compatibility survey and porting plan. |
+| [docs/mariadb.md](docs/mariadb.md) | MariaDB support: status, known differences, what the suite skips. |
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit and which DDL runs. |
 | [docs/best_practices.md](docs/best_practices.md) | MySQL partitioning practices behind the design. |
 | [docs/pg_partman_comparison.md](docs/pg_partman_comparison.md) | Map from pg_partman to mysql_partman. |

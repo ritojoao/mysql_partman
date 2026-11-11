@@ -412,7 +412,6 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 
 - Prometheus metrics.
 - Run only on the primary in a replication topology.
-- MariaDB in the test matrix.
 
 ## Examples
 

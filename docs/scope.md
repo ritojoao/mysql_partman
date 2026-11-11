@@ -27,7 +27,7 @@ Companion documents:
 4. **Observable.** Everything maintenance does or refuses to do is in `part_log`;
    status views are ready for exporters.
 5. **Portable.** MySQL 8.0, 8.4 LTS and the current innovation/LTS release;
-   RDS/Aurora and other managed services; MariaDB as a later, separate target (survey and porting plan: [mariadb.md](mariadb.md)).
+   RDS/Aurora and other managed services; MariaDB 10.11 and 11.4 as an experimental target (status: [mariadb.md](mariadb.md)).
 
 ## Non-goals
 
@@ -242,16 +242,15 @@ export helper, and the 0.8.0 release.
 
 ### M8 — 0.9.0 MariaDB, then 1.0.0
 
-MariaDB 10.11 and 11.4 in the matrix (`CONVERT PARTITION TO TABLE`,
-`DROP PARTITION IF EXISTS`, skip `SYSTEM_TIME` tables). 1.0.0: upgrade path tested
+MariaDB 10.11 and 11.4 in the matrix, with the same install file and runtime branches
+(decided; status in [mariadb.md](mariadb.md)). `SYSTEM_TIME` tables are refused. Not done yet:
+`CONVERT PARTITION TO TABLE`, `DROP PARTITION IF EXISTS`. 1.0.0: upgrade path tested
 from every released version, migration guides (hand-rolled procedures, yahoo
 partition manager, Zabbix scripts), license chosen, API frozen.
 
 ## Open decisions
 
 - License (before the repository goes public).
-- Whether MariaDB lives in the same install file with runtime branches or in a
-  generated variant.
 - UUIDv7 support depends on how reliably binary boundaries round-trip through
   `information_schema.PARTITIONS`; it stays experimental. `create_partition` reads the bounds back and refuses
   with a clear error when they do not match; it passes the suite on 8.0.39, 8.4 and the latest image.

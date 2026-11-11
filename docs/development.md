@@ -148,10 +148,10 @@ Status: 7.1, 7.2 and 7.4 are done and already in the 0.6.0 tree (`bin/create_def
 
 ### M8 — 0.9.0 and 1.0.0
 
-Status: not started. There is no `_server_flavor()` yet; version differences are handled where they occur.
+Status: MariaDB 10.11 and 11.4 run the whole suite in CI (the MariaDB jobs may still fail the job without failing the build). `_server_flavor()` and `_server_version()` exist. Open: `CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`, the upgrade test from every release, 1.0.0 items.
 
 | # | task |
 |---|---|
-| 8.1 | `_server_flavor()`; MariaDB 10.11 and 11.4 in the matrix; fix differences (`information_schema` details, `CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`). Survey and porting plan: [mariadb.md](mariadb.md). |
+| 8.1 | `_server_flavor()`; MariaDB 10.11 and 11.4 in the matrix (done); optional MariaDB paths (`CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`) are open. Status and known differences: [mariadb.md](mariadb.md). |
 | 8.2 | Upgrade test from every released version. |
 | 8.3 | Migration guides finalized, SECURITY.md, CONTRIBUTING.md, license, 1.0.0. |
