@@ -120,6 +120,7 @@ explained in the reference).
 | `retention_keep_table` (default true: detach) | same; default true: exchange into `<table>_<partition>` | done (default changed in 0.3.0) |
 | `retention_schema` | same | done |
 | `retention_keep_index` | drop secondary indexes of the archive table when false | done (0.3.0) |
+| drop of very large partitions | exchange first (`retention_keep_table`), drop the archive off peak; hard link helper proposed in docs/design_large_drop.md | design (0.9.0) |
 | `retention_keep_publication`, `detach_before_drop`, `maintenance_role`, `inherit_privileges` | no equivalent mechanism | not planned |
 | `drop_partition_time`, `drop_partition_id` | same names; `drop_partition(table, options)` adds `keep_index` and `reference_timestamp` | done (0.4.0; `drop_partition` 0.9.0) |
 | never drop the newest partition | same | done |

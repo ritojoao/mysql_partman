@@ -39,6 +39,8 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 
 - [development.md](development.md): development rules and the work plan.
 - [design_time_encoder.md](design_time_encoder.md): design and steps for a user-supplied time encoder and decoder.
+- [design_large_drop.md](design_large_drop.md): design note on dropping very large partitions (exchange first,
+  hard link helper proposal, claims to verify on a server).
 - [testing.md](testing.md): the test suite.
 - [release.md](release.md): release checklist and `bin/release-check.sh`.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.
