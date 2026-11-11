@@ -128,7 +128,7 @@ Status: **done** (released), **Mn** (milestone below), **n/a** (no MySQL equival
 | `partition_data_time`, `partition_data_id`, `partition_data_proc` with `p_source_table` | `partition_data_proc(table, source_table, options)`: batched copy/move by primary key from a plain table into the managed one | done (0.6.0) |
 | `p_order` of `partition_data_proc` | `order` option (`ASC` default, `DESC`): pages the source by primary key, highest keys first with `DESC`; not for the pmax drain | done (0.7.0) |
 | moving rows out of the default | `partition_data_proc` with no source: creates the missing partitions under `pmax`'s rows, in slices of `batch_size` rows; option `method` `stage` (0.8.0) moves them through a staging table with row locks only | done (0.6.0, `stage` 0.8.0) |
-| `partition_data_async` | not needed: the source-table path never hides rows | n/a |
+| `partition_data_async` | `partition_data_async`, `partition_data_async_cancel`, `partition_data_async_run`, table `part_async_queue`, event `partition_data_async_event` (disabled until enabled) | done (0.9.0) |
 | offline partitioning of an existing table | `create_partition` with `allow_copy`: one blocking `ALTER TABLE ... PARTITION BY` | done (0.6.0) |
 | online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | howto and `docs/migrate_to_partman.md` (0.6.0); generated command lines not done |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | done (0.6.0) |

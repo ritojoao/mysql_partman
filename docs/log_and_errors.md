@@ -45,7 +45,7 @@ A cell with "yes" in the status columns means the action can be written with tha
 | `check_pmax` | | | | | yes | | | `_maintain_core` | rows found in the catch-all partition `pmax` |
 | `analyze` | yes | yes | yes | yes | | | | `_maintain_core` (option analyze of a run), `run_analyze`, `partition_data_proc` (option `analyze`) | `ANALYZE PARTITION` after a run, or `ANALYZE TABLE` from `run_analyze` or at the end of a finished `partition_data_proc` (via `_exec`; a failure there is an `error` row and does not fail the move); `error` without a statement when the table to analyze does not exist |
 | `gap_fill` | yes | yes | yes | yes | yes | | | `partition_gap_fill` | a `REORGANIZE PARTITION` that splits a wide partition into pieces (via `_exec`); `alert` when a gap is refused |
-| `partition_data` | | yes | yes | yes | | | | `partition_data_proc` | progress of a pmax drain or a copy from a source table: slices, resume and end of run (`ok`; a run stopped by the load options ends with `paused: <status> <value> > <limit> for <n> s, run stopped`); the staging statements (via `_exec`); `error` for a batch that failed and was rolled back |
+| `partition_data` | | yes | yes | yes | | | | `partition_data_proc`, `partition_data_async`, `partition_data_async_cancel`, `_async_worker` | progress of a pmax drain or a copy from a source table: slices, resume and end of run (`ok`; a run stopped by the load options ends with `paused: <status> <value> > <limit> for <n> s, run stopped`); the staging statements (via `_exec`); `error` for a batch that failed and was rolled back; the async queue: `async job <n> queued`, `async job <n> run started`, `async job <n> run stopped early, pending`, `async job <n> done`, `async job <n> cancelled (was <status>)` (`ok`) and `async job <n> failed: <server message>` (`error`) |
 | `undo` | | yes | yes | yes | | | | `undo_partition`, `undo_partition_proc` | `REMOVE PARTITIONING` or `DROP PARTITION` while undoing (via `_exec`); `ok` rows without a statement for progress, resume and end of run; `error` for a batch that failed and was rolled back |
 | `config_cleanup` | | yes | | | | | | `config_cleanup` | the `part_config` row was removed; table and partitions are untouched. Written before the row goes |
 | `maintenance` | | | | yes | | yes | yes | `_run_maintenance`, `_maintain_one`, `_maintain_core` | the run or the table as a whole, not one statement; see below |
@@ -121,7 +121,7 @@ Messages that every routine shares are listed first. After them, tables per rout
 
 Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_unique`, `config_cleanup`,
 `create_partition_time`, `create_partition_id`, `drop_partition_time`, `drop_partition_id`,
-`dump_partitioned_table_definition`, `partition_data_proc`, `partition_gap_fill`, `run_analyze`,
+`dump_partitioned_table_definition`, `partition_data_async`, `partition_data_proc`, `partition_gap_fill`, `run_analyze`,
 `show_partition_info`, `show_partition_name`, `show_partitions`, `undo_partition`, `undo_partition_proc`.
 
 ### create_parent
@@ -349,6 +349,22 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 | `batch copied <n> rows but deleted <n>; source changed, rolled back` | rows of the source changed while the batch ran, so the delete removed another count than the copy | stop writers on the source and run again |
 | `the stored position does not fit the primary key; clear partition_data_position and restart` | the key columns stored in the position differ from the table's key | clear `partition_data_position` in `part_config` and run again |
 
+### partition_data_async and partition_data_async_cancel
+
+`partition_data_async_run` and the event raise nothing: an error of a job is stored in `part_async_queue.message` and the
+job becomes `failed`. `not managed: <table>` (see above), `options must be a JSON object` and `unknown option <key>` are
+raised as for `partition_data_proc`; the option value messages of `partition_data_proc` (`option batch_size must be an
+integer ...`, `option method must be ...`, `option max_wait needs ...`) are raised by `partition_data_async` when the job
+is queued.
+
+| routine | message | cause | what to do |
+|---|---|---|---|
+| `partition_data_async` | `async job <id> is already pending or running for this table` | the table has a job that is not over | wait for it, or cancel it with `partition_data_async_cancel` |
+| `partition_data_async` | `could not take the lock of the async queue; try again` | another call held `GET_LOCK('partman.async_queue')` for 5 seconds | try again |
+| `partition_data_async_cancel` | `no such async job: <id>` | no row with that id in `part_async_queue` | check the id |
+| `partition_data_async_cancel` | `async job <id> is already <status>` | the job is `done`, `failed` or `cancelled` | nothing to cancel; queue a new job if needed |
+| `partition_data_async_cancel` | `async job <id> has just finished` | the job ended between the check and the update | read its status in `part_async_queue` |
+
 ### undo_partition and undo_partition_proc
 
 | message | cause | what to do |
@@ -391,8 +407,8 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 `sql/guards.sql` stops an install over an old layout, with `partman: part_config has an older layout; apply
 updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for four columns, in this order. The
 first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
-(`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`). The steps
-0.7.0 to 0.8.0 and 0.8.0 to 0.9.0 change no table, so nothing is checked for them. Apply the script, then
+(`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`). The step
+0.7.0 to 0.8.0 changes no table, and 0.8.0 to 0.9.0 only adds `part_async_queue`, which the install file creates itself, so nothing is checked for them. Apply the script, then
 install again. See [upgrading.md](upgrading.md).
 
 ### Internal

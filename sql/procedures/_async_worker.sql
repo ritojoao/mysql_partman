@@ -1,0 +1,96 @@
+DROP PROCEDURE IF EXISTS _async_worker;
+
+DELIMITER $$
+
+-- One tick of the async queue (part_async_queue): takes GET_LOCK('partman.async_worker', 0) and returns at once
+-- when another worker holds it. Picks the oldest pending job, or a running one left by a worker that died (the
+-- lock is held, so no live worker owns it), marks it running, adds 1 to runs and calls partition_data_proc on the
+-- table with the stored options. partition_data_proc keeps part_config.partition_data_in_progress at 1 when a run
+-- stops early (batches, max_wait) and sets it to 0 when pmax is empty: 1 leaves the job pending for the next
+-- tick, 0 sets it done. An error sets the job failed and stores the error text in message; the error is not
+-- raised to the caller, so the next tick goes on with the next job. The one exception: a table busy with a manual
+-- partition_data_proc or undo_partition_proc leaves the job pending. A job cancelled
+-- meanwhile stays cancelled. One job per tick; the lock is released on every path. partition_data_proc returns
+-- no result set, so there is nothing to suppress.
+CREATE PROCEDURE _async_worker()
+proc: BEGIN
+  DECLARE v_job BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_opts JSON;
+  DECLARE v_cid INT UNSIGNED;
+  DECLARE v_fq VARCHAR(261);
+  DECLARE v_left TINYINT;
+  DECLARE v_errmsg TEXT;
+  DECLARE v_status VARCHAR(16);
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.async_worker');
+    END IF;
+    IF v_job IS NULL THEN
+      RESIGNAL;
+    END IF;
+    BEGIN
+      -- recording the failure must not raise a second error
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+      IF v_errmsg LIKE '%another partition_data_proc or undo_partition_proc is running%' THEN
+        -- the table is busy with a manual run: not a failure of the job, try again on the next tick
+        UPDATE part_async_queue
+           SET status = 'pending', message = 'the table is busy with another run; will retry'
+         WHERE id = v_job AND status = 'running';
+        CALL _log(v_cid, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' waits: the table is busy with another run'));
+      ELSE
+        UPDATE part_async_queue
+           SET status = 'failed', finished_at = NOW(), message = LEFT(v_errmsg, 2000)
+         WHERE id = v_job AND status = 'running';
+        CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: ', LEFT(v_errmsg, 500)));
+      END IF;
+    END;
+  END;
+
+  IF COALESCE(GET_LOCK('partman.async_worker', 0), 0) <> 1 THEN
+    LEAVE proc;
+  END IF;
+  SET v_locked = TRUE;
+
+  SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY id LIMIT 1);
+  IF v_job IS NOT NULL THEN
+    UPDATE part_async_queue
+       SET status = 'running', started_at = COALESCE(started_at, NOW()), runs = runs + 1, message = NULL
+     WHERE id = v_job AND status IN ('pending', 'running');
+    IF ROW_COUNT() = 0 THEN
+      -- cancelled between the pick and the update
+      SET v_job = NULL;
+    ELSE
+      SELECT table_schema, table_name, options INTO v_schema, v_table, v_opts
+        FROM part_async_queue WHERE id = v_job;
+      SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_cid = _config_id(v_fq);
+      CALL _log(v_cid, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' run started'));
+      CALL partition_data_proc(v_fq, NULL, v_opts);
+      SET v_left = COALESCE((SELECT partition_data_in_progress FROM part_config WHERE id = v_cid), 0);
+      IF v_left = 1 THEN
+        UPDATE part_async_queue
+           SET status = 'pending', message = 'run stopped early; rows may remain in pmax'
+         WHERE id = v_job AND status = 'running';
+      ELSE
+        UPDATE part_async_queue
+           SET status = 'done', finished_at = NOW(), message = 'pmax is empty'
+         WHERE id = v_job AND status = 'running';
+      END IF;
+      -- the updates above leave a job cancelled during the run as it is; the log says what the row says
+      SET v_status = (SELECT status FROM part_async_queue WHERE id = v_job);
+      CALL _log(v_cid, 'partition_data', 'ok', NULL,
+                CONCAT('async job ', v_job,
+                       CASE v_status WHEN 'pending' THEN ' run stopped early, pending'
+                                     WHEN 'done' THEN ' done'
+                                     ELSE CONCAT(' run ended; the job is ', COALESCE(v_status, 'gone')) END));
+    END IF;
+  END IF;
+
+  DO RELEASE_LOCK('partman.async_worker');
+  SET v_locked = FALSE;
+END$$
+
+DELIMITER ;

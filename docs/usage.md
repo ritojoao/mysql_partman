@@ -14,7 +14,7 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-Upgrading from 0.8.0: no table layout change; apply `updates/mysql_partman--0.8.0--0.9.0.sql` (a column comment only), then install the file over the old one.
+Upgrading from 0.8.0: apply `updates/mysql_partman--0.8.0--0.9.0.sql` (one new table, `part_async_queue`, and a column comment), then install the file over the old one.
 
 Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
@@ -38,7 +38,7 @@ refuses to run on the old table layout.
 that `dist/` file, which is committed.
 
 This creates the `partman` schema with `part_config`, `part_log`, `part_settings`,
-the functions and procedures, two views and an hourly event. Running it again keeps the tables and the event
+`part_async_queue`, the functions and procedures, two views and two events (an hourly one, and `partition_data_async_event`, which stays disabled). Running it again keeps the tables and the event
 (it is created with `CREATE EVENT IF NOT EXISTS`) and replaces the routines and views. To change the event
 schedule use `ALTER EVENT`, see the reference. Remove everything with `DROP DATABASE partman;`.
 
@@ -337,6 +337,16 @@ drain them:
    shows the phase. Never drop the staging table by hand while the marker is set: the rows still in it are
    not anywhere else.
 4. Tables with triggers need `"allow_triggers": true`; a table without a pmax partition has nothing to drain.
+5. Not wanting to wait for the call: queue the drain and let the event work it off, one `partition_data_proc` run per minute.
+
+```sql
+CALL partman.partition_data_async('app.events', '{"batch_size": 5000, "batches": 20}');
+ALTER EVENT partman.partition_data_async_event ENABLE;   -- needs event_scheduler=ON
+SELECT id, status, runs, message FROM partman.part_async_queue ORDER BY id;
+CALL partman.partition_data_async_cancel(1);              -- stop a job
+```
+
+   A job is `pending` until pmax is empty, then `done`. Without the scheduler, `CALL partman.partition_data_async_run()` does one tick by hand.
 
 ### Inspect and operate by hand
 

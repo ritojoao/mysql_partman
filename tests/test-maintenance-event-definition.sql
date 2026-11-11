@@ -87,7 +87,7 @@ CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "999999
 CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "5 MINUTE"}'')', 'every: 5 MINUTE');
 
 -- the procedure never creates the event
-CALL tap.query_is('SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ''partman'' AND EVENT_NAME <> ''run_maintenance_event''', '0', 'no event was created');
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ''partman'' AND EVENT_NAME NOT IN (''run_maintenance_event'', ''partition_data_async_event'')', '0', 'no event was created');
 
 -- validation errors
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"foo": 1}'')', '^partman: unknown option foo$', 'unknown key');

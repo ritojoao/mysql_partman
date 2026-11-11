@@ -8,10 +8,10 @@ which are internal, and how each may change. `tests/test-api-surface.sql` checks
 - Routines in `partman` whose name does not start with an underscore: their names, the names and the order of
   their parameters, and the parameter modes (`IN`, `OUT`). Data types and lengths are not part of the check.
 - The option keys accepted in the JSON `p_options` arguments (`create_partition`, `drop_partition`, `partition_data_proc`,
-  `undo_partition_proc`, `maintenance_event_definition`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
+  `partition_data_async`, `undo_partition_proc`, `maintenance_event_definition`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
 - The views `partman.partitions` and `partman.status` and their columns, in order.
-- The columns of the tables `partman.part_config`, `partman.part_log` and `partman.part_settings`, in order, and
-  the setting names in `part_settings`.
+- The columns of the tables `partman.part_config`, `partman.part_log`, `partman.part_settings` and
+  `partman.part_async_queue`, in order, and the setting names in `part_settings`.
 - The columns of the result sets and of `partman.partman_result` that the routines document.
 - The prefix `partman: ` of every error message raised by the routines.
 
@@ -20,7 +20,8 @@ which are internal, and how each may change. `tests/test-api-surface.sql` checks
 - Routines whose name starts with an underscore. Their number, names and parameters may change in any release.
 - Staging and archive tables the routines create, and the temporary tables other than `partman_result`.
 - The wording of messages in `part_log` and of text after the `partman: ` prefix. Match the prefix, not the rest.
-- The `partman.run_maintenance_event` event definition other than its name.
+- The `partman.run_maintenance_event` and `partman.partition_data_async_event` event definitions other than their names
+  (the second is created disabled).
 
 ## Rules
 
@@ -50,6 +51,9 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 | `drop_partition_time` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to a time table, without changing `part_config`. |
 | `dump_partitioned_table_definition` | `IN p_table` | Print the statements that recreate the partitioning of a managed table elsewhere. |
 | `maintenance_event_definition` | `IN p_options` | Return the `CREATE EVENT` statement for a maintenance event, for one schema or all tables (the statement is not executed). |
+| `partition_data_async` | `IN p_table, IN p_options` | Queue a drain of pmax for a background job (event `partition_data_async_event` or `partition_data_async_run`). |
+| `partition_data_async_cancel` | `IN p_job_id` | Cancel a pending or running async job. |
+| `partition_data_async_run` | (none) | Work off the async queue once, in the caller's session. |
 | `partition_data_proc` | `IN p_table, IN p_source_table, IN p_options` | Move rows into a managed table in batches, one transaction per batch. |
 | `partition_gap_fill` | `IN p_table, IN p_dry_run` | Split partitions that span more than one interval into interval-sized partitions. |
 | `run_analyze` | `IN p_table` | `ANALYZE TABLE` on one managed table, or on all of them when NULL. |
@@ -73,5 +77,5 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 
 ## Public tables
 
-The column lists of `part_config`, `part_log` and `part_settings` are in `tests/test-api-surface.sql` and in the
+The column lists of `part_config`, `part_log`, `part_settings` and `part_async_queue` are in `tests/test-api-surface.sql` and in the
 reference, [mysql_partman.md](mysql_partman.md).

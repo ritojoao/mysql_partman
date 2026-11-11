@@ -61,7 +61,7 @@ named update script (or run `bin/upgrade.sh`, which applies them all in order) a
 
 ## What the updates touch
 
-Update scripts run DDL on `partman.part_config` and `partman.part_log` only. They never alter a managed table or
+Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue`. They never alter a managed table or
 its partitions. Existing `part_config` rows keep their values and get defaults in new columns.
 
 ## Pausing the event

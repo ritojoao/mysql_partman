@@ -50,7 +50,7 @@ SET @partman_acct = CONCAT(QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner
 
 -- ---------------------------------------------------------------------------------------
 -- 1. The partman schema (its own tables, routines, views, event, temporary tables).
---    INSERT, UPDATE, DELETE, SELECT   part_config, part_log, part_settings
+--    INSERT, UPDATE, DELETE, SELECT   part_config, part_log, part_settings, part_async_queue
 --    (SELECT, INSERT, DELETE, CREATE, ALTER, DROP, INDEX are also covered by section 2 while it
 --     grants *.*; they are repeated here so the per-schema variant keeps working.)
 --    CREATE, ALTER, DROP, INDEX       install and re-install (CREATE TABLE IF NOT EXISTS,

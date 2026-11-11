@@ -79,6 +79,9 @@ Maintenance must be called regularly. Two ways:
 - One event per application schema, each with its own schedule and DEFINER: see
   [maintenance_event_definition](#maintenance_event_definition).
 
+A second event, `partman.partition_data_async_event`, works off the queue of
+[partition_data_async](#partition_data_async) every minute. It is created disabled.
+
 Choose an interval of at most half the smallest partition interval. For hourly
 partitions run it every 10 or 15 minutes:
 
@@ -892,6 +895,68 @@ N rows`, `stopped after N batches`, `paused: ..., run stopped` (see `max_wait`),
 empty, N rows moved through <staging table>`), and an `error` row. With `analyze` true, the `ANALYZE TABLE`
 statement is logged as action `analyze` after the `done` row.
 
+### partition_data_async
+
+```sql
+CALL partman.partition_data_async(p_table, p_options);
+```
+
+*Since 0.9.0.* The counterpart of pg_partman's `partition_data_async`: it queues a drain of `pmax` that a background
+job works off, so the caller does not wait for it. It checks that the table is managed and that `p_options` is a JSON
+object or NULL, refuses a second pending or running job for the same table, inserts a `pending` row into
+[part_async_queue](#part_async_queue) and returns one row, `job_id` and `status` (`pending`), as a result set and
+in the temporary table `partman.partman_result`.
+
+`p_options` takes the options of [partition_data_proc](#partition_data_proc) that apply to a drain of `pmax`: `batch_size`,
+`batches`, `sleep`, `lock_wait_timeout`, `method`, `stage_table`, `allow_triggers`, `analyze`, `max_threads_running`,
+`max_history_length`, `max_applier_queue` and `max_wait`. They are checked when the job is queued, except the ones that
+depend on the table (`stage_table`, `allow_triggers`, and whether `method` `stage` can be used), which fail the job
+when it runs. Options that need a source table (`delete_source`, `order`, `batch_interval`) are refused as unknown.
+
+Who works the queue:
+
+- The event `partman.partition_data_async_event` calls the internal procedure `_async_worker` every minute. It is
+  created `DISABLED`, so nothing runs until the owner enables it:
+  `ALTER EVENT partman.partition_data_async_event ENABLE;`. A reinstall keeps the status you set.
+- `CALL partman.partition_data_async_run();` does one tick in your own session. Use it where the event scheduler is
+  off (some managed services) or from cron.
+
+One tick takes `GET_LOCK('partman.async_worker', 0)` (and returns at once when another worker holds it), picks the oldest
+`pending` job (or a `running` one left by a worker that died), marks it `running`, adds 1 to `runs` and calls
+`partition_data_proc` on the table with the stored options. When `partition_data_proc` returns with
+`partition_data_in_progress` still 1 (it stopped by `batches` or `max_wait`) the job goes back to `pending` and the next
+tick resumes it; when the flag is 0 (`pmax` is empty) the job is `done` and `finished_at` is set. An error sets the job
+`failed` with the error text in `message` (and an `error` row in `part_log`); the lock is released on every path. One
+job per tick. A job without `batches` drains the whole of `pmax` in one tick, which can take longer than the event
+interval; the next execution of the event does not overlap it. Give the job `batches` (and `sleep`) to work in small
+steps.
+
+The rows are moved by the same code as a direct call, so everything in `partition_data_proc` holds: each slice blocks
+writes to the table while it runs (`method` `reorganize`), and maintenance skips the table meanwhile. Logged as
+`partition_data` (`async job N queued`, `run started`, `done`, `cancelled`, `failed`) in addition to the rows of
+`partition_data_proc`. There is no view; query the table:
+
+```sql
+SELECT id, table_schema, table_name, status, runs, requested_at, finished_at, message
+  FROM partman.part_async_queue ORDER BY id DESC LIMIT 10;
+```
+
+### partition_data_async_cancel, partition_data_async_run
+
+```sql
+CALL partman.partition_data_async_cancel(p_job_id);
+CALL partman.partition_data_async_run();
+```
+
+*Since 0.9.0.* `partition_data_async_cancel` takes the id that `partition_data_async` returned. A `pending` job becomes
+`cancelled` at once. A `running` job is marked `cancelled` too: the worker is inside `partition_data_proc`, which ends
+the run it is in (bound it with `batches` or `max_wait`) and then leaves the job `cancelled`. Rows already moved stay
+moved, and a drain that stopped keeps its position, so `partition_data_proc` on the table resumes it. An unknown id, or
+a job that is already `done`, `failed` or `cancelled`, is refused.
+
+`partition_data_async_run` runs `_async_worker` once, as described under [partition_data_async](#partition_data_async).
+It returns nothing, and it is a no-op when the queue is empty or another worker holds the lock.
+
 ### Partitioning an existing table
 
 Three supported paths, all in [migrate_to_partman.md](migrate_to_partman.md):
@@ -1090,6 +1155,24 @@ applies to partitions created from then on. Do not change `control_column`,
 | `status` | `ok`, `dry_run`, `retry`, `error`, `alert`, `skip`, `skipped` |
 | `statement` | SQL run or planned |
 | `message` | error text, counts, reason |
+
+### part_async_queue
+
+*Since 0.9.0.* The jobs of [partition_data_async](#partition_data_async). Rows are kept until you delete them; delete
+finished jobs with a plain `DELETE`.
+
+| column | meaning |
+|---|---|
+| `id` | job id (`BIGINT UNSIGNED`, auto increment), as returned by `partition_data_async` |
+| `table_schema`, `table_name` | the managed table, as in `part_config` |
+| `options` | the options passed to `partition_data_proc` (`JSON`, NULL = defaults; `LONGTEXT` with a check on MariaDB) |
+| `status` | `pending`, `running`, `done`, `failed`, `cancelled` |
+| `requested_at` | when the job was queued |
+| `started_at`, `finished_at` | first start of the worker on the job; end of the job (`done`, `failed` or `cancelled`), NULL while it is not over |
+| `runs` | how many times the worker started the job (more than 1 when runs stopped early or a worker died) |
+| `message` | the last outcome: the error text of a failed job, `pmax is empty` when done |
+
+The index `ix_status` is on `(status, id)`.
 
 ## Views
 

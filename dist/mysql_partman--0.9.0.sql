@@ -122,6 +122,19 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
   ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given');
 
+CREATE TABLE IF NOT EXISTS part_async_queue (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  table_schema VARCHAR(64)  NOT NULL,
+  table_name   VARCHAR(64)  NOT NULL,
+  options      JSON         NULL COMMENT 'options passed to partition_data_proc (pmax drain)',
+  status       ENUM('pending','running','done','failed','cancelled') NOT NULL DEFAULT 'pending',
+  requested_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  started_at   DATETIME     NULL,
+  finished_at  DATETIME     NULL,
+  runs         INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'times the worker started this job',
+  message      TEXT         NULL COMMENT 'last outcome: error text of a failed job',
+  KEY ix_status (status, id)
+) ENGINE = InnoDB;
 DROP FUNCTION IF EXISTS _bound_to_time;
 
 DELIMITER $$
@@ -653,6 +666,102 @@ DELIMITER $$
 CREATE FUNCTION version() RETURNS VARCHAR(16)
   DETERMINISTIC NO SQL
 RETURN '0.9.0'$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _async_worker;
+
+DELIMITER $$
+
+-- One tick of the async queue (part_async_queue): takes GET_LOCK('partman.async_worker', 0) and returns at once
+-- when another worker holds it. Picks the oldest pending job, or a running one left by a worker that died (the
+-- lock is held, so no live worker owns it), marks it running, adds 1 to runs and calls partition_data_proc on the
+-- table with the stored options. partition_data_proc keeps part_config.partition_data_in_progress at 1 when a run
+-- stops early (batches, max_wait) and sets it to 0 when pmax is empty: 1 leaves the job pending for the next
+-- tick, 0 sets it done. An error sets the job failed and stores the error text in message; the error is not
+-- raised to the caller, so the next tick goes on with the next job. The one exception: a table busy with a manual
+-- partition_data_proc or undo_partition_proc leaves the job pending. A job cancelled
+-- meanwhile stays cancelled. One job per tick; the lock is released on every path. partition_data_proc returns
+-- no result set, so there is nothing to suppress.
+CREATE PROCEDURE _async_worker()
+proc: BEGIN
+  DECLARE v_job BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_opts JSON;
+  DECLARE v_cid INT UNSIGNED;
+  DECLARE v_fq VARCHAR(261);
+  DECLARE v_left TINYINT;
+  DECLARE v_errmsg TEXT;
+  DECLARE v_status VARCHAR(16);
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.async_worker');
+    END IF;
+    IF v_job IS NULL THEN
+      RESIGNAL;
+    END IF;
+    BEGIN
+      -- recording the failure must not raise a second error
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+      IF v_errmsg LIKE '%another partition_data_proc or undo_partition_proc is running%' THEN
+        -- the table is busy with a manual run: not a failure of the job, try again on the next tick
+        UPDATE part_async_queue
+           SET status = 'pending', message = 'the table is busy with another run; will retry'
+         WHERE id = v_job AND status = 'running';
+        CALL _log(v_cid, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' waits: the table is busy with another run'));
+      ELSE
+        UPDATE part_async_queue
+           SET status = 'failed', finished_at = NOW(), message = LEFT(v_errmsg, 2000)
+         WHERE id = v_job AND status = 'running';
+        CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: ', LEFT(v_errmsg, 500)));
+      END IF;
+    END;
+  END;
+
+  IF COALESCE(GET_LOCK('partman.async_worker', 0), 0) <> 1 THEN
+    LEAVE proc;
+  END IF;
+  SET v_locked = TRUE;
+
+  SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY id LIMIT 1);
+  IF v_job IS NOT NULL THEN
+    UPDATE part_async_queue
+       SET status = 'running', started_at = COALESCE(started_at, NOW()), runs = runs + 1, message = NULL
+     WHERE id = v_job AND status IN ('pending', 'running');
+    IF ROW_COUNT() = 0 THEN
+      -- cancelled between the pick and the update
+      SET v_job = NULL;
+    ELSE
+      SELECT table_schema, table_name, options INTO v_schema, v_table, v_opts
+        FROM part_async_queue WHERE id = v_job;
+      SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_cid = _config_id(v_fq);
+      CALL _log(v_cid, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' run started'));
+      CALL partition_data_proc(v_fq, NULL, v_opts);
+      SET v_left = COALESCE((SELECT partition_data_in_progress FROM part_config WHERE id = v_cid), 0);
+      IF v_left = 1 THEN
+        UPDATE part_async_queue
+           SET status = 'pending', message = 'run stopped early; rows may remain in pmax'
+         WHERE id = v_job AND status = 'running';
+      ELSE
+        UPDATE part_async_queue
+           SET status = 'done', finished_at = NOW(), message = 'pmax is empty'
+         WHERE id = v_job AND status = 'running';
+      END IF;
+      -- the updates above leave a job cancelled during the run as it is; the log says what the row says
+      SET v_status = (SELECT status FROM part_async_queue WHERE id = v_job);
+      CALL _log(v_cid, 'partition_data', 'ok', NULL,
+                CONCAT('async job ', v_job,
+                       CASE v_status WHEN 'pending' THEN ' run stopped early, pending'
+                                     WHEN 'done' THEN ' done'
+                                     ELSE CONCAT(' run ended; the job is ', COALESCE(v_status, 'gone')) END));
+    END IF;
+  END IF;
+
+  DO RELEASE_LOCK('partman.async_worker');
+  SET v_locked = FALSE;
+END$$
 
 DELIMITER ;
 DROP PROCEDURE IF EXISTS _batch_copy;
@@ -3946,6 +4055,146 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS partition_data_async;
+
+DELIMITER $$
+
+-- Queue a drain of pmax (the catch-all partition) to run in the background, the equivalent of pg_partman's
+-- partition_data_async. Returns one row, in a result set and in partman.partman_result: job_id, status ('pending').
+-- The job is worked off by _async_worker, which the event partition_data_async_event runs every minute once it is
+-- enabled, or which you run with partition_data_async_run(). Watch the job in the table part_async_queue.
+--   p_table         the managed table (schema.table)
+--   p_options JSON  the options of partition_data_proc that apply to a pmax drain: batch_size, batches, sleep,
+--                   lock_wait_timeout, method, stage_table, allow_triggers, analyze, max_threads_running,
+--                   max_history_length, max_applier_queue, max_wait. A run that stops early (batches, max_wait)
+--                   leaves the job pending and the next run resumes it. NULL = the defaults.
+-- One pending or running job per table at a time. Logged as partition_data.
+CREATE PROCEDURE partition_data_async(IN p_table VARCHAR(261), IN p_options JSON)
+BEGIN
+  DECLARE v_id INT UNSIGNED;
+  DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_job, v_other BIGINT UNSIGNED;
+  DECLARE v_int BIGINT;
+  DECLARE v_flag TINYINT;
+  DECLARE v_throttle BOOL DEFAULT FALSE;
+  DECLARE v_mval JSON;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.async_queue');
+    END IF;
+    RESIGNAL;
+  END;
+
+  SET v_id = _config_id(p_table);
+  IF v_id IS NULL THEN
+    CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
+  END IF;
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,lock_wait_timeout,method,stage_table,allow_triggers,analyze,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_int);
+  CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_int);
+  CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_int);
+  CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_int);
+  CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_int);
+  CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_int);
+  SET v_throttle = v_throttle OR (v_int IS NOT NULL);
+  CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_int);
+  SET v_throttle = v_throttle OR (v_int IS NOT NULL);
+  CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_int);
+  SET v_throttle = v_throttle OR (v_int IS NOT NULL);
+  CALL _option_bool(p_options, 'analyze', 0, FALSE, v_flag);
+  CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_flag);
+  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
+    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.method') THEN
+    SET v_mval = JSON_EXTRACT(p_options, '$.method');
+    IF NOT (JSON_TYPE(v_mval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_mval)) IN ('reorganize', 'stage'))
+       AND JSON_TYPE(v_mval) <> 'NULL' THEN
+      CALL _fail('option method must be ''reorganize'' or ''stage''');
+    END IF;
+  END IF;
+
+  SELECT table_schema, table_name INTO v_schema, v_table FROM part_config WHERE id = v_id;
+
+  -- one lock, so two callers cannot both pass the check below
+  IF COALESCE(GET_LOCK('partman.async_queue', 5), 0) <> 1 THEN
+    CALL _fail('could not take the lock of the async queue; try again');
+  END IF;
+  SET v_locked = TRUE;
+  SET v_other = (SELECT id FROM part_async_queue
+                  WHERE table_schema = v_schema AND table_name = v_table AND status IN ('pending', 'running')
+                  ORDER BY id LIMIT 1);
+  IF v_other IS NOT NULL THEN
+    CALL _fail(CONCAT('async job ', v_other, ' is already pending or running for this table'));
+  END IF;
+  INSERT INTO part_async_queue (table_schema, table_name, options, status)
+  VALUES (v_schema, v_table, p_options, 'pending');
+  SET v_job = LAST_INSERT_ID();
+  DO RELEASE_LOCK('partman.async_queue');
+  SET v_locked = FALSE;
+
+  CALL _log(v_id, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' queued'));
+
+  DROP TEMPORARY TABLE IF EXISTS partman_result;
+  CREATE TEMPORARY TABLE partman_result (
+    job_id BIGINT UNSIGNED NOT NULL,
+    status VARCHAR(16)     NOT NULL
+  );
+  INSERT INTO partman_result VALUES (v_job, 'pending');
+  CALL _emit_result(NULL);
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS partition_data_async_cancel;
+
+DELIMITER $$
+
+-- Cancel an async job (see partition_data_async). A pending job is cancelled at once. A running job is marked
+-- cancelled too: the worker is inside partition_data_proc, which finishes the run it is in (bound it with the
+-- job options batches or max_wait) and then leaves the job cancelled. Rows already moved stay moved; a stopped drain
+-- keeps its position, so partition_data_proc on the table resumes it. A finished or unknown job is an error.
+--   p_job_id  part_async_queue.id, as returned by partition_data_async
+CREATE PROCEDURE partition_data_async_cancel(IN p_job_id BIGINT UNSIGNED)
+BEGIN
+  DECLARE v_status VARCHAR(16);
+  DECLARE v_schema, v_table VARCHAR(64);
+
+  SELECT status, table_schema, table_name INTO v_status, v_schema, v_table
+    FROM part_async_queue WHERE id = p_job_id;
+  IF v_status IS NULL THEN
+    CALL _fail(CONCAT('no such async job: ', COALESCE(p_job_id, 'NULL')));
+  END IF;
+  IF v_status NOT IN ('pending', 'running') THEN
+    CALL _fail(CONCAT('async job ', p_job_id, ' is already ', v_status));
+  END IF;
+  UPDATE part_async_queue
+     SET status = 'cancelled', finished_at = NOW(), message = 'cancelled'
+   WHERE id = p_job_id AND status IN ('pending', 'running');
+  IF ROW_COUNT() = 0 THEN
+    CALL _fail(CONCAT('async job ', p_job_id, ' has just finished'));
+  END IF;
+  CALL _log(_config_id(CONCAT(_qi(v_schema), '.', _qi(v_table))), 'partition_data', 'ok', NULL,
+            CONCAT('async job ', p_job_id, ' cancelled (was ', v_status, ')'));
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS partition_data_async_run;
+
+DELIMITER $$
+
+-- Work off the async queue once, in the caller's session: one job, one run of partition_data_proc. The same as
+-- one tick of partition_data_async_event, for servers without the event scheduler (some managed services) or to
+-- drive the queue from cron. Returns at once when another worker holds the lock or the queue is empty. A job
+-- whose run stopped early stays pending: call again. A job that fails does not raise an error here: read status
+-- and message in part_async_queue (and the error row in part_log).
+CREATE PROCEDURE partition_data_async_run()
+BEGIN
+  CALL _async_worker();
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS partition_data_proc;
 
 DELIMITER $$
@@ -5519,6 +5768,16 @@ SELECT c.table_schema, c.table_name,
                                        p.PARTITION_ORDINAL_POSITION, p.PARTITION_NAME) AS z
                      WINDOW w AS (PARTITION BY z.cid ORDER BY z.pos)) AS y
               GROUP BY y.cid) AS a ON a.cid = c.id;
+-- Works off the async queue (partition_data_async) once a minute. Created DISABLED: nothing runs until the owner
+-- enables it with ALTER EVENT partman.partition_data_async_event ENABLE. Needs event_scheduler=ON (the default since
+-- MySQL 8.0; OFF in RDS and Aurora parameter groups; there call partman.partition_data_async_run() instead).
+-- A reinstall keeps the status you set (CREATE EVENT IF NOT EXISTS).
+CREATE EVENT IF NOT EXISTS partition_data_async_event
+  ON SCHEDULE EVERY 1 MINUTE
+  ON COMPLETION PRESERVE
+  DISABLE
+  COMMENT 'mysql_partman: CALL partman._async_worker()'
+  DO CALL partman._async_worker();
 -- Hourly maintenance. Needs event_scheduler=ON (the default since MySQL 8.0; OFF in RDS and Aurora parameter groups).
 -- Events are created disabled on replicas, so only the primary runs it.
 CREATE EVENT IF NOT EXISTS run_maintenance_event

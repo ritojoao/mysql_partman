@@ -54,6 +54,6 @@ eq "status is DISABLED" "$(ev_field tmed_off STATUS)" "DISABLED"
 
 # --- 4. the cleanup removes what the test created -------------------------------------------------
 cleanup
-eq "no event of this test is left" "$(q "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman' AND EVENT_NAME <> 'run_maintenance_event'")" "0"
+eq "no event of this test is left" "$(q "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman' AND EVENT_NAME NOT IN ('run_maintenance_event', 'partition_data_async_event')")" "0"
 
 tap_finish
