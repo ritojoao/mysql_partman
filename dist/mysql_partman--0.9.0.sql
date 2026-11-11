@@ -2677,7 +2677,7 @@ BEGIN
   DECLARE v_sql, v_drop, v_dropq LONGTEXT;
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
-  DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows BOOL DEFAULT FALSE;
+  DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows, v_resume BOOL DEFAULT FALSE;
 
   SELECT table_schema, table_name, partition_type, partition_method, epoch, has_pmax, sub_partitions
     INTO v_schema, v_table, v_ptype, v_pm, v_epoch, v_haspmax, v_sn
@@ -2783,7 +2783,7 @@ BEGIN
         -- An archive table left by an interrupted run is reused when empty; never overwritten.
         SET v_aexists = EXISTS (SELECT 1 FROM information_schema.TABLES
                                  WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive);
-        SET v_arows = FALSE, v_prows = FALSE;
+        SET v_arows = FALSE, v_prows = FALSE, v_resume = FALSE;
         IF v_aexists THEN
           SET @partman_flag = 0;
           SET @partman_q = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_afq, ' LIMIT 1) INTO @partman_flag');
@@ -2798,6 +2798,13 @@ BEGIN
           EXECUTE partman_q;
           DEALLOCATE PREPARE partman_q;
           SET v_prows = @partman_flag;
+          -- rows in the archive and none in the partition: the run stopped after EXCHANGE when the archive has
+          -- the columns of the table (EXCHANGE needs them identical); another table keeps its indexes
+          SET v_resume = v_arows AND NOT v_prows AND
+              (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
+                 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive)
+              <=> (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
+                     FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
         END IF;
 
         IF v_aexists AND v_arows AND v_prows THEN
@@ -2832,12 +2839,15 @@ BEGIN
                      p_dry_run, v_ok, v_msg);
         END IF;
         IF NOT v_ok THEN
+          -- one bad archive table does not block the later partitions, as the ITERATE above for a table with
+          -- rows; a partition is dropped only after its own EXCHANGE, and dropping a later RANGE partition
+          -- leaves the bounds of the earlier ones as they are
           SET v_failed = TRUE;
-          LEAVE archive;
+          ITERATE archive;
         END IF;
 
         -- retention_keep_index = 0: secondary indexes of the archive go, the primary key stays
-        IF NOT v_keepidx AND NOT v_arows THEN
+        IF NOT v_keepidx AND (NOT v_arows OR v_resume) THEN
           SET v_idx = (SELECT GROUP_CONCAT(DISTINCT CONCAT('DROP INDEX ', _qi(INDEX_NAME))
                                            ORDER BY INDEX_NAME SEPARATOR ', ')
                          FROM information_schema.STATISTICS

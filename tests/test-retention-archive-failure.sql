@@ -1,7 +1,8 @@
 -- retention_keep_table = 1, failure paths: an archive table that cannot take the partition, an unknown
--- retention_schema, a failure in the middle of several expired partitions and the run that finishes it,
--- the indexes of archives with retention_keep_index = 0, and a dry run in a setup that fails for real
-CALL tap.plan(56);
+-- retention_schema, a failure in the middle of several expired partitions (the later ones are still archived)
+-- and the run that finishes it, the indexes of archives with retention_keep_index = 0, and a dry run in a
+-- setup that fails for real
+CALL tap.plan(59);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 -- five identical daily tables: ea (case a), eb (b), ec (c), ed (d), ee (e)
@@ -35,24 +36,25 @@ UPDATE partman.part_config SET retention = '1 day', retention_keep_table = 1, re
  WHERE table_schema = 't' AND table_name = 'ed';
 
 -- case a: a table with the archive name and another structure. At 2026-11-13 12:00 the cut is 2026-11-12 12:00:
--- p20261110 and p20261111 are expired. The first one fails at EXCHANGE and the loop stops there.
+-- p20261110 and p20261111 are expired. The first one fails at EXCHANGE; the loop goes on and archives the second.
 CREATE TABLE t.ea_p20261110 (x INT);
 CALL tap.set_now('2026-11-13 12:00:00');
 CALL partman.run_maintenance_table('t.ea', NULL, FALSE);
 CALL tap.query_is('SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ea'' AND PARTITION_NAME <= ''p20261112''',
-                  'p20261110,p20261111,p20261112', 'a: no expired partition was removed');
+                  'p20261110,p20261112', 'a: only the failing partition stays among the expired ones');
 CALL tap.log_count_is('t.ea', 'retention', 'error', 1, 'a: one retention error');
-CALL tap.log_count_is('t.ea', 'retention', 'ok', 0, 'a: no retention statement succeeded');
+CALL tap.log_count_is('t.ea', 'retention', 'ok', 4, 'a: create, remove partitioning, exchange and drop of the second');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''ea'' AND action = ''retention'' AND status = ''error''
                     AND statement LIKE ''ALTER TABLE `t`.`ea` EXCHANGE PARTITION `p20261110` WITH TABLE `t`.`ea_p20261110`''
                     AND message LIKE ''attempt 1, errno %''',
                   '1', 'a: the error is the EXCHANGE of the first partition, with the attempt and errno prefix');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME REGEXP ''^ea_p''',
-                  '1', 'a: no other archive table was created (the loop stopped)');
+                  '2', 'a: the other table and the archive of the second partition');
+CALL tap.query_is('SELECT COUNT(*) FROM t.ea_p20261111', '1', 'a: the second partition was archived with its row');
 CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME) FROM information_schema.COLUMNS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ea_p20261110''', 'x', 'a: the other table is untouched');
-CALL tap.query_is('SELECT COUNT(*) FROM t.ea', '6', 'a: no row left the table');
+CALL tap.query_is('SELECT COUNT(*) FROM t.ea', '5', 'a: only the row of the second partition left the table');
 CALL tap.partition_rows_is('t', 'ea', 'p20261110', 2, 'a: the partition still holds its rows');
 CALL tap.query_is('SELECT maintenance_last_run IS NULL FROM partman.part_config WHERE table_name = ''ea''', '1',
                   'a: maintenance_last_run is NULL after the failure');
@@ -63,12 +65,15 @@ CALL partman.run_maintenance_table('t.eb', NULL, FALSE);
 CALL tap.query_is('SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''eb'' AND PARTITION_NAME <= ''p20261112''',
                   'p20261110,p20261111,p20261112', 'b: no expired partition was removed');
-CALL tap.log_count_is('t.eb', 'retention', 'error', 1, 'b: one retention error');
+CALL tap.log_count_is('t.eb', 'retention', 'error', 2, 'b: one retention error for each expired partition');
 CALL tap.log_count_is('t.eb', 'retention', 'ok', 0, 'b: no retention statement succeeded');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''eb'' AND action = ''retention'' AND status = ''error''
                     AND statement LIKE ''CREATE TABLE `no_such_schema`.`eb_p20261110` LIKE `t`.`eb`''
                     AND message LIKE ''attempt 1, errno %''',
                   '1', 'b: the error is the CREATE TABLE in the unknown schema, with the attempt and errno prefix');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''eb'' AND action = ''retention'' AND status = ''error''
+                    AND statement LIKE ''CREATE TABLE `no_such_schema`.`eb_p20261111` LIKE `t`.`eb`''',
+                  '1', 'b: and the second partition was tried too');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME REGEXP ''^eb_p''', '0',
                   'b: no archive table in any schema');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ''no_such_schema''', '0',
@@ -78,17 +83,18 @@ CALL tap.query_is('SELECT maintenance_last_run IS NULL FROM partman.part_config 
 CALL tap.query_is('SELECT COUNT(*) FROM t.eb', '6', 'b: no row left the table');
 
 -- case c: three expired partitions (at 2026-11-14 12:00 the cut is 2026-11-13 12:00: p20261110 to p20261112).
--- The second one has an obstacle: the first is archived, the second and the third stay.
+-- The second one has an obstacle: the first and the third are archived, the second stays.
 CREATE TABLE t.ec_p20261111 (x INT);
 CALL tap.set_now('2026-11-14 12:00:00');
 CALL partman.run_maintenance_table('t.ec', NULL, FALSE);
 CALL tap.query_is('SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ec'' AND PARTITION_NAME <= ''p20261112''',
-                  'p20261111,p20261112', 'c: the first partition is gone, the failing one and the next stay');
+                  'p20261111', 'c: the first and the third partition are gone, the failing one stays');
 CALL tap.has_table('t', 'ec_p20261110', 'c: the first archive table exists');
 CALL tap.query_is('SELECT COUNT(*) FROM t.ec_p20261110', '2', 'c: and holds the rows of its partition');
-CALL tap.hasnt_table('t', 'ec_p20261112', 'c: the third partition was not tried');
-CALL tap.log_count_is('t.ec', 'retention', 'ok', 4, 'c: create, remove partitioning, exchange and drop of the first');
+CALL tap.has_table('t', 'ec_p20261112', 'c: the third partition was archived after the failure');
+CALL tap.query_is('SELECT COUNT(*) FROM t.ec_p20261112', '1', 'c: with its row');
+CALL tap.log_count_is('t.ec', 'retention', 'ok', 8, 'c: four statements for each of the first and the third');
 CALL tap.log_count_is('t.ec', 'retention', 'error', 1, 'c: one retention error');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''ec'' AND action = ''retention'' AND status = ''error''
                     AND statement LIKE ''ALTER TABLE `t`.`ec` EXCHANGE PARTITION `p20261111` WITH TABLE `t`.`ec_p20261111`''
@@ -96,7 +102,7 @@ CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''ec
                   '1', 'c: the error is the EXCHANGE of the second partition');
 CALL tap.query_is('SELECT maintenance_last_run IS NULL FROM partman.part_config WHERE table_name = ''ec''', '1',
                   'c: maintenance_last_run is NULL after the failure');
-CALL tap.query_is('SELECT COUNT(*) FROM t.ec', '4', 'c: the parent holds the rows of the four remaining days');
+CALL tap.query_is('SELECT COUNT(*) FROM t.ec', '3', 'c: the parent holds the rows of the three remaining days');
 
 -- the obstacle goes away: the next run archives what is left
 DROP TABLE t.ec_p20261111;
@@ -118,7 +124,7 @@ CALL tap.query_is('SELECT COUNT(*) FROM t.ec', '2', 'c: the parent holds the row
 -- case d: retention_keep_index = 0. Index names are read from the parent table when the archive is new, so the
 -- archive of p20261111 loses ix_created_payload and ix_payload in one ALTER, and the primary key stays.
 -- The archive of p20261110 was filled by an EXCHANGE of an interrupted run (it holds rows, the partition is
--- empty): the run only drops the partition and does not touch its indexes.
+-- empty): the run drops the partition and, as the archive has the columns of the table, its secondary indexes.
 CALL tap.set_now('2026-11-10 12:00:00');
 CREATE TABLE t.ed_p20261110 LIKE t.ed;
 ALTER TABLE t.ed_p20261110 REMOVE PARTITIONING;
@@ -139,13 +145,14 @@ CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''ed
                   '1', 'd: one ALTER, with the names of the parent indexes in name order');
 CALL tap.query_is('SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ed_p20261110'' AND INDEX_NAME <> ''PRIMARY''',
-                  '2', 'd: the archive that already held rows keeps its two secondary indexes');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''ed'' AND statement LIKE ''%`ed_p20261110` DROP INDEX%''',
-                  '0', 'd: no DROP INDEX was run on it');
+                  '0', 'd: the archive filled by the interrupted EXCHANGE loses its secondary indexes too');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''ed'' AND status = ''ok'' AND statement LIKE
+                    ''ALTER TABLE `t`.`ed_p20261110` DROP INDEX `ix_created_payload`, DROP INDEX `ix_payload`''',
+                  '1', 'd: in one ALTER, read from the archive');
 CALL tap.query_is('SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ed'' AND INDEX_NAME <> ''PRIMARY''', '2',
                   'd: the parent keeps its indexes');
-CALL tap.log_count_is('t.ed', 'retention', 'ok', 6, 'd: drop for the first partition, five statements for the second');
+CALL tap.log_count_is('t.ed', 'retention', 'ok', 7, 'd: drop and drop index for the first partition, five statements for the second');
 CALL tap.log_count_is('t.ed', 'retention', 'error', 0, 'd: no retention error');
 CALL tap.query_is('SELECT CONCAT_WS('','', (SELECT COUNT(*) FROM t.ed_p20261110), (SELECT COUNT(*) FROM t.ed_p20261111))',
                   '2,1', 'd: archived rows');
@@ -174,7 +181,7 @@ CALL tap.query_is('SELECT maintenance_last_run = ''2026-11-01 00:00:00'' FROM pa
 CALL tap.query_is('SELECT COUNT(*) FROM t.ee', '6', 'e: no row left the table');
 CALL partman.run_maintenance_table('t.ee', NULL, FALSE);
 CALL tap.log_count_is('t.ee', 'retention', 'error', 1, 'e: the real run then fails once');
-CALL tap.log_count_is('t.ee', 'retention', 'ok', 0, 'e: and ran nothing before it');
+CALL tap.log_count_is('t.ee', 'retention', 'ok', 4, 'e: and archived the second partition after it');
 
 DROP TABLE t.ee_p20261110;
 DROP TABLE t.ea_p20261110;
