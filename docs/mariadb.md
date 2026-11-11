@@ -98,7 +98,7 @@ any `ERROR` line in a test file's output fails the file even when every assertio
 | `cte_max_recursion_depth` does not exist; MariaDB stops recursive CTEs at `max_recursive_iterations` (1000) | `test-id-10`, `test-id-retention`, `test-subpart-id`, `test-log-purge` | `CALL tap.set_recursion_depth(n)` sets the right variable per server |
 | no `@@GLOBAL.server_uuid`, no Group Replication | `test-skip-reason.sql` | one assertion reported as `# SKIP mariadb` |
 | no `INNODB_TABLES.TOTAL_ROW_VERSIONS`; INSTANT columns do not block EXCHANGE | `test-instant-column.sql` | the dependent assertions are `# SKIP mariadb` |
-| generated columns cannot be declared NOT NULL or NULL | `test-generated-column.sql` | DDL per server (`tap.exec_mysql`, `tap.exec_mariadb`); the nullable-column refusal is `# SKIP mariadb`; the rest runs and is to be measured |
+| generated columns cannot be declared NOT NULL or NULL | `test-generated-column.sql` | superseded by round 4: the whole plan is skipped on MariaDB |
 | `JSON_OBJECT` keeps insertion order; MySQL orders keys by length, then bytewise | `dump_partitioned_table_definition` | keys written in MySQL's order, so both servers print the same text (the MySQL output is unchanged) |
 | no `super_read_only` | `test-read-only.sh` | four assertions are `# SKIP mariadb`, `read_only` is still tested |
 | `mysqldump` is `mariadb-dump`; no `--set-gtid-purged` | `test-dump-partition.sh`, `bin/dump_partition.sh` | `MYSQLDUMP` variable; the option is dropped for MariaDB's tool |
@@ -114,6 +114,21 @@ A skipped assertion still counts in the plan, so plan counts are the same on MyS
 Product consequence left open: on MariaDB the views `partman.status` and `partman.partitions` show partition names and
 counts to an account that has only SELECT on the views, because `information_schema.PARTITIONS` is not filtered by the
 caller there. Left: the long-transaction pre-check needs the `mdl` instrument enabled on MariaDB (row 7).
+
+### Round 4 (measured before, changes unverified)
+
+Measured by CI before this round: MySQL 8.0.39, 8.4 and latest 118 files, 3206 passed, 0 failed. MariaDB 11.4: 3155
+passed, 36 failed, all in three files. MariaDB 10.11: 3152 passed, 41 failed (the extra five are not explained: the
+10.11 log was not read). This round is not measured.
+
+| Root cause | Where | Change in this round (unverified) |
+|---|---|---|
+| MariaDB refuses a PRIMARY KEY that includes a generated column ("Primary key cannot be defined upon a generated column"), and partitioning needs the control column in every unique key | `test-generated-column.sql` | the whole plan is `# SKIP mariadb: primary key cannot include a generated column`; the statements that would fail go through `tap.exec_mysql`. |
+| the harness named the client and dump binaries for `dp` but not for `dp_nopw` (the `--defaults-file` run), so the script looked for `mysql` and `mysqldump`, which MariaDB images do not ship | `test-dump-partition.sh` assertion 37 | `dp_nopw` passes `MYSQL` and `MYSQLDUMP` too; `bin/dump_partition.sh` is unchanged |
+| a metadata lock wait on MariaDB took 9 s for 3 attempts with `lock_wait_timeout = 1` and two 1 s sleeps (about 5 s on MySQL) | `test-lock-retry.sh` assertion 5 | the accepted window is 3-11 s on MariaDB, 3-8 s on MySQL; the mechanism (more than one lock wait per ALTER TABLE attempt) is a reading, not a measurement |
+
+Limit: on MariaDB a table whose primary key must include a generated control column cannot be partitioned by it. A
+generated column works there only on a table with no unique key; no test covers that variant.
 
 ## Design: `_server_flavor()`
 

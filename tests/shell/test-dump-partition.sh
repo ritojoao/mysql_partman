@@ -14,7 +14,7 @@ if [[ -n "${MPM_HOST:-}" ]]; then
   DIR="$(mktemp -d)"
   cx() { bash -c "$1"; }
   dp() { MYSQL_PWD="$PW" MYSQL="${MPM_CLIENT:-mysql}" MYSQLDUMP="${MYSQLDUMP:-mysqldump}" bash "$ROOT/bin/dump_partition.sh" --host "$MPM_HOST" --port "${MPM_PORT:-3306}" --user "${MPM_USER:-root}" "$@"; }
-  dp_nopw() { bash "$ROOT/bin/dump_partition.sh" "$@"; }
+  dp_nopw() { MYSQL="${MPM_CLIENT:-mysql}" MYSQLDUMP="${MYSQLDUMP:-mysqldump}" bash "$ROOT/bin/dump_partition.sh" "$@"; }
   CLIENT_HOST_LINES="host=$MPM_HOST
 port=${MPM_PORT:-3306}"
 else
@@ -22,7 +22,7 @@ else
   cx() { docker exec -i "$C" bash -c "$1"; }
   docker exec "$C" mkdir -p "$DIR" && docker cp "$ROOT/bin/dump_partition.sh" "$C:$DIR/dump_partition.sh"
   dp() { docker exec -i -e MYSQL_PWD="$PW" -e MYSQL="${MPM_CLIENT:-mysql}" -e MYSQLDUMP="${MYSQLDUMP:-mysqldump}" "$C" bash "$DIR/dump_partition.sh" --user root "$@"; }
-  dp_nopw() { docker exec -i "$C" bash "$DIR/dump_partition.sh" "$@"; }
+  dp_nopw() { docker exec -i -e MYSQL="${MPM_CLIENT:-mysql}" -e MYSQLDUMP="${MYSQLDUMP:-mysqldump}" "$C" bash "$DIR/dump_partition.sh" "$@"; }
   CLIENT_HOST_LINES=""
 fi
 cleanup() {
