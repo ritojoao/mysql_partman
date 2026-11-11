@@ -1,7 +1,7 @@
 # FAQ
 
 Operational questions, with short answers. Each answer ends with a link to the reference section. Answers
-describe version 0.6.0.
+describe version 0.8.0.
 
 - [Tables and keys](#tables-and-keys)
 - [Partitions, pmax and the limit](#partitions-pmax-and-the-limit)
@@ -54,7 +54,7 @@ Reference: [create_parent](mysql_partman.md#create_parent), [README](../README.m
 
 ### Can I partition a table that already has data?
 
-Yes, in 0.6.0, with a blocking copy. `create_parent` needs an empty, unpartitioned table, or one that is already
+Yes, since 0.6.0, with a blocking copy. `create_parent` needs an empty, unpartitioned table, or one that is already
 partitioned in a layout mysql_partman understands (it is then adopted unchanged). On a table with rows
 `create_partition` refuses unless the option `allow_copy` is set; then `PARTITION BY` copies the table once and
 blocks writes while it runs. `partition_data_proc` then moves rows out of `pmax` or a source table in batches.
@@ -377,7 +377,7 @@ privilege or index inheritance. `pmax` replaces the default partition and must s
 partition into a plain table instead of detaching it. Every DDL commits by itself, so each statement is logged
 and a run can resume. The scheduler is an event, not a background worker. Maintenance is a procedure, never a
 function. Procedures take positional arguments; `NULL` means default and options are a JSON object. Several
-pg_partman features are later milestones (sub-partitioning, a `partman_maintainer` role).
+pg_partman features are later milestones (a `partman_maintainer` role); HASH and KEY subpartitions exist since 0.7.0.
 
 Reference: [scope.md](scope.md#mysql-is-not-postgresql-what-changes), [Parity matrix](scope.md#parity-matrix).
 
@@ -399,7 +399,8 @@ version. The install file refuses to run on an old `part_config` layout and says
 ```bash
 mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
 mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
-mysql -u root -p < dist/mysql_partman--0.6.0.sql
+mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
+mysql -u root -p < dist/mysql_partman--0.8.0.sql
 ```
 
 ```sql

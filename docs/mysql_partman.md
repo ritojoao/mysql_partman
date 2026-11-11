@@ -116,6 +116,10 @@ any DDL:
 - the table is InnoDB and has no FULLTEXT or SPATIAL index;
 - the table is not already managed.
 
+An argument error is raised before any of that: `partman: type must be 'time' or 'id'`, or
+`partman: premake must be >= 0`. The call then runs `create_partition` with the type given, so every other
+error of that procedure applies.
+
 ### Table names
 
 Every `table` argument (`p_table`, and the source and target tables of `partition_data_proc` and
@@ -490,7 +494,8 @@ or hold at most `pmax_repair_max_rows` rows (splitting copies them), and no more
 when more are needed, when the table would pass 8192 partitions, when the layout is not
 `..., pmax VALUES LESS THAN (MAXVALUE)`, when the table is partitioned by the other
 kind, or when the statement fails. Logged as `create_partition`. A table that is not
-managed raises `partman: not managed: <table>`.
+managed raises `partman: not managed: <table>`. A NULL `p_until` raises `partman: the value to create partitions
+up to is required`.
 
 ## Maintenance
 
@@ -524,7 +529,9 @@ MySQL raises error 1312.
 CALL partman.run_maintenance_table(p_table, p_analyze, p_dry_run);
 ```
 
-Maintains one table regardless of `automatic_maintenance`. With `p_dry_run = 1`
+Maintains one table regardless of `automatic_maintenance`; with `p_table` NULL it maintains every table with
+`automatic_maintenance = 1`, like `run_maintenance()`, without a pause between tables (and with the `part_log` purge, unless it is a dry run). A table that
+is not managed raises `partman: not managed: <table>`. With `p_dry_run = 1`
 it writes the statements it would run to `part_log` with status `dry_run`,
 returns them as a result set (`action`, `statement`, `message`), and changes nothing,
 including `maintenance_last_run`. `p_analyze` overrides the analyze decision for
@@ -607,8 +614,8 @@ table is clean. A table without a `pmax` partition, or one that no longer exists
 reported. The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
 
 ### partition_gap_fill
+
 *Since 0.4.0.* A real run (not a dry run) holds the advisory lock `partman.maintenance`, like scheduled maintenance: while another session holds it the call waits up to the table's `lock_wait_timeout` and then raises an error.
-*Since 0.4.0.*
 
 ```sql
 CALL partman.partition_gap_fill(p_table, p_dry_run);
@@ -635,7 +642,7 @@ Conventions). Logged as `gap_fill`, with run_id NULL.
 
 ## Inspection
 
-All *since 0.4.0*.
+All *since 0.4.0*, except `version`.
 
 ### show_partitions
 
@@ -649,7 +656,8 @@ index_bytes, is_current, is_pmax`. Bounds are text: dates for a time table (a da
 alone for a DATE column), integers for an id table. The first partition has no lower
 bound and `pmax` no upper bound (NULL). `table_rows` and the sizes are statistics.
 `is_current` marks the partition that holds `NOW()` (time; `UTC_TIMESTAMP()` for epoch tables) or the highest id (id; the
-first partition when the table is empty).
+first partition when the table is empty). `p_order` is case-insensitive; any other value raises `partman: order
+must be 'ASC' or 'DESC'`.
 
 ### show_partition_info
 
@@ -671,7 +679,9 @@ integer for an id table): `partition_name, lower_bound, upper_bound, partition_e
 A value before the last bound belongs to an existing partition. A value in the range
 of `pmax` gets the next partition on the grid that continues from the last bound, the
 one `create_partition_time` / `create_partition_id` would create, with
-`partition_exists` 0.
+`partition_exists` 0. A value that is not a date or datetime (time table) raises `partman: value is not a valid
+date or datetime`, and one that is not an integer (id table) raises `partman: value is not an integer`.
+The result is also in `partman.partman_result`.
 
 ### dump_partitioned_table_definition
 
@@ -684,9 +694,9 @@ management elsewhere, for example on a restored copy:
 
 | kind | statement |
 |---|---|
-| `partition_by` | the bare ``PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., PARTITION `pmax` VALUES LESS THAN (MAXVALUE))`` clause with the bounds as stored; append it to the `CREATE TABLE`, or use it with `ALTER TABLE`, `gh-ost --alter` or `pt-online-schema-change --alter` |
-| `create_partition` | `CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');` with the options that differ from the defaults (`premake` always, at least 1, as `create_partition` requires). No `start_partition`: run it on a table that already carries the `PARTITION BY` clause |
-| `update_config` | `UPDATE partman.part_config SET ... WHERE table_schema = ... AND table_name = ...;` for the columns `create_partition` has no option for: `pmax_repair_max_rows`, `max_partitions_per_run`, `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`, `long_trx_threshold`, `analyze_new_partition` |
+| `partition_by` | the bare ``PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., PARTITION `pmax` VALUES LESS THAN (MAXVALUE))`` clause with the bounds as stored (`RANGE (<expression>)` for `TIMESTAMP`, `TO_DAYS`, `TO_SECONDS` and `YEAR` tables, `LIST COLUMNS(`col`) ... VALUES IN (n)` for a LIST table); append it to the `CREATE TABLE`, or use it with `ALTER TABLE`, `gh-ost --alter` or `pt-online-schema-change --alter` |
+| `create_partition` | `CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');` with `premake` (at least 1, as `create_partition` requires), `automatic_maintenance`, `infinite_time_partitions`, `retention_keep_table` and `retention_keep_index` always, and `offset_id` (id), `date_trunc_interval`, `epoch`, `text_format`, `pmax` (only `false`), `list`, `uuid`, `retention`, `retention_schema`, `maintenance_order`, `partition_data_directory` and `datetime_string` when they are set. No `start_partition`: run it on a table that already carries the `PARTITION BY` clause |
+| `update_config` | `UPDATE partman.part_config SET ... WHERE table_schema = ... AND table_name = ...;` for the columns `create_partition` has no option for: `pmax_repair_max_rows`, `max_partitions_per_run`, `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`, `long_trx_threshold`, `analyze_new_partition`, and `time_zone` for a `TIMESTAMP` table |
 
 Raises `partman: not managed: <table>`, or `partman: table has no partitions: <table>`
 for a table that is not partitioned. The result is also in `partman.partman_result`.
@@ -707,6 +717,16 @@ of the key) and `note`. A key that is only the control column is unique across t
 whole table. For any other key, look for duplicates yourself with a
 `GROUP BY ... HAVING COUNT(*) > 1` on the columns of the key without the control
 column. Counterpart of pg_partman's `check_unique_constraint.py`.
+
+### version
+
+*Since 0.2.0.*
+
+```sql
+SELECT partman.version();
+```
+
+A function with no arguments. Returns the installed release as `VARCHAR(16)`, for example `0.8.0`.
 
 ## Data movement
 
@@ -848,8 +868,8 @@ the target is not checked: rows already there with the same key fail the batch.
 Log action `undo`.
 
 ### drop_partition_time, drop_partition_id
+
 *Since 0.4.0.* A real run (not a dry run) holds the advisory lock `partman.maintenance`, like scheduled maintenance: while another session holds it the call waits up to the table's `lock_wait_timeout` and then raises an error.
-*Since 0.4.0.*
 
 ```sql
 CALL partman.drop_partition_time(p_table, p_retention, p_keep_table, p_retention_schema, p_dry_run);
@@ -897,17 +917,17 @@ One row per managed table.
 | `control_column` | VARCHAR(64) | | 0.1.0 | |
 | `control_type` | VARCHAR(64) | | 0.1.0 | `DATA_TYPE` of the column at registration (`datetime`, `timestamp`, `bigint`) |
 | `partition_type` | ENUM('time','id') | | 0.1.0 | |
-| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `list_columns` |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `range_columns_text`, `list_columns` |
 | `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
-| `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch` |
+| `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch`. With `range_columns_text` it holds `text_<format>` (`text_datetime`, `text_date`, ...) |
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
 | `date_trunc_interval` | VARCHAR(16) | NULL | 0.3.0 | |
 | `has_pmax` | TINYINT(1) | 1 | 0.5.0 | 1: the last partition is `pmax VALUES LESS THAN (MAXVALUE)`; 0: no catch-all, grown with `ADD PARTITION` (option `"pmax": false`, always 0 for `list_columns`) |
 | `time_zone` | VARCHAR(64) | NULL | 0.5.0 | `TIMESTAMP` tables: the session time zone the bounds were computed in; NULL for the other tables |
-| `premake` | INT | 4 | 0.1.0 | |
+| `premake` | INT UNSIGNED | 4 | 0.1.0 | |
 | `infinite_time_partitions` | TINYINT(1) | 1 | 0.3.0 | |
-| `max_partitions_per_run` | INT | 100 | 0.1.0 | |
-| `pmax_repair_max_rows` | BIGINT | 100000 | 0.3.0 | above this, rows in `pmax` are only alerted |
+| `max_partitions_per_run` | INT UNSIGNED | 100 | 0.1.0 | |
+| `pmax_repair_max_rows` | BIGINT UNSIGNED | 100000 | 0.3.0 | above this, rows in `pmax` are only alerted |
 | `retention` | VARCHAR(32) | NULL | 0.1.0 | |
 | `retention_keep_table` | TINYINT(1) | 1 (0 before 0.3.0) | 0.1.0 | |
 | `retention_keep_index` | TINYINT(1) | 1 | 0.3.0 | |
@@ -916,16 +936,16 @@ One row per managed table.
 | `maintenance_order` | INT | NULL | 0.3.0 | |
 | `maintenance_last_run` | DATETIME | NULL | 0.3.0 | NULL after a failed run (`last_run_at` before 0.3.0) |
 | `analyze_new_partition` | TINYINT(1) | NULL | 0.3.0 | NULL = global setting |
-| `lock_wait_timeout` | INT | 5 | 0.1.0 | seconds |
-| `lock_retries` | INT | 3 | 0.1.0 | |
-| `lock_retry_sleep` | INT | 2 | 0.1.0 | seconds |
-| `long_trx_threshold` | INT | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
+| `lock_wait_timeout` | INT UNSIGNED | 5 | 0.1.0 | seconds |
+| `lock_retries` | INT UNSIGNED | 3 | 0.1.0 | |
+| `lock_retry_sleep` | INT UNSIGNED | 2 | 0.1.0 | seconds |
+| `long_trx_threshold` | INT UNSIGNED | 60 | 0.3.0 | skip the table while a transaction this old (seconds) holds a metadata lock on it; 0 disables |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | VARCHAR(8), VARCHAR(255), INT UNSIGNED | NULL | 0.7.0 | subpartitioning; see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | VARCHAR(255) | NULL | 0.7.0 | `DATA DIRECTORY` of new partitions |
 | `datetime_string` | VARCHAR(32) | NULL | 0.7.0 | `DATE_FORMAT` pattern for time partition names; NULL = default per interval |
 | `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
-| `partition_data_position` | JSON | NULL | 0.6.0 | |
+| `partition_data_position` | JSON | NULL | 0.6.0 | `partition_data_proc`: source or staging table and last copied key, for resume |
 | `created_at` | DATETIME | now | 0.1.0 | |
 
 Columns are meant to be edited with plain `UPDATE`. Changing `partition_interval`
@@ -972,6 +992,7 @@ is_pmax`. Bounds are text, never quoted. The format depends on the table:
 | `range_columns`, `DATE` column | `'YYYY-MM-DD'` |
 | `range_to_days`, `range_to_seconds`, `range_year` | `'YYYY-MM-DD hh:mm:ss'`, built with `DATE_FORMAT` from the integer bound (a `DATE` column also shows `00:00:00`) |
 | `range_unix_timestamp` (`TIMESTAMP`) | `'YYYY-MM-DD hh:mm:ss'` in the zone of the table (`part_config.time_zone`), converted from the session zone with `CONVERT_TZ`; a named zone needs the time zone tables |
+| `range_columns_text` | `'YYYY-MM-DD hh:mm:ss'`, the text bound parsed with its format (session zone), not the string that is stored |
 | `range_int_epoch`, `range_columns_uuid7`, `range_columns_uuid1`, `range_columns_uuid7_text` | `'YYYY-MM-DD hh:mm:ss'` in UTC, not the integer or the `BINARY` value that is stored |
 | id (`range_columns` on an integer) | the integer |
 | `list_columns` | `lower_bound` is the id and `upper_bound` is the id + 1 |
