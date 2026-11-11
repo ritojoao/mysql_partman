@@ -1,6 +1,6 @@
--- Partition lists longer than 64 KB in the two paths that are not maintenance premake: create_partition_time
--- (one REORGANIZE with about 1200 partition definitions, about 90 KB) and retention (one DROP PARTITION whose
--- internal list of 2253 hex names is about 74 KB). Both lists were once held in 64 KB variables.
+-- Long partition lists in the two paths that are not maintenance premake: create_partition_time
+-- (about 1200 partition definitions, in statements of at most 400) and retention (one DROP PARTITION whose
+-- internal list of 2253 hex names is about 74 KB, once held in a 64 KB variable).
 --
 -- Fixed clock arithmetic, hourly table, premake 2. create_parent at 2026-01-01 00:30:00: three partitions, upper
 -- bound 03:00. Partition number i (1-based) has upper bound 2026-01-01 00:00 + i hours.
@@ -18,7 +18,7 @@ CREATE TABLE t.ev (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NU
 CALL tap.lives_ok('CALL partman.create_parent(''t.ev'', ''created_at'', ''time'', ''1 hour'', 2)', 'create_parent');
 UPDATE partman.part_config SET max_partitions_per_run = 3000 WHERE table_name = 'ev';
 
--- 1. create_partition_time: about 1200 definitions in one statement
+-- 1. create_partition_time: about 1200 definitions
 CALL tap.lives_ok('CALL partman.create_partition_time(''t.ev'', ''2026-02-20 00:00:00'')', 'create_partition_time over 1200 hours');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ev''
                       AND PARTITION_NAME = ''p20260220_000000''', '1', 'the partition of the requested hour exists');
@@ -26,7 +26,7 @@ CALL tap.query_is('SELECT COUNT(*) >= 1202 FROM information_schema.PARTITIONS WH
                   '1', 'at least 1201 range partitions and pmax');
 CALL tap.query_is('SELECT PARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ev''
                     ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1', 'pmax', 'pmax stays last');
-CALL tap.log_count_is('t.ev', 'create_partition', 'ok', 1, 'one statement for the whole gap');
+CALL tap.log_count_is('t.ev', 'create_partition', 'ok', 3, 'three statements: at most 400 partitions each');
 CALL tap.log_count_is(NULL, NULL, 'error', 0, 'no error rows');
 
 -- 2. maintenance fills up to the clock: 2259 partitions and pmax
