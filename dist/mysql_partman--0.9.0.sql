@@ -2487,7 +2487,9 @@ proc: BEGIN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
     END IF;
-    CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+    IF v_pmax_max IS NOT NULL THEN
+      CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+    END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
       IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
@@ -4702,9 +4704,13 @@ BEGIN
     IF v_ptype = 'time' THEN
       -- Nothing to split when one interval reaches the upper bound, or when the first piece ends at the
       -- same bound as the partition (the rest would be zero-width: the hour skipped in spring)
+      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi THEN
+        ITERATE pos_loop;
+      END IF;
+      -- encoded only after the test above: a bound past the range of the method is an error
       CALL _encode_time(v_id, _time_add(v_t_lo, v_n, v_unit), v_b_lo);
       CALL _encode_time(v_id, v_t_hi, v_b_hi);
-      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi OR v_b_lo = v_b_hi THEN
+      IF v_b_lo = v_b_hi THEN
         ITERATE pos_loop;
       END IF;
       -- pieces: lower + j*n for j = 0.. while below the old upper bound

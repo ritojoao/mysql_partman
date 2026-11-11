@@ -175,7 +175,9 @@ proc: BEGIN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
     END IF;
-    CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+    IF v_pmax_max IS NOT NULL THEN
+      CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+    END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
       IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
