@@ -954,7 +954,8 @@ applies to partitions created from then on. Do not change `control_column`,
 
 ### part_settings
 
-*Since 0.2.0.* Global `name`/`value` settings.
+*Since 0.2.0.* Global settings. The columns are `name` (`VARCHAR(64)`, primary key), `value` (`VARCHAR(255)`) and `description`
+(`VARCHAR(255)`, NULL allowed, free text; the installer fills it for the keys below). Change a setting with a plain `UPDATE`.
 
 | name | default | meaning |
 |---|---|---|
