@@ -231,6 +231,12 @@ BEGIN
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
+  -- read the flags again under the lock: another run may have changed them since the first read
+  SELECT partition_data_in_progress, undo_in_progress, partition_data_position INTO v_pd, v_undo, v_pos
+    FROM part_config WHERE id = v_id;
+  IF v_undo THEN
+    CALL _fail('undo_partition_proc has not finished on this table');
+  END IF;
 
   -- Resume an unfinished run, or start one.
   SET v_lower = NULL, v_total = 0, v_batches = 0, v_rows_in = 0;

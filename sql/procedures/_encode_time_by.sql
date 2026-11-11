@@ -30,6 +30,10 @@ BEGIN
       IF CHAR_LENGTH(CAST(@partman_cv AS CHAR)) > 38 THEN
         CALL _fail('time_encoder returned more than 38 characters');
       END IF;
+      -- quoting can add escape characters
+      IF p_ctype IN ('char', 'varchar') AND CHAR_LENGTH(QUOTE(CAST(@partman_cv AS CHAR))) > 40 THEN
+        CALL _fail('time_encoder text does not fit 40 characters once quoted');
+      END IF;
       SET p_txt = IF(p_ctype IN ('char', 'varchar'), QUOTE(CAST(@partman_cv AS CHAR)), CAST(@partman_cv AS CHAR));
     END IF;
   ELSE

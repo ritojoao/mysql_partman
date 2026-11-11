@@ -3,7 +3,7 @@ DROP PROCEDURE IF EXISTS _async_worker;
 DELIMITER $$
 
 -- One tick of the async queue (part_async_queue): takes GET_LOCK('partman.async_worker', 0) and returns at once
--- when another worker holds it. Picks the oldest pending job, or a running one left by a worker that died (the
+-- when another worker holds it. Picks the pending job with the fewest runs (then the oldest), or a running one left by a worker that died (the
 -- lock is held, so no live worker owns it), marks it running, adds 1 to runs and calls partition_data_proc on the
 -- table with the stored options. partition_data_proc keeps part_config.partition_data_in_progress at 1 when a run
 -- stops early (batches, max_wait) and sets it to 0 when pmax is empty: 1 leaves the job pending for the next
@@ -26,10 +26,10 @@ proc: BEGIN
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
-    IF v_locked THEN
-      DO RELEASE_LOCK('partman.async_worker');
-    END IF;
     IF v_job IS NULL THEN
+      IF v_locked THEN
+        DO RELEASE_LOCK('partman.async_worker');
+      END IF;
       RESIGNAL;
     END IF;
     BEGIN
@@ -48,6 +48,10 @@ proc: BEGIN
         CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: ', LEFT(v_errmsg, 500)));
       END IF;
     END;
+    -- released after the failure is recorded, so no other worker picks the job in between
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.async_worker');
+    END IF;
   END;
 
   IF COALESCE(GET_LOCK('partman.async_worker', 0), 0) <> 1 THEN
@@ -55,7 +59,7 @@ proc: BEGIN
   END IF;
   SET v_locked = TRUE;
 
-  SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY id LIMIT 1);
+  SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY runs, id LIMIT 1);
   IF v_job IS NOT NULL THEN
     UPDATE part_async_queue
        SET status = 'running', started_at = COALESCE(started_at, NOW()), runs = runs + 1, message = NULL

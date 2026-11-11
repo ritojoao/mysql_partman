@@ -855,7 +855,7 @@ main: BEGIN
       DELETE FROM part_config WHERE id = v_id;
       SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
       SELECT CAST(NULL AS CHAR) AS alter_sql, CAST(NULL AS CHAR) AS partition_clause, CAST(NULL AS CHAR) AS gh_ost,
-             CAST(NULL AS CHAR) AS pt_osc, 'table would be adopted; no ALTER needed' AS note;
+             CAST(NULL AS CHAR) AS pt_osc, CAST(NULL AS CHAR) AS spirit, 'table would be adopted; no ALTER needed' AS note;
       LEAVE main;
     END IF;
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');

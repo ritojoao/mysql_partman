@@ -25,7 +25,7 @@ BEGIN
     SET v_pos = v_next;
     SELECT bound_desc, upper_t INTO v_desc, v_t FROM _partition_decoded WHERE pos = v_pos;
     CALL _encode_time(p_id, v_t, v_txt);
-    IF v_txt IS NULL OR v_txt <> v_desc THEN
+    IF v_txt IS NULL OR CAST(v_txt AS BINARY) <> CAST(v_desc AS BINARY) THEN
       CALL _fail(CONCAT('bound of partition ', v_pos, ' does not match time_encoder'));
     END IF;
   END LOOP;

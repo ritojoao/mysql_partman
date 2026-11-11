@@ -13,7 +13,9 @@ DELIMITER $$
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
--- returns no rows). The lock and the session values are released and restored also when a statement fails.
+-- returns no rows). A run for all schemas or one table does not wait for the lock; a run for one schema (the
+-- per-schema event) waits up to 60 s first, so one schema's event is not skipped because another one runs.
+-- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
@@ -94,7 +96,7 @@ proc: BEGIN
     LEAVE proc;
   END IF;
 
-  IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
+  IF COALESCE(GET_LOCK('partman.maintenance', IF(p_schema IS NULL, 0, 60)), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
   ELSE
     SET v_locked = TRUE;

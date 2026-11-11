@@ -978,8 +978,8 @@ Who works the queue:
 - `CALL partman.partition_data_async_run();` does one tick in your own session. Use it where the event scheduler is
   off (some managed services) or from cron.
 
-One tick takes `GET_LOCK('partman.async_worker', 0)` (and returns at once when another worker holds it), picks the oldest
-`pending` job (or a `running` one left by a worker that died), marks it `running`, adds 1 to `runs` and calls
+One tick takes `GET_LOCK('partman.async_worker', 0)` (and returns at once when another worker holds it), picks the
+`pending` job with the fewest `runs`, the oldest first on a tie (or a `running` one left by a worker that died), marks it `running`, adds 1 to `runs` and calls
 `partition_data_proc` on the table with the stored options. When `partition_data_proc` returns with
 `partition_data_in_progress` still 1 (it stopped by `batches` or `max_wait`) the job goes back to `pending` and the next
 tick resumes it; when the flag is 0 (`pmax` is empty) the job is `done` and `finished_at` is set. An error sets the job
