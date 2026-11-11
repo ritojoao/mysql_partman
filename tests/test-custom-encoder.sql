@@ -3,8 +3,9 @@
 -- retention, dump and adoption follow that function. Checked: bounds written, rows in the right partition,
 -- maintenance, retention, the raw bounds of the view partitions, _decode_bounds, the dump, the adoption check of
 -- existing bounds and every refusal of the validation (pair, name, DETERMINISTIC, one parameter, round trip,
--- strictly increasing, exclusive options, column type).
-CALL tap.plan(30);
+-- strictly increasing, exclusive options, column type, value does not fit the column), names longer than 40
+-- characters, partition_data_proc method stage, show_partition_name and check_default.
+CALL tap.plan(38);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tcus;
@@ -29,7 +30,15 @@ CREATE FUNCTION tcus.dec_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
   RETURN TIMESTAMPADD(SECOND, -p_v, '2020-01-01 00:00:00');
 CREATE FUNCTION tcus.off_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
   RETURN TIMESTAMPADD(SECOND, p_v DIV 4194304 + 1, '2020-01-01 00:00:00');
+-- a pair whose schema.function names are longer than 40 characters each
+CREATE FUNCTION tcus.snowflake_encoder_with_a_rather_long_name_01(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
+  RETURN TIMESTAMPDIFF(SECOND, '2020-01-01 00:00:00', p_t) * 4194304;
+CREATE FUNCTION tcus.snowflake_decoder_with_a_rather_long_name_01(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
+  RETURN TIMESTAMPADD(SECOND, p_v DIV 4194304, '2020-01-01 00:00:00');
 
+CREATE TABLE tcus.t_long (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts));
+CREATE TABLE tcus.t_short (id BIGINT NOT NULL AUTO_INCREMENT, ts VARCHAR(4) NOT NULL, PRIMARY KEY (id, ts));
+CREATE TABLE tcus.t_int  (id BIGINT NOT NULL AUTO_INCREMENT, ts INT NOT NULL, PRIMARY KEY (id, ts));
 CREATE TABLE tcus.t_snow (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts));
 CREATE TABLE tcus.t_b36  (id BIGINT NOT NULL AUTO_INCREMENT, ts VARCHAR(12) NOT NULL, PRIMARY KEY (id, ts));
 CREATE TABLE tcus.t_ret  (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts));
@@ -78,6 +87,17 @@ CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 da
                    'must be schema.function', 'a name with characters outside an identifier');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_dt'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec"}'')',
                    'needs an integer or CHAR/VARCHAR column', 'a DATETIME column');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_short'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.b36_enc", "time_decoder": "tcus.b36_dec"}'')',
+                   'does not fit the column', 'an encoder whose text is longer than the column');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_int'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec"}'')',
+                   'does not fit the column', 'an encoder whose integer is outside the range of an INT column');
+
+-- names longer than 40 characters
+CALL tap.lives_ok('CALL partman.create_partition(''tcus.t_long'', ''ts'', ''1 day'', ''{"premake": 2, "time_encoder": "tcus.snowflake_encoder_with_a_rather_long_name_01", "time_decoder": "tcus.snowflake_decoder_with_a_rather_long_name_01"}'')',
+                  'function names longer than 40 characters are accepted');
+CALL tap.query_is('SELECT CONCAT_WS(''|'', time_encoder, time_decoder) FROM partman.part_config WHERE table_schema = ''tcus'' AND table_name = ''t_long''',
+                  'tcus.snowflake_encoder_with_a_rather_long_name_01|tcus.snowflake_decoder_with_a_rather_long_name_01',
+                  'part_config keeps the long names whole');
 
 -- dump
 CALL partman.dump_partitioned_table_definition('tcus.t_snow');
@@ -130,6 +150,24 @@ CALL tap.partition_rows_is('tcus', 't_b36', 'p20261111', 1, 'base 36 text: the r
 CALL tap.throws_ok('SELECT partman._time_to_bound(NOW(), ''range_columns_custom'', ''none'', ''bigint'')',
                    'come from _encode_time_by', '_time_to_bound refuses the custom method');
 CALL tap.ok(partman._bound_to_time('5', 'range_columns_custom', 'none', NULL) IS NULL, '_bound_to_time gives NULL for the custom method');
+
+-- the stage drain of pmax is not available with an encoder
+CALL tap.throws_ok('CALL partman.partition_data_proc(''tcus.t_snow'', NULL, ''{"method": "stage"}'')',
+                   'is not supported with time_encoder and time_decoder', 'partition_data_proc method stage is refused');
+
+-- show_partition_name goes through the decoder and the encoder
+CALL partman.show_partition_name('tcus.t_snow', '2026-11-11 09:00:00');
+CALL tap.query_is('SELECT CONCAT_WS(''|'', partition_name, lower_bound, upper_bound, partition_exists) FROM partman.partman_result',
+                  'p20261111|2026-11-11 00:00:00|2026-11-12 00:00:00|1', 'show_partition_name: an existing partition');
+CALL partman.show_partition_name('tcus.t_snow', '2026-11-30 10:00:00');
+CALL tap.query_is('SELECT CONCAT_WS(''|'', partition_name, lower_bound, upper_bound, partition_exists) FROM partman.partman_result',
+                  'p20261130|2026-11-30 00:00:00|2026-12-01 00:00:00|0', 'show_partition_name: a partition that does not exist yet');
+
+-- check_default counts rows in pmax of a custom table
+INSERT INTO tcus.t_snow (ts) VALUES (tcus.snow_enc('2030-01-01 00:00:00'));
+CALL partman.check_default(1);
+CALL tap.query_is('SELECT row_count FROM partman.partman_result WHERE table_schema = ''tcus'' AND table_name = ''t_snow''',
+                  '1', 'check_default: a row in pmax of a custom table');
 
 -- cleanup
 DELETE FROM partman.part_config WHERE table_schema = 'tcus';

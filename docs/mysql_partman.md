@@ -447,8 +447,10 @@ for an integer column). The names are stored in `part_config.time_encoder` and `
   2000 to 2038 the bounds are strictly increasing (`not increasing`) and the decoder gives back the instant that was
   encoded (`round trip failed`). Text must increase both byte by byte and with letter case folded, so the order
   holds under a binary and under a case-insensitive collation. The check is a sample, not a proof: a function that
-  breaks the order between those instants passes and rows then land in the wrong partition. Whether the value fits
-  the column (length, integer range) is not checked here; a value that does not fit fails at the `ALTER TABLE`.
+  breaks the order between those instants passes and rows then land in the wrong partition. Each of those values must
+  also fit the control column: text no longer than the column, an integer inside the range of its type (`TINYINT`
+  to `BIGINT`, signed or unsigned); otherwise the call is refused with `time_encoder value does not fit the column`.
+  A later bound that does not fit still fails at the `ALTER TABLE`.
 - An already partitioned table is adopted only when every bound but `MAXVALUE` decodes and encodes back to the same
   text (`does not match time_encoder`), so the dump of the table can re-create it.
 - Maintenance, retention and `partition_data_proc` decode and encode through the functions (`_encode_time`,

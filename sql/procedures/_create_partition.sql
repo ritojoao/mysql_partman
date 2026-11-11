@@ -184,7 +184,7 @@ main: BEGIN
   -- The partition type follows from the column type.
   IF v_enc IS NOT NULL THEN
     -- plain RANGE COLUMNS on the value the user function gives; bounds are the encoder of the boundary instant (UTC)
-    CALL _check_time_codec(v_enc, v_dec, v_ctype);
+    CALL _check_time_codec(v_enc, v_dec, v_ctype, v_coltype);
     SET v_type = 'time', v_pm = 'range_columns_custom';
   ELSEIF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
