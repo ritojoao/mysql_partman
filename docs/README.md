@@ -23,6 +23,7 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 
 - [cookbook.md](cookbook.md): recipes for change interval, restore, pause, failover and uninstall.
 - [monitoring.md](monitoring.md): views, queries and alerts.
+- [log_and_errors.md](log_and_errors.md): every `part_log` action and status, and every error message.
 - [concurrency.md](concurrency.md): locks, metadata locks, online schema change tools and backups.
 - [replication.md](replication.md): replicas, failover and Group Replication.
 - [managed_services.md](managed_services.md): RDS, Aurora, Cloud SQL and Azure.
