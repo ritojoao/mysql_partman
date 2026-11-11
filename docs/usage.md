@@ -308,6 +308,7 @@ CALL partman.partition_data_proc('app.events', NULL, '{"method": "stage", "batch
 
 -- pause while the server is busy: wait while Threads_running is above 40, give up after 120 seconds (0.9.0)
 CALL partman.partition_data_proc('app.events_new', 'app.events', '{"max_threads_running": 40, "max_wait": 120}');
+-- the same limits, plus max_history_length and max_applier_queue (Group Replication), work in undo_partition_proc
 
 -- the way back
 CALL partman.undo_partition('app.events', 0);                                    -- one blocking copy

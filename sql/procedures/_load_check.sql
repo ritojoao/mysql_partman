@@ -7,12 +7,15 @@ DELIMITER $$
 -- read (no row, no privilege, performance_schema off) counts as not exceeded. Threads_running comes from
 -- performance_schema.global_status on MySQL and from information_schema.GLOBAL_STATUS on MariaDB, where
 -- performance_schema is off by default; the table name is chosen at run time, so the routine compiles on both.
--- The history list length is the InnoDB metric trx_rseg_history_len.
--- Test hooks: when the session variable @partman_test_threads_running or @partman_test_history_length is not NULL,
--- it replaces the value read from the server.
-CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, OUT p_reason VARCHAR(255))
+-- The history list length is the InnoDB metric trx_rseg_history_len. The applier queue is the largest
+-- COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats (Group
+-- Replication, InnoDB Cluster): MySQL only, read with dynamic SQL so that MariaDB never parses the table name. On
+-- MariaDB it is not read; on a MySQL server without Group Replication the table is empty and MAX is NULL.
+-- Test hooks: when the session variable @partman_test_threads_running, @partman_test_history_length or
+-- @partman_test_applier_queue is not NULL, it replaces the value read from the server.
+CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, OUT p_reason VARCHAR(255))
 BEGIN
-  DECLARE v_threads, v_hist BIGINT;
+  DECLARE v_threads, v_hist, v_applier BIGINT;
   -- an unreadable value stays NULL: not exceeded
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
 
@@ -42,6 +45,21 @@ BEGIN
     END IF;
     IF v_hist IS NOT NULL AND v_hist > p_max_history THEN
       SET p_reason = CONCAT('history list length ', v_hist, ' > ', p_max_history);
+    END IF;
+  END IF;
+  IF p_reason IS NULL AND p_max_applier IS NOT NULL THEN
+    IF @partman_test_applier_queue IS NOT NULL THEN
+      SET v_applier = @partman_test_applier_queue;
+    ELSEIF _server_flavor() <> 'mariadb' THEN
+      SET @partman_lc = NULL;
+      SET @partman_lq = 'SELECT MAX(COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE) INTO @partman_lc FROM performance_schema.replication_group_member_stats';
+      PREPARE partman_lq FROM @partman_lq;
+      EXECUTE partman_lq;
+      DEALLOCATE PREPARE partman_lq;
+      SET v_applier = @partman_lc;
+    END IF;
+    IF v_applier IS NOT NULL AND v_applier > p_max_applier THEN
+      SET p_reason = CONCAT('applier queue ', v_applier, ' > ', p_max_applier);
     END IF;
   END IF;
 END$$

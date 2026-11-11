@@ -42,7 +42,10 @@ DELIMITER $$
 --                   read, and while it is greater than the value the run sleeps 1 second and reads it again),
 --                   max_history_length (NULL = off; the same on the InnoDB history list length, metric trx_rseg_history_len;
 --                   a value that cannot be read counts as not exceeded),
---                   max_wait (60 seconds; 0 or more; needs one of the two limits: the longest one pause may last. When the
+--                   max_applier_queue (NULL = off; the same on the largest Group Replication applier queue,
+--                   COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats; MySQL
+--                   only: on MariaDB, or without Group Replication, it counts as not exceeded),
+--                   max_wait (60 seconds; 0 or more; needs one of the three limits: the longest one pause may last. When the
 --                   load is still over a limit after that long, the run stops before moving the batch, as when batches is
 --                   reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
@@ -92,7 +95,7 @@ BEGIN
   DECLARE v_nlit TEXT;
   DECLARE v_vt DATETIME;
   DECLARE v_vi BIGINT;
-  DECLARE v_max_thr, v_max_hist, v_max_wait BIGINT;
+  DECLARE v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pause VARCHAR(255);
   DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -121,7 +124,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -131,10 +134,11 @@ BEGIN
   CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
   CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
+  CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
-  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL);
+  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
   IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running or max_history_length');
+    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
   END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
@@ -377,7 +381,7 @@ BEGIN
         LEAVE interval_batches;
       END IF;
       IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
         IF v_pause IS NOT NULL THEN
           LEAVE interval_batches;
         END IF;
@@ -446,7 +450,7 @@ BEGIN
         LEAVE copy;
       END IF;
       IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
         IF v_pause IS NOT NULL THEN
           LEAVE copy;
         END IF;
@@ -507,7 +511,7 @@ BEGIN
           LEAVE staging;
         END IF;
         IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
           IF v_pause IS NOT NULL THEN
             LEAVE staging;
           END IF;
@@ -542,7 +546,7 @@ BEGIN
           LEAVE staging;
         END IF;
         IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
           IF v_pause IS NOT NULL THEN
             LEAVE staging;
           END IF;
@@ -599,7 +603,7 @@ BEGIN
         LEAVE drain;
       END IF;
       IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
         IF v_pause IS NOT NULL THEN
           LEAVE drain;
         END IF;

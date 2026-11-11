@@ -788,7 +788,8 @@ it.
 | `batch_interval` | false | source table only (*since 0.9.0*; pg_partman's `p_batch_interval`). `true` makes one batch of all the source rows whose control value falls into one partition of the managed table (one time interval, or one id step), instead of `batch_size` rows. The oldest interval that still has rows goes first, or with `order` `'DESC'` the newest; an interval without rows is skipped and is not a batch, so `batches` counts intervals with rows (with it, pg_partman's `p_batch_count`). The partitions an interval needs are created first. `batch_size` is not used: passing it together with `batch_interval` is refused. Refused without a source table, with `method` `stage`, and on a time table whose control column is not `DATE`, `DATETIME` or `TIMESTAMP` (epoch, text and uuid columns). Rows whose control value is `NULL` are not moved. Accepts `true`, `false`, `1` and `0`. The position records the start of the next interval, not a key, so a run resumes only with the same option: the other mode is refused |
 | `max_threads_running` | NULL (off) | positive integer (*since 0.9.0*). Before each batch the server status `Threads_running` is read (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB); while it is greater than the value the run sleeps 1 second and reads it again. A value that cannot be read counts as not exceeded |
 | `max_history_length` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the InnoDB history list length (`information_schema.INNODB_METRICS`, `trx_rseg_history_len`). A value that cannot be read (no row) counts as not exceeded |
-| `max_wait` | 60 | seconds, 0 to 86400 (*since 0.9.0*): the longest one pause may last. When the load is still over a limit after that long, the run stops before it moves the batch, keeps its position and logs `paused: <status> <value> > <limit> for <n> s, run stopped` (`partition_data`, `ok`), for example `paused: Threads_running 12 > 5 for 60 s, run stopped` or `paused: history list length 900 > 500 for 60 s, run stopped`; call again to resume. `0` stops at once, without sleeping. Needs `max_threads_running` or `max_history_length`: alone it is refused |
+| `max_applier_queue` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the Group Replication applier queue: the largest `COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE` in `performance_schema.replication_group_member_stats`, visible from the primary. MySQL only: on MariaDB the value is not read, and on a MySQL server without Group Replication the table is empty; both count as not exceeded |
+| `max_wait` | 60 | seconds, 0 to 86400 (*since 0.9.0*): the longest one pause may last. When the load is still over a limit after that long, the run stops before it moves the batch, keeps its position and logs `paused: <status> <value> > <limit> for <n> s, run stopped` (`partition_data`, `ok`), for example `paused: Threads_running 12 > 5 for 60 s, run stopped` `paused: history list length 900 > 500 for 60 s, run stopped` or `paused: applier queue 900 > 500 for 60 s, run stopped`; call again to resume. `0` stops at once, without sleeping. Needs one of the three limits: alone it is refused |
 
 The stage method (*since 0.8.0*, opt-in) has two phases. In phase `out` each batch
 is moved from `pmax` into the staging table (`CREATE TABLE ... LIKE`, then `REMOVE
@@ -810,9 +811,10 @@ batch creates every partition up to the newest row, the later ones need none.
 Newest first is a property of the primary key, so it holds when the key grows with
 time (an auto-increment id or a key that starts with the control column).
 
-An unknown option is refused (`partman: unknown option ...`). Replica lag is not
+An unknown option is refused (`partman: unknown option ...`). Asynchronous replica lag is not
 visible from the source in SQL, so it is not checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
-`max_threads_running` and `max_history_length` pause on the load of the source server only.
+`max_threads_running` and `max_history_length` pause on the load of the source server only; `max_applier_queue`
+sees the replicas only under Group Replication.
 
 While a run is not finished, `part_config.partition_data_in_progress` is 1 and
 `partition_data_position` holds the last key, the order and the rows copied. The marker stays
@@ -879,6 +881,7 @@ partitioning.
 | `batch_size`, `batches`, `sleep`, `lock_wait_timeout` | as in `partition_data_proc` | |
 | `delete_source` | true | the only accepted value: undo moves the rows out |
 | `keep_partitions` | false | true: do not drop the emptied partitions or remove the partitioning; the table stays partitioned and empty, only unmanaged |
+| `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait` | as in `partition_data_proc` | *since 0.9.0*. The load is read before each batch; a pause longer than `max_wait` stops the run before the batch, as `batches` does, keeps `undo_in_progress` and logs `paused: ...` (`undo`, `ok`); call again to resume. `max_wait` alone is refused |
 
 `undo_in_progress` stays 1 until the run finishes, also after an error or a stop by
 `batches`; run it again to resume. Maintenance skips the table meanwhile. Stop the
