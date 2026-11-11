@@ -18,9 +18,8 @@ CREATE TABLE partman_example_4.audit (
 );
 
 -- Start 10 days back so there is something old to expire.
-SET @opts = CONCAT('{"premake": 3, "start_partition": "',
-                   DATE_FORMAT(CURDATE() - INTERVAL 10 DAY, '%Y-%m-%d'), '"}');
-CALL partman.create_partition('partman_example_4.audit', 'created_at', '1 day', CAST(@opts AS JSON));
+CALL partman.create_partition('partman_example_4.audit', 'created_at', '1 day',
+  JSON_OBJECT('premake', 3, 'start_partition', DATE_FORMAT(CURDATE() - INTERVAL 10 DAY, '%Y-%m-%d')));
 
 INSERT INTO partman_example_4.audit (created_at, what) VALUES
   (NOW() - INTERVAL 9 DAY, 'old a'), (NOW() - INTERVAL 8 DAY, 'old b'), (NOW(), 'today');
