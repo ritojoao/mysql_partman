@@ -78,6 +78,8 @@ BEGIN
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'retention', retention,
            'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
+           'time_decoder', time_decoder,
+           'time_encoder', time_encoder,
            'datetime_string', datetime_string,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,

@@ -9,6 +9,8 @@ DELIMITER $$
 --   bound_desc  PARTITION_DESCRIPTION as stored ('MAXVALUE' for pmax)
 --   upper_t     time tables: the upper bound as an instant, by _bound_to_time; NULL for pmax and for id tables.
 --               Local time (session time zone, which the caller sets with _tz_enter) or UTC, as _bound_to_time says.
+--               Method range_columns_custom: UTC, by the user function part_config.time_decoder, one partition at
+--               a time (_decode_value_by).
 --   table_rows, data_bytes, index_bytes  statistics (estimates) summed over subpartitions, from the same read
 --               of information_schema as the bounds, so a partition cannot have a bound without its statistics.
 --               A caller that wants them fresh sets information_schema_stats_expiry = 0 first (_bounds does).
@@ -21,6 +23,10 @@ BEGIN
   DECLARE v_ptype VARCHAR(8);
   DECLARE v_pm VARCHAR(32);
   DECLARE v_epoch VARCHAR(16);
+  DECLARE v_dec VARCHAR(140);
+  DECLARE v_desc VARCHAR(64);
+  DECLARE v_pos, v_next INT;
+  DECLARE v_t DATETIME;
 
   SELECT table_schema, table_name, partition_type, partition_method, epoch
     INTO v_schema, v_table, v_ptype, v_pm, v_epoch
@@ -46,11 +52,33 @@ BEGIN
   SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
          MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND v_pm <> 'range_columns_custom'
                   THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END),
          SUM(TABLE_ROWS), SUM(DATA_LENGTH), SUM(INDEX_LENGTH)
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
    GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+
+  -- custom encoder: the user function cannot be called inside a query by name, so decode one partition at a time
+  -- through _decode_value_by (dynamic SQL) and write the instant back. Text bounds lose their outer quotes first.
+  IF v_pm = 'range_columns_custom' THEN
+    SELECT time_decoder INTO v_dec FROM part_config WHERE id = p_id;
+    SET v_pos = 0;
+    decode_loop: LOOP
+      SET v_next = NULL;
+      SELECT MIN(pos) INTO v_next FROM _partition_decoded WHERE pos > v_pos AND bound_desc <> 'MAXVALUE';
+      IF v_next IS NULL THEN
+        LEAVE decode_loop;
+      END IF;
+      SET v_pos = v_next;
+      SELECT bound_desc INTO v_desc FROM _partition_decoded WHERE pos = v_pos;
+      IF LEFT(v_desc, 1) = '''' THEN
+        SET v_desc = SUBSTRING(v_desc, 2, CHAR_LENGTH(v_desc) - 2);
+      END IF;
+      CALL _decode_value_by(v_pm, v_epoch, v_dec, v_desc, v_t);
+      UPDATE _partition_decoded SET upper_t = v_t WHERE pos = v_pos;
+    END LOOP;
+  END IF;
 END$$
 
 DELIMITER ;

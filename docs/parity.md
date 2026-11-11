@@ -65,7 +65,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 
 | pg_partman parameter | mysql_partman | status |
 |---|---|---|
-| `p_time_encoder`, `p_time_decoder` | options `text_format` (fixed set of 5 formats on `CHAR`/`VARCHAR`), `epoch`, `uuid` (`v1`, `v7`) | partial (0.7.0): arbitrary encoder and decoder functions are not available; a procedure can call a function by name, but the bound handling sits in views and set-based queries that cannot, see [design_time_encoder.md](design_time_encoder.md) |
+| `p_time_encoder`, `p_time_decoder` | options `time_encoder` and `time_decoder` (0.9.0, `schema.function` names, integer or `CHAR`/`VARCHAR` column), plus the fixed sets `text_format`, `epoch`, `uuid` (`v1`, `v7`) | done (0.9.0): procedures call the functions by name through dynamic SQL; the views `partitions` and `status` cannot, so `partitions` shows stored bounds and `status.premade` is 0, see [design_time_encoder.md](design_time_encoder.md) |
 | `p_control_not_null` | nullable control columns are refused | not planned: MySQL puts NULL in the lowest partition |
 | `p_default_table` | option `pmax` | done |
 | `p_template_table`, `p_constraint_cols`, `p_jobmon` | none | not planned |
@@ -90,7 +90,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 |---|---|---|
 | `parent_table` | `table_schema`, `table_name` | done |
 | `control` | `control_column`, `control_type` | done |
-| `time_encoder`, `time_decoder` | none; see 1.4 | partial |
+| `time_encoder`, `time_decoder` | `time_encoder`, `time_decoder` (0.9.0); see 1.4 | done |
 | `partition_interval`, `partition_type`, `premake`, `automatic_maintenance`, `retention`, `retention_schema`, `retention_keep_index`, `retention_keep_table`, `epoch`, `infinite_time_partitions` (default 1 here), `date_trunc_interval`, `maintenance_order`, `maintenance_last_run` | same names | done |
 | `datetime_string` | `datetime_string` | done (0.7.0): a pattern of `%Y %m %d %H %i %s` and `_`, not free text |
 | `undo_in_progress` | same | done |
@@ -172,7 +172,7 @@ Rows are ordered by value for a MySQL user, most useful first.
 
 | pg_partman item | what it does | makes sense in MySQL? | effort | pg_partman test as a model |
 |---|---|---|---|---|
-| `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: a fixed set exists; by-name functions need a refactor of the bound handling, see [design_time_encoder.md](design_time_encoder.md) | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
+| `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | done in 0.9.0: options `time_encoder` and `time_decoder` name the functions; the fixed sets remain, see [design_time_encoder.md](design_time_encoder.md) | L | `test-custom-encoder.sql`, `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
 | time and id subpartitions (`create_sub_parent`, `part_config_sub`) | a second partition level by time or id | no: MySQL allows only HASH and KEY subpartitions | L | `test-id-time-subpart-custom-start.sql`, `test-time-epoch-id-subpart-native.sql` |
 | tablespace per partition | places each child in a tablespace | partly: only `DATA DIRECTORY`; MySQL refuses `TABLESPACE` on partitioned tables | - | `test_tablespace/` |
 | `stop_sub_partition`, `sub_partition_set_full` | stops creating child sets, speeds up maintenance | no: the server creates subpartitions with each partition | - | none |

@@ -3,6 +3,7 @@
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
 --                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
+--                           A custom encoder table (range_columns_custom) shows 0: a view cannot call time_decoder.
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
@@ -12,7 +13,8 @@
 CREATE OR REPLACE VIEW status AS
 SELECT c.table_schema, c.table_name,
        COALESCE(a.n_parts, 0) AS `partitions`,
-       CASE WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
+       CASE WHEN c.partition_method = 'range_columns_custom' THEN NULL
+            WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
             ELSE COALESCE(a.n_after_rows, 0) END AS premade,
        c.premake,
        a.pmax_rows AS pmax_rows_estimate,

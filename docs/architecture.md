@@ -160,7 +160,12 @@ method, so the planner works in DATETIME (or BIGINT for id) regardless of method
 `_decode_bounds` calls `_bound_to_time` once per partition into the session table `_partition_decoded`;
 `_bounds`, `_retention_apply` and `_maintain_core` read that table.
 Procedures convert one instant or one row value through `_encode_time` and `_decode_value`, which wrap
-`_time_to_bound` and `_value_to_time` for the table's configuration id (the place where a by-name encoder would go).
+`_time_to_bound` and `_value_to_time` for the table's configuration id. For method `range_columns_custom` they call
+the user functions in `part_config.time_encoder` and `time_decoder` by name through dynamic SQL (`_encode_time_by`,
+`_decode_value_by`, which also serve `_create_partition` before the configuration row exists). `_decode_bounds` then
+decodes one partition at a time instead of with `_bound_to_time`. `_check_time_codec` validates a pair of functions at
+create time and `_check_custom_bounds` checks the bounds of an adopted table. The views cannot call a user function, so
+`partitions` shows the stored bounds and `status.premade` is NULL for such a table.
 
 Time boundaries are truncated like pg_partman does: year multiples to the year,
 month multiples to the month, week to Monday, day to midnight, hour, minute and second to

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS part_config (
   control_column           VARCHAR(64)  NOT NULL,
   control_type             VARCHAR(64)  NOT NULL COMMENT 'DATA_TYPE of control_column',
   partition_type           ENUM('time','id') NOT NULL,
-  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, list_columns',
+  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, range_columns_custom, list_columns',
   partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (minute, hour, day, week, month, year) or an integer for id',
   epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds; text_<format> for range_columns_text',
   offset_id                BIGINT       NOT NULL DEFAULT 0 COMMENT 'id partitions: shift of the first boundary',
@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS part_config (
   sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
   partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
   datetime_string          VARCHAR(32)  NULL COMMENT 'DATE_FORMAT pattern for time partition names; NULL = default per interval',
+  time_encoder             VARCHAR(140) NULL COMMENT 'schema.function: instant to bound text (range_columns_custom); NULL = built-in',
+  time_decoder             VARCHAR(140) NULL COMMENT 'schema.function: bound text to instant (range_columns_custom); NULL = built-in',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_table (table_schema, table_name)
 ) ENGINE = InnoDB;
@@ -87,7 +89,15 @@ BEGIN
       'partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first';
   END IF;
   -- 0.7.0--0.8.0 changes no table: there is no layout to check for it.
-  -- 0.8.0--0.9.0 changes no table: there is no layout to check for it.
+  -- 0.8.0--0.9.0 adds time_encoder and time_decoder: the routines name them, so the update comes first.
+  IF EXISTS (SELECT 1 FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config'
+                        AND COLUMN_NAME = 'time_decoder') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: part_config has an older layout; apply updates/mysql_partman--0.8.0--0.9.0.sql first';
+  END IF;
 END$$
 
 DELIMITER ;
@@ -176,12 +186,14 @@ DELIMITER $$
 --                          first 12 hex digits are the milliseconds since 1970-01-01 00:00:00 UTC
 --   range_columns_text     '2026-11-10 00:00:00' and the like (with the quotes): a string in the format that
 --                          _text_format gives for the key in p_epoch (text_<format>), the session time zone
+--   range_columns_custom   NULL: the user function time_decoder is needed, which a function cannot call; procedures
+--                          use _decode_value_by (_decode_bounds for a whole table)
 -- Inverse of _time_to_bound.
 CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
 RETURN CASE
-  WHEN p_desc IS NULL OR p_desc = 'MAXVALUE' THEN NULL
+  WHEN p_desc IS NULL OR p_desc = 'MAXVALUE' OR p_method = 'range_columns_custom' THEN NULL
   WHEN p_method = 'range_unix_timestamp' THEN
     IF(p_tz IS NULL OR p_tz = @@SESSION.time_zone,
        FROM_UNIXTIME(CAST(p_desc AS SIGNED)),
@@ -559,11 +571,12 @@ DROP FUNCTION IF EXISTS _time_now;
 
 DELIMITER $$
 
--- The current time in the time of the partition bounds: UTC for integer epoch and UUIDv7 tables, the session
--- time zone otherwise (maintenance sets the table's time zone first).
+-- The current time in the time of the partition bounds: UTC for integer epoch, UUID and custom encoder
+-- tables, the session time zone otherwise (maintenance sets the table's time zone first).
 CREATE FUNCTION _time_now(p_method VARCHAR(32)) RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
-RETURN IF(p_method IN ('range_int_epoch', 'range_columns_uuid7', 'range_columns_uuid1', 'range_columns_uuid7_text'),
+RETURN IF(p_method IN ('range_int_epoch', 'range_columns_uuid7', 'range_columns_uuid1', 'range_columns_uuid7_text',
+                      'range_columns_custom'),
           UTC_TIMESTAMP(), NOW())$$
 
 DELIMITER ;
@@ -623,7 +636,10 @@ CREATE FUNCTION _time_to_bound(p_t DATETIME, p_method VARCHAR(32), p_epoch VARCH
 BEGIN
   DECLARE v_u BIGINT;
   DECLARE v_x VARCHAR(16);
-  IF p_method = 'range_unix_timestamp' THEN
+  IF p_method = 'range_columns_custom' THEN
+    -- the user function time_encoder is needed, which a function cannot call: use _encode_time_by
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'partman: range_columns_custom bounds come from _encode_time_by';
+  ELSEIF p_method = 'range_unix_timestamp' THEN
     SET v_u = UNIX_TIMESTAMP(p_t);
     -- UNIX_TIMESTAMP gives 0 outside its range (1970 to 3001 on 8.0.28 and later)
     IF v_u = 0 AND p_t > CAST('1971-01-01 00:00:00' AS DATETIME) THEN
@@ -680,11 +696,12 @@ DELIMITER $$
 -- A value of the control column, as text, to a DATETIME in the time of the partition bounds (see
 -- _bound_to_time): DATE, DATETIME and TIMESTAMP values are cut to whole seconds, integer epoch values are
 -- converted to UTC, a UUIDv7 (as 32 hex digits, HEX(col)) gives the time of its 48-bit millisecond prefix (UTC).
--- NULL for NULL.
+-- NULL for NULL, and for method range_columns_custom, which needs the user function time_decoder: procedures
+-- use _decode_value_by.
 CREATE FUNCTION _value_to_time(p_val VARCHAR(64), p_method VARCHAR(32), p_epoch VARCHAR(16)) RETURNS DATETIME
   DETERMINISTIC NO SQL
 RETURN CASE
-  WHEN p_val IS NULL THEN NULL
+  WHEN p_val IS NULL OR p_method = 'range_columns_custom' THEN NULL
   WHEN p_method = 'range_int_epoch' THEN
     TIMESTAMPADD(SECOND, CAST(p_val AS SIGNED) DIV _epoch_factor(p_epoch), CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid7' THEN
@@ -1054,6 +1071,131 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS _check_custom_bounds;
+
+DELIMITER $$
+
+-- Check that the bounds of an existing table that is adopted with a custom encoder (method range_columns_custom)
+-- are the ones the encoder gives: every bound is decoded with time_decoder and encoded again with time_encoder,
+-- and the result must equal PARTITION_DESCRIPTION. This keeps the dump of a table (which stores the two function
+-- names) honest: a table that passes can be re-created from its dump with the same bounds.
+-- p_id is the configuration row, which must exist. The bounds are read with _decode_bounds, so the session table
+-- _partition_decoded holds them afterwards.
+CREATE PROCEDURE _check_custom_bounds(IN p_id INT UNSIGNED)
+BEGIN
+  DECLARE v_pos, v_next INT DEFAULT 0;
+  DECLARE v_desc TEXT;
+  DECLARE v_t DATETIME;
+  DECLARE v_txt VARCHAR(40);
+
+  CALL _decode_bounds(p_id);
+  chk_loop: LOOP
+    SET v_next = NULL;
+    SELECT MIN(pos) INTO v_next FROM _partition_decoded WHERE pos > v_pos AND bound_desc <> 'MAXVALUE';
+    IF v_next IS NULL THEN
+      LEAVE chk_loop;
+    END IF;
+    SET v_pos = v_next;
+    SELECT bound_desc, upper_t INTO v_desc, v_t FROM _partition_decoded WHERE pos = v_pos;
+    CALL _encode_time(p_id, v_t, v_txt);
+    IF v_txt IS NULL OR v_txt <> v_desc THEN
+      CALL _fail(CONCAT('bound of partition ', v_pos, ' does not match time_encoder'));
+    END IF;
+  END LOOP;
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _check_time_codec;
+
+DELIMITER $$
+
+-- Check a custom time encoder and decoder before a table is created with them (method range_columns_custom).
+-- p_encoder and p_decoder are 'schema.function'; p_ctype is the DATA_TYPE of the control column. Errors:
+--   - both names must be given, each as schema.function, with only the characters of a plain identifier
+--   - each must exist as a FUNCTION, be DETERMINISTIC and take exactly one parameter
+--   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
+--     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
+--   - on a fixed set of instants (UTC, whole seconds) the bounds must be strictly increasing, and the decoder must
+--     give back the instant the encoder was given (round trip). A sample, not a proof: a function that breaks the
+--     order between the samples passes. Text must increase both byte by byte and with letter case folded, so the
+--     order holds under a binary and under a case-insensitive collation of the column
+-- Each user function is called through _encode_time_by and _decode_value_by (dynamic SQL).
+CREATE PROCEDURE _check_time_codec(IN p_encoder VARCHAR(140), IN p_decoder VARCHAR(140), IN p_ctype VARCHAR(16))
+BEGIN
+  DECLARE v_i INT DEFAULT 0;
+  DECLARE v_t, v_back DATETIME;
+  DECLARE v_txt, v_prev VARCHAR(40);
+  DECLARE v_raw VARCHAR(140);
+  DECLARE v_is_text TINYINT;
+
+  IF p_encoder IS NULL OR p_decoder IS NULL THEN
+    CALL _fail('time_encoder and time_decoder go together');
+  END IF;
+
+  -- encoder first, then decoder: same checks
+  SET v_i = 1;
+  WHILE v_i <= 2 DO
+    SET v_raw = IF(v_i = 1, p_encoder, p_decoder);
+    IF v_raw NOT REGEXP '^[0-9A-Za-z_$]{1,64}[.][0-9A-Za-z_$]{1,64}$' THEN
+      CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be schema.function'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                    WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION') THEN
+      CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' is not a function: ', v_raw));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                    WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+                      AND IS_DETERMINISTIC = 'YES') THEN
+      CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be DETERMINISTIC'));
+    END IF;
+    IF (SELECT COUNT(*) FROM information_schema.PARAMETERS
+         WHERE SPECIFIC_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+           AND SPECIFIC_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+           AND ORDINAL_POSITION > 0) <> 1 THEN
+      CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must take one parameter'));
+    END IF;
+    SET v_i = v_i + 1;
+  END WHILE;
+
+  SET v_is_text = p_ctype IN ('char', 'varchar');
+  SET v_prev = NULL;
+  SET v_i = 0;
+  WHILE v_i < 5 DO
+    SET v_t = ELT(v_i + 1, '2000-01-01 00:00:00', '2009-02-13 23:31:30', '2020-06-15 12:34:56',
+                  '2024-02-29 23:59:59', '2038-01-19 03:14:07');
+    CALL _encode_time_by('range_columns_custom', 'none', p_ctype, p_encoder, v_t, v_txt);
+    SET v_raw = IF(v_is_text, SUBSTRING(v_txt, 2, CHAR_LENGTH(v_txt) - 2), v_txt);
+    IF v_is_text THEN
+      IF v_raw NOT REGEXP '^[0-9A-Za-z_.:-]{1,38}$' THEN
+        CALL _fail('time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -');
+      END IF;
+    ELSEIF v_raw NOT REGEXP '^-?[0-9]{1,19}$' THEN
+      CALL _fail('time_encoder must return an integer');
+    END IF;
+
+    CALL _decode_value_by('range_columns_custom', 'none', p_decoder, v_raw, v_back);
+    IF v_back <> v_t THEN
+      CALL _fail(CONCAT('round trip failed at ', v_t));
+    END IF;
+
+    IF v_prev IS NOT NULL THEN
+      IF v_is_text THEN
+        IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY)
+           OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
+          CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
+        END IF;
+      ELSEIF CAST(v_raw AS SIGNED) <= CAST(v_prev AS SIGNED) THEN
+        CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
+      END IF;
+    END IF;
+    SET v_prev = v_raw;
+    SET v_i = v_i + 1;
+  END WHILE;
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS _create_partition;
 
 DELIMITER $$
@@ -1111,6 +1253,8 @@ main: BEGIN
   DECLARE v_dts VARCHAR(32);
   DECLARE v_tf VARCHAR(16);
   DECLARE v_tw, v_tlen BIGINT;
+  DECLARE v_enc, v_dec VARCHAR(140);
+  DECLARE v_b_lo, v_b_hi VARCHAR(40);
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
@@ -1188,6 +1332,34 @@ main: BEGIN
   IF v_tf IS NOT NULL AND v_uuid IS NOT NULL THEN
     CALL _fail('options text_format, epoch and uuid are exclusive');
   END IF;
+  -- Options time_encoder and time_decoder: user functions 'schema.function' that map an instant to a bound and back
+  -- (method range_columns_custom). They go together and are checked by _check_time_codec once the type is known.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.time_encoder') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.time_encoder'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' THEN
+      SET v_enc = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option time_encoder must be a string schema.function');
+    END IF;
+  END IF;
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.time_decoder') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.time_decoder'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' THEN
+      SET v_dec = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option time_decoder must be a string schema.function');
+    END IF;
+  END IF;
+  IF (v_enc IS NULL) <> (v_dec IS NULL) THEN
+    CALL _fail('options time_encoder and time_decoder go together');
+  END IF;
+  IF v_enc IS NOT NULL AND (v_epoch <> 'none' OR v_tf IS NOT NULL OR v_uuid IS NOT NULL) THEN
+    CALL _fail('options time_encoder, text_format, epoch and uuid are exclusive');
+  END IF;
+  IF v_enc IS NOT NULL AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'char', 'varchar') THEN
+    CALL _fail(CONCAT('option time_encoder needs an integer or CHAR/VARCHAR column, ', p_column, ' is ', v_ctype));
+  END IF;
+
   IF v_uuid IS NOT NULL AND v_ctype IN ('char', 'varchar') THEN
     -- text layout: only v7, in lowercase canonical form (36 characters), on a case-insensitive collation
     IF v_uuid = 'v1' THEN
@@ -1208,7 +1380,11 @@ main: BEGIN
   END IF;
 
   -- The partition type follows from the column type.
-  IF v_uuid IS NOT NULL THEN
+  IF v_enc IS NOT NULL THEN
+    -- plain RANGE COLUMNS on the value the user function gives; bounds are the encoder of the boundary instant (UTC)
+    CALL _check_time_codec(v_enc, v_dec, v_ctype);
+    SET v_type = 'time', v_pm = 'range_columns_custom';
+  ELSEIF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
     SET v_type = 'time',
         v_pm = IF(v_ctype IN ('char', 'varchar'), 'range_columns_uuid7_text',
@@ -1289,7 +1465,7 @@ main: BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'dry_run', 'epoch','uuid', 'text_format', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'dry_run', 'epoch','uuid', 'text_format', 'time_encoder', 'time_decoder', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
                            'partition_data_directory', 'datetime_string') THEN
@@ -1565,8 +1741,9 @@ main: BEGIN
         CALL _fail('rows do not look like UUIDv7 text: the version digit 7 is expected at position 15');
       END IF;
       IF v_type = 'time' THEN
-        SET v_min_t = _value_to_time(CAST(@partman_min AS CHAR), v_pm, v_epoch),
-            v_max_t = _value_to_time(CAST(@partman_max AS CHAR), v_pm, v_epoch);
+        -- through the procedure: a custom decoder is a user function, which only dynamic SQL can call
+        CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_min AS CHAR), v_min_t);
+        CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_max AS CHAR), v_max_t);
       ELSE
         SET v_min_i = CAST(@partman_min AS SIGNED), v_max_i = CAST(@partman_max AS SIGNED);
       END IF;
@@ -1597,9 +1774,12 @@ main: BEGIN
         END IF;
         -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
         -- in a TIMESTAMP zone): no partition is made for it
-        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+        -- (CALL, not the function: a custom encoder is a user function, which only dynamic SQL can call)
+        CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_lo, v_b_lo);
+        CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_hi, v_b_hi);
+        IF v_b_lo <> v_b_hi THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
-                              ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              ' VALUES LESS THAN (', v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
         END IF;
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
@@ -1629,11 +1809,11 @@ main: BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory, datetime_string)
+                             partition_data_directory, datetime_string, time_encoder, time_decoder)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd, v_dts);
+            v_sm, v_sx, v_sn, v_dd, v_dts, v_enc, v_dec);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -1765,6 +1945,9 @@ main: BEGIN
     IF v_pm = 'list_columns' THEN
       SET v_haspmax = 0;
     END IF;
+    IF v_pm = 'range_columns_custom' AND v_sn IS NOT NULL THEN
+      CALL _fail('a table with subpartitions cannot be adopted with options time_encoder and time_decoder');
+    END IF;
 
     SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
@@ -1846,12 +2029,25 @@ main: BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory, datetime_string)
+                             partition_data_directory, datetime_string, time_encoder, time_decoder)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd, v_dts);
+            v_sm, v_sx, v_sn, v_dd, v_dts, v_enc, v_dec);
     SET v_id = LAST_INSERT_ID();
+    IF v_pm = 'range_columns_custom' THEN
+      -- every existing bound must be one the encoder gives (so the dump of the table can re-create it). The check
+      -- needs the configuration row, so a failure takes the row out again before it goes on.
+      BEGIN
+        DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        BEGIN
+          DELETE FROM part_config WHERE id = v_id;
+          SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+          RESIGNAL;
+        END;
+        CALL _check_custom_bounds(v_id);
+      END;
+    END IF;
     IF v_dry THEN
       CALL _log(v_id, 'create_parent', 'dry_run', NULL, 'table would be adopted; no ALTER needed');
       DELETE FROM part_config WHERE id = v_id;
@@ -2046,6 +2242,8 @@ DELIMITER $$
 --   bound_desc  PARTITION_DESCRIPTION as stored ('MAXVALUE' for pmax)
 --   upper_t     time tables: the upper bound as an instant, by _bound_to_time; NULL for pmax and for id tables.
 --               Local time (session time zone, which the caller sets with _tz_enter) or UTC, as _bound_to_time says.
+--               Method range_columns_custom: UTC, by the user function part_config.time_decoder, one partition at
+--               a time (_decode_value_by).
 --   table_rows, data_bytes, index_bytes  statistics (estimates) summed over subpartitions, from the same read
 --               of information_schema as the bounds, so a partition cannot have a bound without its statistics.
 --               A caller that wants them fresh sets information_schema_stats_expiry = 0 first (_bounds does).
@@ -2058,6 +2256,10 @@ BEGIN
   DECLARE v_ptype VARCHAR(8);
   DECLARE v_pm VARCHAR(32);
   DECLARE v_epoch VARCHAR(16);
+  DECLARE v_dec VARCHAR(140);
+  DECLARE v_desc VARCHAR(64);
+  DECLARE v_pos, v_next INT;
+  DECLARE v_t DATETIME;
 
   SELECT table_schema, table_name, partition_type, partition_method, epoch
     INTO v_schema, v_table, v_ptype, v_pm, v_epoch
@@ -2083,11 +2285,33 @@ BEGIN
   SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
          MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                       AND v_pm <> 'range_columns_custom'
                   THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END),
          SUM(TABLE_ROWS), SUM(DATA_LENGTH), SUM(INDEX_LENGTH)
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
    GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+
+  -- custom encoder: the user function cannot be called inside a query by name, so decode one partition at a time
+  -- through _decode_value_by (dynamic SQL) and write the instant back. Text bounds lose their outer quotes first.
+  IF v_pm = 'range_columns_custom' THEN
+    SELECT time_decoder INTO v_dec FROM part_config WHERE id = p_id;
+    SET v_pos = 0;
+    decode_loop: LOOP
+      SET v_next = NULL;
+      SELECT MIN(pos) INTO v_next FROM _partition_decoded WHERE pos > v_pos AND bound_desc <> 'MAXVALUE';
+      IF v_next IS NULL THEN
+        LEAVE decode_loop;
+      END IF;
+      SET v_pos = v_next;
+      SELECT bound_desc INTO v_desc FROM _partition_decoded WHERE pos = v_pos;
+      IF LEFT(v_desc, 1) = '''' THEN
+        SET v_desc = SUBSTRING(v_desc, 2, CHAR_LENGTH(v_desc) - 2);
+      END IF;
+      CALL _decode_value_by(v_pm, v_epoch, v_dec, v_desc, v_t);
+      UPDATE _partition_decoded SET upper_t = v_t WHERE pos = v_pos;
+    END LOOP;
+  END IF;
 END$$
 
 DELIMITER ;
@@ -2096,23 +2320,60 @@ DROP PROCEDURE IF EXISTS _decode_value;
 DELIMITER $$
 
 -- A value of the control column of managed table p_id, as text, to an instant (OUT p_t): what _value_to_time gives
--- for the method and epoch kept in part_config. NULL for NULL.
--- This is the one place procedures decode a row value, so a later step can add a decoder chosen by name (it needs
--- dynamic SQL, which a function cannot run). It reads the configuration row: a table that is not in part_config yet
--- cannot use it.
+-- for the method and epoch kept in part_config, or, for method range_columns_custom, what the function
+-- part_config.time_decoder gives (see _decode_value_by). NULL for NULL.
+-- This is the one place procedures decode a row value. It reads the configuration row: a table that is not in
+-- part_config yet calls _decode_value_by with the method instead.
 CREATE PROCEDURE _decode_value(IN p_id INT UNSIGNED, IN p_val VARCHAR(64), OUT p_t DATETIME)
 BEGIN
   DECLARE v_pm VARCHAR(32);
   DECLARE v_epoch VARCHAR(16);
+  DECLARE v_dec VARCHAR(140);
 
-  SELECT partition_method, epoch
-    INTO v_pm, v_epoch
+  SELECT partition_method, epoch, time_decoder
+    INTO v_pm, v_epoch, v_dec
     FROM part_config WHERE id = p_id;
   IF v_pm IS NULL THEN
     CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
   END IF;
 
-  SET p_t = _value_to_time(p_val, v_pm, v_epoch);
+  CALL _decode_value_by(v_pm, v_epoch, v_dec, p_val, p_t);
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _decode_value_by;
+
+DELIMITER $$
+
+-- A value of the control column, as text (a partition bound without its quotes, or MIN/MAX of the column), to an
+-- instant (OUT p_t) for a partition method that is given, not read from part_config: _create_partition needs it
+-- before the configuration row exists, _decode_value and _decode_bounds call it with the row.
+--   built-in methods   what _value_to_time gives for p_method and p_epoch (p_decoder is ignored)
+--   range_columns_custom  what the user function p_decoder ('schema.function', checked by _check_time_codec) returns
+--                      for the value, cut to whole seconds. The instant is UTC. A NULL result for a value is an error.
+-- NULL for NULL. The function is called through dynamic SQL, which is why this is a procedure. The name is quoted part
+-- by part with _qi; the value goes in as a quoted literal.
+CREATE PROCEDURE _decode_value_by(IN p_method VARCHAR(32), IN p_epoch VARCHAR(16), IN p_decoder VARCHAR(140),
+                                  IN p_val VARCHAR(64), OUT p_t DATETIME)
+BEGIN
+  IF p_method = 'range_columns_custom' THEN
+    IF p_val IS NULL THEN
+      SET p_t = NULL;
+    ELSE
+      SET @partman_cd = NULL;
+      SET @partman_q = CONCAT('SELECT ', _qi(SUBSTRING_INDEX(p_decoder, '.', 1)), '.', _qi(SUBSTRING_INDEX(p_decoder, '.', -1)),
+                              '(', QUOTE(p_val), ') INTO @partman_cd');
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      IF @partman_cd IS NULL THEN
+        CALL _fail('time_decoder returned NULL');
+      END IF;
+      SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
+    END IF;
+  ELSE
+    SET p_t = _value_to_time(p_val, p_method, p_epoch);
+  END IF;
 END$$
 
 DELIMITER ;
@@ -2257,23 +2518,60 @@ DROP PROCEDURE IF EXISTS _encode_time;
 DELIMITER $$
 
 -- An instant p_t to the text of a partition bound of managed table p_id (OUT p_txt): what _time_to_bound gives for
--- the method, epoch and control type kept in part_config. NULL for a NULL instant on the methods that return NULL.
--- This is the one place procedures encode bounds, so a later step can add an encoder chosen by name (it needs
--- dynamic SQL, which a function cannot run). It reads the configuration row: a table that is not in part_config yet
--- cannot use it.
+-- the method, epoch and control type kept in part_config, or, for method range_columns_custom, what the function
+-- part_config.time_encoder gives (see _encode_time_by). NULL for a NULL instant on the methods that return NULL.
+-- This is the one place procedures encode bounds. It reads the configuration row: a table that is not in part_config
+-- yet calls _encode_time_by with the method instead.
 CREATE PROCEDURE _encode_time(IN p_id INT UNSIGNED, IN p_t DATETIME, OUT p_txt VARCHAR(40))
 BEGIN
   DECLARE v_pm VARCHAR(32);
   DECLARE v_epoch, v_ctype VARCHAR(16);
+  DECLARE v_enc VARCHAR(140);
 
-  SELECT partition_method, epoch, LEFT(control_type, 16)
-    INTO v_pm, v_epoch, v_ctype
+  SELECT partition_method, epoch, LEFT(control_type, 16), time_encoder
+    INTO v_pm, v_epoch, v_ctype, v_enc
     FROM part_config WHERE id = p_id;
   IF v_pm IS NULL THEN
     CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
   END IF;
 
-  SET p_txt = _time_to_bound(p_t, v_pm, v_epoch, v_ctype);
+  CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, p_t, p_txt);
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _encode_time_by;
+
+DELIMITER $$
+
+-- An instant p_t to the text of a partition bound (OUT p_txt) for a partition method that is given, not read from
+-- part_config: _create_partition needs it before the configuration row exists, _encode_time calls it with the row.
+--   built-in methods   what _time_to_bound gives for p_method, p_epoch and p_ctype (p_encoder is ignored)
+--   range_columns_custom  the value that the user function p_encoder ('schema.function', checked by
+--                      _check_time_codec) returns for p_t, as a bound: quoted for a CHAR/VARCHAR column, the plain
+--                      integer for an integer column. The instant is UTC. A NULL result is an error.
+-- The function is called through dynamic SQL, which is why this is a procedure. The name is quoted part by part with
+-- _qi; the instant goes in as a quoted literal.
+CREATE PROCEDURE _encode_time_by(IN p_method VARCHAR(32), IN p_epoch VARCHAR(16), IN p_ctype VARCHAR(16),
+                                 IN p_encoder VARCHAR(140), IN p_t DATETIME, OUT p_txt VARCHAR(40))
+BEGIN
+  IF p_method = 'range_columns_custom' THEN
+    IF p_t IS NULL THEN
+      SET p_txt = NULL;
+    ELSE
+      SET @partman_cv = NULL;
+      SET @partman_q = CONCAT('SELECT ', _qi(SUBSTRING_INDEX(p_encoder, '.', 1)), '.', _qi(SUBSTRING_INDEX(p_encoder, '.', -1)),
+                              '(', QUOTE(DATE_FORMAT(p_t, '%Y-%m-%d %H:%i:%s')), ') INTO @partman_cv');
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      IF @partman_cv IS NULL THEN
+        CALL _fail('time_encoder returned NULL');
+      END IF;
+      SET p_txt = IF(p_ctype IN ('char', 'varchar'), QUOTE(CAST(@partman_cv AS CHAR)), CAST(@partman_cv AS CHAR));
+    END IF;
+  ELSE
+    SET p_txt = _time_to_bound(p_t, p_method, p_epoch, p_ctype);
+  END IF;
 END$$
 
 DELIMITER ;
@@ -3731,12 +4029,15 @@ DELIMITER $$
 -- Put a table under management, with options. The partition type comes from the column:
 -- DATE, DATETIME and TIMESTAMP are time (TIMESTAMP: RANGE (UNIX_TIMESTAMP(col)), session time zone
 -- stored in part_config.time_zone), integer types are id, an integer with option epoch is time, as is a
--- CHAR/VARCHAR with option text_format; BINARY(16) with option uuid holds UUIDv7 (or v1) values.
+-- CHAR/VARCHAR with option text_format, as is an integer or CHAR/VARCHAR with options time_encoder and
+-- time_decoder; BINARY(16) with option uuid holds UUIDv7 (or v1) values.
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_control) with pmax VALUES LESS THAN (MAXVALUE) last
 --   p_interval as in create_parent
 --   p_options  JSON object or NULL (defaults). Keys: premake, start_partition, offset_id,
---              date_trunc_interval, epoch, text_format, uuid, list, pmax, automatic_maintenance,
+--              date_trunc_interval, epoch, text_format, uuid, time_encoder, time_decoder (a pair of
+--              functions 'schema.function', see "Custom encoder" in docs/mysql_partman.md), list, pmax,
+--              automatic_maintenance,
 --              infinite_time_partitions, retention, retention_keep_table, retention_keep_index,
 --              retention_schema, maintenance_order, sub_partition_method, sub_partition_expr,
 --              sub_partitions, partition_data_directory, datetime_string, allow_copy, dry_run.
@@ -3984,6 +4285,8 @@ BEGIN
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'retention', retention,
            'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
+           'time_decoder', time_decoder,
+           'time_encoder', time_encoder,
            'datetime_string', datetime_string,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,
@@ -4471,6 +4774,9 @@ BEGIN
       v_lock = CONCAT('partman_data_', v_id);
   IF v_undo THEN
     CALL _fail('undo_partition_proc has not finished on this table');
+  END IF;
+  IF v_pm = 'range_columns_custom' AND v_method = 'stage' THEN
+    CALL _fail('option method stage is not supported with time_encoder and time_decoder');
   END IF;
   IF v_ivl AND v_ptype = 'time' AND v_ctype NOT IN ('date', 'datetime', 'timestamp') THEN
     CALL _fail('option batch_interval needs a control column of type date, datetime or timestamp, or a table partitioned by id');
@@ -5772,6 +6078,8 @@ DELIMITER ;
 -- lower_bound is NULL for the first partition, upper_bound is NULL for pmax. Same columns as show_partitions
 -- without is_current, which needs the data (a view cannot read it). Row and byte figures are the estimates
 -- of information_schema; with subpartitions they are the sums over the subpartitions of the partition.
+-- A custom encoder table (range_columns_custom) shows the bounds as stored, without quotes: a view cannot call the
+-- user function time_decoder (show_partitions and the other procedures decode them).
 -- A LIST layout (one id per partition): lower_bound is the value and upper_bound the
 -- value + 1.
 CREATE OR REPLACE VIEW partitions AS
@@ -5784,7 +6092,7 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
                p.PARTITION_ORDINAL_POSITION AS `position`,
                p.PARTITION_NAME AS partition_name,
                CASE WHEN MAX(p.PARTITION_DESCRIPTION) = 'MAXVALUE' THEN NULL
-                    WHEN c.partition_type = 'time' AND c.partition_method <> 'range_columns'
+                    WHEN c.partition_type = 'time' AND c.partition_method NOT IN ('range_columns', 'range_columns_custom')
                       THEN DATE_FORMAT(_bound_to_time(MAX(p.PARTITION_DESCRIPTION), c.partition_method, c.epoch, c.time_zone),
                                        '%Y-%m-%d %H:%i:%s')
                     ELSE TRIM(BOTH '''' FROM MAX(p.PARTITION_DESCRIPTION)) END AS upper_txt,
@@ -5803,6 +6111,7 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
 --                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
+--                           A custom encoder table (range_columns_custom) shows 0: a view cannot call time_decoder.
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
@@ -5812,7 +6121,8 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 CREATE OR REPLACE VIEW status AS
 SELECT c.table_schema, c.table_name,
        COALESCE(a.n_parts, 0) AS `partitions`,
-       CASE WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
+       CASE WHEN c.partition_method = 'range_columns_custom' THEN NULL
+            WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
             ELSE COALESCE(a.n_after_rows, 0) END AS premade,
        c.premake,
        a.pmax_rows AS pmax_rows_estimate,

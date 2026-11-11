@@ -1,15 +1,19 @@
--- mysql_partman 0.8.0 -> 0.9.0: one comment change, two new tables, one new setting and one new index. Apply once, then
+-- mysql_partman 0.8.0 -> 0.9.0: two comment changes, two new columns, two new tables, one new setting and one new index. Apply once, then
 -- install dist/mysql_partman--0.9.0.sql.
 --   mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
--- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config keeps its layout. part_log
--- keeps its columns; the comment of part_log.action now lists all eleven actions the code writes (metadata only; no
--- data is touched and no table is rebuilt) and the new index ix_config_run serves the status view (see below). The new
+-- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config gains
+-- time_encoder and time_decoder (custom time encoder, partition method range_columns_custom), after datetime_string
+-- and before created_at like a fresh install; adding them rebuilds part_config, a small table. The comment of
+-- part_config.partition_method lists the new method. part_log keeps its columns; the comment of part_log.action now
+-- lists all eleven actions the code writes (metadata only) and the new index ix_config_run serves the status view
+-- (see below). The new
 -- table part_async_queue holds the jobs of partition_data_async, the new table part_throttle holds the external
 -- throttle flag, and the new setting test_hooks (off) gates the test hooks;
 -- the routines come with the install file.
 -- The guard below refuses a second run, with 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh
 -- looks for that name). It looks at the index, which is the last step: a run that stopped before it can be repeated,
--- because every earlier step (MODIFY with the full column definition, CREATE TABLE IF NOT EXISTS, INSERT IGNORE) is
+-- because every earlier step (ADD COLUMN only when missing, MODIFY with the full column definition, CREATE TABLE IF
+-- NOT EXISTS, INSERT IGNORE) is
 -- harmless to run again.
 
 USE partman;
@@ -37,6 +41,30 @@ DELIMITER ;
 
 CALL _guard();
 DROP PROCEDURE _guard;
+
+-- The two columns of the custom time encoder, each added only when it is missing.
+DROP PROCEDURE IF EXISTS _partman_update_090;
+DELIMITER $$
+CREATE PROCEDURE _partman_update_090()
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                  WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME = 'time_encoder') THEN
+    ALTER TABLE part_config
+      ADD COLUMN time_encoder VARCHAR(140) NULL COMMENT 'schema.function: instant to bound text (range_columns_custom); NULL = built-in' AFTER datetime_string;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                  WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME = 'time_decoder') THEN
+    ALTER TABLE part_config
+      ADD COLUMN time_decoder VARCHAR(140) NULL COMMENT 'schema.function: bound text to instant (range_columns_custom); NULL = built-in' AFTER time_encoder;
+  END IF;
+END$$
+DELIMITER ;
+CALL _partman_update_090();
+DROP PROCEDURE _partman_update_090;
+
+-- Comment only: part_config.partition_method lists range_columns_custom.
+ALTER TABLE part_config
+  MODIFY COLUMN partition_method VARCHAR(32) NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, range_columns_custom, list_columns';
 
 -- Comment only (no layout change): part_log.action lists every action.
 ALTER TABLE part_log
