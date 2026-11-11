@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bin/throttle_on_replica_lag.sh against a stub client (the script takes the client from $MYSQL): the lag rules, the
-# ownership rule of the flag (only a reason starting with 'replica ' is cleared or overwritten), the statements sent
+# ownership rule of the flag (only a reason starting with 'throttle_on_replica_lag: ' is cleared or overwritten), the statements sent
 # to the source, the client error printed for an unreadable replica, and the option files. Needs no server.
 # Usage: test-throttle-script.sh <container>   (unused)
 source "$(dirname "$0")/../lib.sh"
@@ -61,16 +61,16 @@ channel Yes 5 > "$WORK/r1.out"
 run --max-lag 30 r1
 eq "clean run: exit 0" "$RC" "0"
 has "clean run: reports off" "$OUT" "throttle off"
-has "clean run: one DELETE guarded by the prefix" "$SQLS" "DELETE FROM partman.part_throttle WHERE id = 1 AND reason LIKE 'replica %'"
+has "clean run: one DELETE guarded by the prefix" "$SQLS" "DELETE FROM partman.part_throttle WHERE id = 1 AND LEFT(reason, 25) = 'throttle_on_replica_lag: '"
 hasnt "clean run: throttle_clear is not called" "$SQLS" "throttle_clear"
 
 # lag over the limit: one INSERT that overwrites only the watcher's own (or an expired) row
 channel Yes 99 > "$WORK/r1.out"
 run --max-lag 30 --expiry 90 r1
 has "lag: reports the reason" "$OUT" "throttle on: replica r1 lag 99 s > 30 (expires in 90 s)"
-has "lag: the reason is in the statement" "$SQLS" "VALUES (1, 'replica r1 lag 99 s > 30'"
+has "lag: the reason is in the statement" "$SQLS" "VALUES (1, 'throttle_on_replica_lag: replica r1 lag 99 s > 30'"
 has "lag: the expiry is in the statement" "$SQLS" "INTERVAL 90 SECOND"
-has "lag: the row is overwritten only when owned" "$SQLS" "reason = IF((reason LIKE 'replica %' OR (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP())), VALUES(reason), reason)"
+has "lag: the row is overwritten only when owned" "$SQLS" "reason = IF((LEFT(reason, 25) = 'throttle_on_replica_lag: ' OR (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP())), VALUES(reason), reason)"
 
 # several channels: the largest lag counts, a stopped or NULL channel counts as lagging
 { channel Yes 5; channel Yes 99; } > "$WORK/r1.out"
@@ -94,7 +94,7 @@ echo "ERROR 2003 (HY000): Can't connect to MySQL server on 'r2'" > "$WORK/r2.err
 run --max-lag 30 r2
 has "unreadable: the flag is set" "$OUT" "throttle on: replica r2 cannot be read"
 has "unreadable: the client error goes to stderr" "$ERR" "Can't connect to MySQL server on 'r2'"
-has "unreadable: the statement was sent" "$SQLS" "replica r2 cannot be read"
+has "unreadable: the statement was sent" "$SQLS" "throttle_on_replica_lag: replica r2 cannot be read"
 
 # SHOW SLAVE STATUS when the server does not know SHOW REPLICA STATUS
 rm -f "$WORK/r3.out"

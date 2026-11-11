@@ -71,6 +71,12 @@ BEGIN
       DECLARE v_cdesc VARCHAR(64);
       DECLARE c_bounds CURSOR FOR
         SELECT pos, bound_desc FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' ORDER BY pos;
+      -- an error in the user function must not leave the second session table behind
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION
+      BEGIN
+        DROP TEMPORARY TABLE IF EXISTS _partition_decoded_t;
+        RESIGNAL;
+      END;
 
       OPEN c_bounds;
       decode_loop: LOOP

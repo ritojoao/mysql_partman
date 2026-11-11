@@ -1,10 +1,11 @@
--- mysql_partman 0.8.0 -> 0.9.0: two comment changes, two new columns, two new tables, one new setting and one new index. Apply once, then
--- install dist/mysql_partman--0.9.0.sql.
+-- mysql_partman 0.8.0 -> 0.9.0: three comment changes, two new columns, two new tables, one new setting and one new
+-- index. Apply once, then install dist/mysql_partman--0.9.0.sql.
 --   mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
 -- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config gains
 -- time_encoder and time_decoder (custom time encoder, partition method range_columns_custom), after datetime_string
 -- and before created_at like a fresh install; adding them rebuilds part_config, a small table. The comment of
--- part_config.partition_method lists the new method. part_log keeps its columns; the comment of part_log.action now
+-- part_config.partition_method lists the new method, and the comment of part_config.partition_interval lists the
+-- unit second (accepted since 0.7.0). part_log keeps its columns; the comment of part_log.action now
 -- lists all eleven actions the code writes (metadata only) and the new index ix_config_run serves the status view
 -- (see below). The new
 -- table part_async_queue holds the jobs of partition_data_async, the new table part_throttle holds the external
@@ -65,6 +66,10 @@ DROP PROCEDURE _partman_update_090;
 -- Comment only: part_config.partition_method lists range_columns_custom.
 ALTER TABLE part_config
   MODIFY COLUMN partition_method VARCHAR(32) NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, range_columns_custom, list_columns';
+
+-- Comment only: part_config.partition_interval lists the unit second.
+ALTER TABLE part_config
+  MODIFY COLUMN partition_interval VARCHAR(32) NOT NULL COMMENT '''<n> <unit>'' (second, minute, hour, day, week, month, year) or an integer for id';
 
 -- Comment only (no layout change): part_log.action lists every action.
 ALTER TABLE part_log

@@ -11,17 +11,18 @@
 # replication channels on one replica, the largest lag counts, and a channel whose SQL thread is stopped or whose lag
 # is NULL (or not a whole number) counts as lagging. When the worst lag is over --max-lag, or a replica's SQL thread is
 # stopped, its lag is NULL or unknown, it is not a replica or it cannot be read, it sets the flag on the source with
-# the reason 'replica <host> lag <n> s > <max>' (or 'replica <host> cannot be read' and so on) and the expiry;
+# the reason 'throttle_on_replica_lag: replica <host> lag <n> s > <max>' (or '... replica <host> cannot be read' and so
+# on) and the expiry;
 # otherwise it clears the flag. The flag expires by itself after --expiry seconds, so when this script stops running
 # (cron died, host down) the moves resume after that time instead of staying blocked.
 # Run it every minute or so, with --expiry at least twice the interval.
 #
-# Ownership: the watcher owns only a flag whose reason starts with 'replica ' (every reason it writes does). It clears
-# the flag only when the current reason starts with that prefix, and it sets the flag only when there is no row, the
-# row is its own or the row has expired, in each case in ONE statement (no race). A flag an operator set by hand with
-# partman.throttle_set (any reason not starting with 'replica ') is never cleared or overwritten by this script, so
-# do not start a manual reason with 'replica '. Because it works on the table directly, the account needs SELECT,
-# INSERT, UPDATE and DELETE on partman.part_throttle on the source, not only EXECUTE.
+# Ownership: the watcher owns only a flag whose reason starts with the tag 'throttle_on_replica_lag: ' (every reason
+# it writes does). It clears the flag only when the current reason starts with that tag, and it sets the flag only
+# when there is no row, the row is its own or the row has expired, in each case in ONE statement (no race). A flag an
+# operator set by hand with partman.throttle_set (any reason not starting with the tag) is never cleared or
+# overwritten by this script, so do not start a manual reason with the tag. Because it works on the table directly,
+# the account needs SELECT, INSERT, UPDATE and DELETE on partman.part_throttle on the source, not only EXECUTE.
 #
 #   --max-lag SECONDS      lag above which the flag is set (required, 0 or more)
 #   --expiry SECONDS       seconds the flag lasts when set (default 120, 1 to 31536000)
@@ -43,6 +44,8 @@
 set -euo pipefail
 
 PROG=throttle_on_replica_lag
+# the ownership tag: every reason the script writes starts with it (25 characters, see OWN below)
+TAG='throttle_on_replica_lag: '
 MYSQL_BIN="${MYSQL:-mysql}"
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed -E 's/^# ?//'; }
@@ -148,13 +151,14 @@ if [[ -z "$reason" ]] && (( worst > MAX_LAG )); then
   reason="replica $worst_host lag $worst s > $MAX_LAG"
 fi
 
-# The watcher owns the flag only while its reason starts with 'replica ' (an expired row is nobody's). Both
+# The watcher owns the flag only while its reason starts with the tag (an expired row is nobody's). Both
 # statements test that in the statement itself, so nothing can change between the test and the write. In the
 # UPDATE part the assignments run left to right, so reason and expires_at come last: the test reads the old row.
-OWN="(reason LIKE 'replica %' OR (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()))"
+OWN="(LEFT(reason, ${#TAG}) = '$TAG' OR (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()))"
 if [[ -n "$reason" ]]; then
   echo "$PROG: throttle on: $reason (expires in $EXPIRY s)"
   # only host names (checked above), digits and fixed words are in the reason: safe in a literal
+  reason="${TAG}${reason}"
   reason="${reason:0:255}"
   SET_SQL="INSERT INTO partman.part_throttle (id, reason, set_at, expires_at, set_by)
     VALUES (1, '$reason', UTC_TIMESTAMP(), UTC_TIMESTAMP() + INTERVAL $EXPIRY SECOND, LEFT(USER(), 128))
@@ -164,6 +168,6 @@ if [[ -n "$reason" ]]; then
     || die "cannot set the flag on the source"
 else
   echo "$PROG: throttle off: worst lag $worst s <= $MAX_LAG"
-  (( DRY )) || client "$SRC_HOST" -e "DELETE FROM partman.part_throttle WHERE id = 1 AND reason LIKE 'replica %'" \
+  (( DRY )) || client "$SRC_HOST" -e "DELETE FROM partman.part_throttle WHERE id = 1 AND LEFT(reason, ${#TAG}) = '$TAG'" \
     || die "cannot clear the flag on the source"
 fi

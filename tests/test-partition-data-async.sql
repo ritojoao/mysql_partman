@@ -1,6 +1,6 @@
 -- partition_data_async: the queue, the worker driven by partition_data_async_run, a run that stops early, cancel,
 -- a job that fails, a job left running by a dead worker, and the disabled event
-CALL tap.plan(54);
+CALL tap.plan(58);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -29,6 +29,12 @@ CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''[1, 2]'')', '^p
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"delete_source": true}'')', '^partman: unknown option delete_source', 'option of the source mode refused');
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"batch_size": "many"}'')', '^partman: option batch_size must be an integer', 'bad option value refused');
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"method": "other"}'')', '^partman: option method must be', 'bad method refused');
+CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"stage_table": "s1"}'')', '^partman: option stage_table needs a pmax drain with option method stage', 'stage_table without method stage refused at enqueue');
+CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"method": "stage", "stage_table": 5}'')', '^partman: option stage_table must be a table name of 1 to 64 characters', 'bad stage_table refused at enqueue');
+CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"allow_triggers": true}'')', '^partman: option allow_triggers needs a pmax drain with option method stage', 'allow_triggers without method stage refused at enqueue');
+UPDATE partman.part_config SET partition_method = 'range_columns_custom' WHERE table_schema = 't' AND table_name = 'o';
+CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"method": "stage"}'')', '^partman: option method stage is not supported with time_encoder and time_decoder', 'method stage with a custom encoder refused at enqueue');
+UPDATE partman.part_config SET partition_method = 'range_columns' WHERE table_schema = 't' AND table_name = 'o';
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_async_queue', '1', 'refused calls queued nothing');
 CALL tap.query_is('SELECT IS_FREE_LOCK(''partman.async_queue'')', '1', 'the enqueue lock is released after a refusal');
 

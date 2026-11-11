@@ -58,7 +58,7 @@ mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
 mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
 mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql    # no table changes
-mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # two column comments, part_config.time_encoder and time_decoder, part_async_queue, part_throttle, setting test_hooks, index ix_config_run; refuses a second run
+mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # three column comments, part_config.time_encoder and time_decoder, part_async_queue, part_throttle, setting test_hooks, index ix_config_run; refuses a second run
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
