@@ -10,7 +10,7 @@ DELIMITER $$
 CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
-  CALL _drop_partition(p_table, 'time', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE));
+  CALL _drop_partition(p_table, 'time', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE), NULL, NULL);
 END$$
 
 DELIMITER ;

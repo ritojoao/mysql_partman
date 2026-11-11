@@ -348,6 +348,7 @@ CALL partman.check_unique(NULL);                        -- unique keys and what 
 CALL partman.run_analyze('app.events');                 -- ANALYZE TABLE, logged; NULL = all tables
 CALL partman.create_partition_time('app.events', '2027-03-01 00:00:00');  -- partitions up to a date, for a backfill
 CALL partman.drop_partition_time('app.events', '90 day', 1, NULL, 1);     -- retention once, dry run
+CALL partman.drop_partition('app.events', '{"retention": "90 day", "keep_table": true, "keep_index": false, "reference_timestamp": "2026-12-31 00:00:00", "dry_run": true}');  -- options form, replay against a date
 CALL partman.partition_gap_fill('app.events', 1);       -- split partitions wider than the interval, dry run
 CALL partman.dump_partitioned_table_definition('app.events');  -- PARTITION BY clause, create_partition call, UPDATE
 CALL partman.config_cleanup('app.events');              -- stop managing; table and data stay
