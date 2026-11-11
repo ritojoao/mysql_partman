@@ -107,7 +107,7 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 
 | pg_partman family | mysql_partman counterpart | gap |
 |---|---|---|
-| time intervals (daily, monthly, hourly, 100 years, infinite, maintenance order, gap fill, mixed case, generated) | `test-time-*`, `test-interval-100-years`, `test-interval-second`, `test-maintenance-order`, `test-mixed-case-names`, `test-generated-column` | none known |
+| time intervals (daily, monthly, hourly, 100 years, infinite, maintenance order, gap fill, mixed case, generated) | `test-time-*`, `test-interval-100-years`, `test-cov-interval-variants`, `test-cov-calendar-functions`, `test-cov-grid-and-names`, `test-interval-second`, `test-maintenance-order`, `test-mixed-case-names`, `test-generated-column` | none known |
 | seconds interval (`test_manual/test-time-30sec`) | `test-interval-second` | none |
 | id | `test-id-10`, `-1000000`, `-bigint`, `-offset`, `-gap-fill`, `-list`, `-retention` | none |
 | epoch | `test-time-epoch-seconds/milliseconds/microseconds/nanoseconds`, `test-adopt-epoch` | none |

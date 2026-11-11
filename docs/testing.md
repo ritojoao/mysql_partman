@@ -241,6 +241,12 @@ File names mirror pg_partman where the case is the same.
 | `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |
+| `test-cov-interval-variants.sql` (37) | interval texts: every alias, case and padding, `03 day`, `2 hours`, `3 weeks`, stored normal form, rejected texts with exact messages, no config row after a refusal | 0.7.x |
+| `test-cov-option-helpers.sql` (32) | `_option_keys`, `_option_bool`, `_option_int`: defaults, accepted types, bounds, exact error messages | 0.7.x |
+| `test-cov-calendar-functions.sql` (28) | `_time_trunc`, `_time_steps`, `_time_add`: Monday weeks across New Year, quarters, month-end clamp, leap days, range overflow | 0.7.x |
+| `test-cov-grid-and-names.sql` (20) | `_time_floor` grid per unit, `_time_name` patterns, `_time_literal` | 0.7.x |
+| `test-cov-plain-helpers.sql` (40) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval` | 0.7.x |
+| `test-cov-exec-log.sql` (28) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, run id, clock | 0.7.x |
 | `test-upgrade.sql` + `shell/test-upgrade.sh` | install each released version, apply updates, compare schema with a fresh install | M1 onward |
 
 Every new feature lands with its test file in the same change, and a bug fix
