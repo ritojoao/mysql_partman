@@ -8,7 +8,7 @@ which are internal, and how each may change. `tests/test-api-surface.sql` checks
 - Routines in `partman` whose name does not start with an underscore: their names, the names and the order of
   their parameters, and the parameter modes (`IN`, `OUT`). Data types and lengths are not part of the check.
 - The option keys accepted in the JSON `p_options` arguments (`create_partition`, `drop_partition`, `partition_data_proc`,
-  `undo_partition_proc`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
+  `undo_partition_proc`, `maintenance_event_definition`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
 - The views `partman.partitions` and `partman.status` and their columns, in order.
 - The columns of the tables `partman.part_config`, `partman.part_log` and `partman.part_settings`, in order, and
   the setting names in `part_settings`.
@@ -49,11 +49,13 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 | `drop_partition_id` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to an id table, without changing `part_config`. |
 | `drop_partition_time` | `IN p_table, IN p_retention, IN p_keep_table, IN p_retention_schema, IN p_dry_run` | Apply retention once to a time table, without changing `part_config`. |
 | `dump_partitioned_table_definition` | `IN p_table` | Print the statements that recreate the partitioning of a managed table elsewhere. |
+| `maintenance_event_definition` | `IN p_options` | Return the `CREATE EVENT` statement for a maintenance event, for one schema or all tables (the statement is not executed). |
 | `partition_data_proc` | `IN p_table, IN p_source_table, IN p_options` | Move rows into a managed table in batches, one transaction per batch. |
 | `partition_gap_fill` | `IN p_table, IN p_dry_run` | Split partitions that span more than one interval into interval-sized partitions. |
 | `run_analyze` | `IN p_table` | `ANALYZE TABLE` on one managed table, or on all of them when NULL. |
 | `run_maintenance` | (none) | Maintain every table with `automatic_maintenance = 1`. |
 | `run_maintenance_proc` | `IN p_wait, IN p_analyze` | Same work as `run_maintenance()`, with the wait and analyze arguments. |
+| `run_maintenance_schema` | `IN p_schema` | Same work as `run_maintenance()`, for the tables of one schema. |
 | `run_maintenance_table` | `IN p_table, IN p_analyze, IN p_dry_run` | Maintain one table, or every automatic table when NULL. |
 | `show_partition_info` | `IN p_table, IN p_partition` | The `show_partitions` row for one partition. |
 | `show_partition_name` | `IN p_table, IN p_value` | The partition that holds a value, or that would hold it by the naming rule. |

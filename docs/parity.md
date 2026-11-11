@@ -58,7 +58,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `check_unique_constraints.py` | `check_unique(table)` | done |
 | `vacuum_maintenance.py` | `run_analyze` covers the statistics need | not planned: no transaction id freezing |
 | background worker (`pg_partman_bgw.interval`, `.analyze`) | event `run_maintenance_event`, settings in `part_settings` | done, with the event scheduler instead of a worker |
-| `pg_partman_bgw.dbname`, `.role` | none | not planned: the event lives where the tables are installed and runs as its DEFINER |
+| `pg_partman_bgw.dbname`, `.role` | `maintenance_event_definition(options)` returns the `CREATE EVENT` text for one event per schema, with its own schedule and DEFINER; `run_maintenance_schema(schema)` | done in 0.9.0; the procedure only returns the statement, because `CREATE EVENT` cannot run from a procedure |
 | `pg_partman_bgw.jobmon`, `p_jobmon` | `part_log` and views `status`, `partitions` | not planned: logging is built in |
 
 ### 1.4 Parameter-level gaps in routines marked done
@@ -172,7 +172,6 @@ Rows are ordered by value for a MySQL user, most useful first.
 
 | pg_partman item | what it does | makes sense in MySQL? | effort | pg_partman test as a model |
 |---|---|---|---|---|
-| `pg_partman_bgw.dbname`, `.role` | which databases and which role the worker uses | partly: the event runs where the tables are installed, as its DEFINER; no helper installs one event per schema | M | `test_bgw/` |
 | `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: stored functions cannot be passed by name; a fixed set exists | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
 | `partition_data_async` | moves data in a separate job | partly: `partition_data_proc` is resumable and shows all rows, `stage` is opt-in | M | `test_procedure/` |
 | time and id subpartitions (`create_sub_parent`, `part_config_sub`) | a second partition level by time or id | no: MySQL allows only HASH and KEY subpartitions | L | `test-id-time-subpart-custom-start.sql`, `test-time-epoch-id-subpart-native.sql` |

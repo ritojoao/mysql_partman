@@ -18,6 +18,7 @@ Recipes that change data or drop things say so. Read the "Check first" step befo
 - [9. Read part_log for failures](#9-read-part_log-for-failures)
 - [10. Uninstall but keep the partitions](#10-uninstall-but-keep-the-partitions)
 - [11. Upgrade](#11-upgrade)
+- [12. One maintenance event per schema](#12-one-maintenance-event-per-schema)
 
 ## 1. Change the interval of a managed table
 
@@ -359,3 +360,23 @@ DROP SCHEMA partman;
 ## 11. Upgrade
 
 See `docs/upgrading.md` ([upgrading.md](upgrading.md)).
+
+## 12. One maintenance event per schema
+
+**When.** Each application schema needs its own schedule or its own DEFINER (the counterpart of
+`pg_partman_bgw.dbname` and `.role`).
+
+```sql
+CALL partman.maintenance_event_definition('{"schema": "app", "every": "15 MINUTE", "definer": "maint@10.0.%"}');
+```
+
+The procedure only returns the `CREATE EVENT` text (`event_sql`); run it yourself, as an account that may create
+events in `partman`. Then stop the all-tables event so a table is not maintained twice:
+`ALTER EVENT partman.run_maintenance_event DISABLE;`.
+
+**Check.**
+
+```sql
+SELECT EVENT_NAME, DEFINER, STATUS, CONCAT(INTERVAL_VALUE, ' ', INTERVAL_FIELD) AS every_
+  FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman';
+```

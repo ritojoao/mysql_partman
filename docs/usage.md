@@ -180,6 +180,7 @@ CALL partman.run_maintenance();                          -- every table with aut
 CALL partman.run_maintenance_table('app.events', NULL, FALSE); -- one table
 CALL partman.run_maintenance_table('app.events', NULL, TRUE);  -- dry run, returns the plan
 CALL partman.run_maintenance_proc(2, NULL);              -- same as run_maintenance(), 2 s between tables
+CALL partman.run_maintenance_schema('app');              -- only the tables of schema app
 ```
 
 `run_maintenance_table(table, analyze, dry_run)` and `run_maintenance_proc(wait, analyze)`
