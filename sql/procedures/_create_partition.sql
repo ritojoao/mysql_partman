@@ -184,7 +184,9 @@ main: BEGIN
     END IF;
     IF v_need > v_cap THEN
       CALL _fail(CONCAT('option epoch: ', v_epoch, ' values up to the year 2100 (', v_need, ') do not fit a ',
-                        v_coltype, ' column; use a wider column or a coarser epoch'));
+                        -- MariaDB still reports the integer display width, int(11); MySQL 8 does not
+                        IF(_server_flavor() = 'mariadb', REGEXP_REPLACE(v_coltype, '^([a-z]*int)[(][0-9]+[)]', '\\1'), v_coltype),
+                        ' column; use a wider column or a coarser epoch'));
     END IF;
   ELSEIF v_ctype IN ('date', 'datetime') THEN
     SET v_type = 'time';
@@ -474,6 +476,11 @@ main: BEGIN
   SELECT MAX(PARTITION_METHOD), MAX(PARTITION_EXPRESSION) INTO v_method, v_expr
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
+
+  -- MariaDB system-versioned tables (PARTITION BY SYSTEM_TIME) and INTERVAL/AUTO layouts are not managed here.
+  IF v_method = 'SYSTEM_TIME' THEN
+    CALL _fail('tables partitioned by SYSTEM_TIME (system versioning) are not supported');
+  END IF;
 
   IF v_method IS NULL THEN
     -- Unpartitioned: must be empty, so PARTITION BY copies nothing, unless allow_copy accepts one blocking copy.

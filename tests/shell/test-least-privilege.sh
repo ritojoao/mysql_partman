@@ -152,6 +152,8 @@ eq "drop_partition_time archived the five expired partitions" \
 # --- the long-transaction pre-check needs PROCESS and two performance_schema tables ---------------
 ps_on=$(q "SELECT @@performance_schema")
 q "UPDATE partman.part_config SET long_trx_threshold = 2, lock_wait_timeout = 1, lock_retries = 0 WHERE table_name = 'ev'"
+# MariaDB ships the wait/lock/metadata/sql/mdl instrument disabled, so the pre-check stays silent there.
+if is_mariadb; then ps_on=0; ps_why="mariadb: the mdl instrument is off by default"; else ps_why="performance_schema is off"; fi
 if [[ "$ps_on" == "1" ]]; then
   q "BEGIN; SELECT COUNT(*) FROM t.ev; DO SLEEP(14); COMMIT;" >/dev/null 2>&1 &
   holder=$!
@@ -166,8 +168,8 @@ if [[ "$ps_on" == "1" ]]; then
   q "GRANT PROCESS ON *.* TO $OWNER_ACCT"
   wait "$holder"
 else
-  pass "# SKIP performance_schema is off"
-  pass "# SKIP performance_schema is off"
+  skip "old transaction seen through PROCESS and performance_schema: table skipped" "$ps_why"
+  skip "without PROCESS the check is silent: not skipped again" "$ps_why"
 fi
 
 # --- a missing grant: an understandable failure --------------------------------------------------

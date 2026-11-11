@@ -28,13 +28,14 @@ for image in "${IMAGES[@]}"; do
   C="mpm-$(echo "$image" | tr ':./' '---')${MPM_TAG:+-$MPM_TAG}"
   docker rm -fv "$C" >/dev/null 2>&1
   # MariaDB images ship the client as `mariadb`, read MARIADB_ROOT_PASSWORD and start with the event
-  # scheduler OFF (MySQL 8 has it ON), so MariaDB gets --event-scheduler=ON.
+  # scheduler OFF (MySQL 8 has it ON), so MariaDB gets --event-scheduler=ON. The dump tool is named
+  # mariadb-dump there; bin/dump_partition.sh reads it from MYSQLDUMP.
   case "$image" in
     mariadb*|*/mariadb*)
-      FLAVOR=mariadb; export MPM_CLIENT=mariadb
+      FLAVOR=mariadb; export MPM_CLIENT=mariadb MYSQLDUMP=mariadb-dump
       ENV_ARGS=(-e MARIADB_ROOT_PASSWORD="$PW"); SRV_ARGS=(--event-scheduler=ON) ;;
     *)
-      FLAVOR=mysql; export MPM_CLIENT=mysql
+      FLAVOR=mysql; export MPM_CLIENT=mysql; unset MYSQLDUMP
       ENV_ARGS=(-e MYSQL_ROOT_PASSWORD="$PW"); SRV_ARGS=() ;;
   esac
   echo "== $image ($C) [$FLAVOR]"

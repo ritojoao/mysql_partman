@@ -20,7 +20,7 @@ BEGIN
     CALL _fail('premake must be >= 0');
   END IF;
   CALL _create_partition(p_table, p_column, p_type, p_interval,
-                         IF(p_premake IS NULL, JSON_OBJECT(), JSON_OBJECT('premake', p_premake)), 0);
+                         IF(p_premake IS NULL, '{}', CONCAT('{"premake": ', CAST(p_premake AS CHAR), '}')), 0);
 END$$
 
 DELIMITER ;

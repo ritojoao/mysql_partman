@@ -6,7 +6,7 @@ CALL tap.plan(28);
 SET SESSION time_zone = '+00:00';
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 DELETE FROM partman.part_config WHERE table_schema = 'tsu';
 DROP DATABASE IF EXISTS tsu;
 CREATE DATABASE tsu;

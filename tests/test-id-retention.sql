@@ -1,6 +1,6 @@
 -- id retention: expired means upper bound <= MAX(id) - retention; the clock plays no part
 CALL tap.plan(13);
-SET cte_max_recursion_depth = 10000;
+CALL tap.set_recursion_depth(10000);
 
 CREATE TABLE t.items (id BIGINT NOT NULL, note VARCHAR(20), PRIMARY KEY (id));
 CALL tap.lives_ok('CALL partman.create_parent(''t.items'', ''id'', ''id'', ''1000'', 2)', 'create_parent');
