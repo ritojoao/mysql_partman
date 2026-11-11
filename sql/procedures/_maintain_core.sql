@@ -149,7 +149,9 @@ proc: BEGIN
   -- Premake: split pmax into the missing partitions.
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
-    SET v_t_last = _bound_to_time(v_prev_desc, v_pm, v_epoch, NULL);
+    -- the last bound before pmax (the last partition without pmax), from the decoded bounds
+    CALL _decode_bounds(p_id);
+    SET v_t_last = (SELECT upper_t FROM _partition_decoded WHERE pos = v_nparts - IF(v_haspmax, 1, 0));
     IF v_infinite THEN
       SET v_t_ref = _time_now(v_pm);
     ELSE
@@ -252,11 +254,9 @@ proc: BEGIN
     SET v_cur = NULL, v_aname = NULL;
     IF v_ptype = 'time' THEN
       IF v_t_ref IS NOT NULL THEN
-        SET v_cur = (SELECT MIN(PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                        AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                                  AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                                 THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END > v_t_ref);
+        -- premake changed the layout: decode again
+        CALL _decode_bounds(p_id);
+        SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN
       SET v_cur = (SELECT MIN(PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS

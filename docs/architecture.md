@@ -150,6 +150,8 @@ For the function-based methods the bound is the integer the function returns (fo
 `range_columns_uuid7` the bound is a UUID literal built from a timestamp);
 internal helpers `_bound_to_time` / `_time_to_bound` convert in both directions per
 method, so the planner works in DATETIME (or BIGINT for id) regardless of method.
+`_decode_bounds` calls `_bound_to_time` once per partition into the session table `_partition_decoded`;
+`_bounds`, `_retention_apply` and `_maintain_core` read that table.
 
 Time boundaries are truncated like pg_partman does: year multiples to the year,
 month multiples to the month, week to Monday, day to midnight, hour, minute and second to

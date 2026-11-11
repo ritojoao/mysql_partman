@@ -3,7 +3,7 @@
 ## 0.9.0 (unreleased)
 
 No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a column comment (see below), and
-`dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The routine count is 75 (new: `_spirit_cmd`, `drop_partition`, `_load_check`, `_load_wait`, `maintenance_event_definition`, `run_maintenance_schema`).
+`dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The routine count is 76 (new: `_spirit_cmd`, `drop_partition`, `_load_check`, `_load_wait`, `maintenance_event_definition`, `run_maintenance_schema`, `_decode_bounds`).
 
 - `maintenance_event_definition(options)` and `run_maintenance_schema(schema)`, the equivalent of `pg_partman_bgw.dbname` and `.role`: the first returns (never runs) a `CREATE EVENT` statement with options `schema`, `name`, `every`, `definer` and `enabled`, so each application schema can have its own event, schedule and DEFINER; the event body calls `run_maintenance_schema`, which maintains the tables with `automatic_maintenance = 1` of one schema (an unknown schema is a no-op, NULL is refused). Internal: `_run_maintenance` takes a trailing `p_schema`. Tests `test-maintenance-event-definition` (SQL and shell).
 - `partition_data_proc` options `max_threads_running`, `max_history_length` and `max_wait` (load-aware throttling; the source-side part of spirit's `max_lag`): before each batch the run reads `Threads_running` (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB) and/or the InnoDB history list length, and while a value is over its limit it sleeps 1 second and reads again. When a pause lasts longer than `max_wait` (default 60 seconds; 0 stops at once) the run stops before moving the batch, keeps its position and logs `paused: Threads_running 12 > 5 for 60 s, run stopped`; call again to resume. `max_wait` needs a limit. Off by default, so existing calls are unchanged. Asynchronous replica lag is not visible from the source in SQL and is not checked. Test `test-partition-data-throttle`.
@@ -30,6 +30,7 @@ No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a
 - docs: the reference, usage, how-to and FAQ were checked against the code; missing options, `version()`, `range_columns_text` and wrong signatures corrected.
 - Fixed: option keys of `partition_data_proc` and `undo_partition_proc` are matched case sensitively (`{"Batch_Size": 5}`
   was accepted and then ignored) and a key containing a comma is refused.
+- Internal: bound decoding for `_bounds`, retention and maintenance goes through one procedure, `_decode_bounds`, which fills the session table `_partition_decoded` (position, name, bound as stored, upper bound as an instant); `_bounds`, `_retention_apply` and `_maintain_core` read that table instead of calling `_bound_to_time` inside queries on `information_schema` (the first two steps of the time encoder design). No behaviour change. Test `test-decode-bounds`.
 - tests: six `test-cov-*.sql` files (185 assertions) for the interval grammar, the option helpers, the calendar
   functions, grid and partition names, the plain helpers, `_exec` and `_log`.
 - CI: MariaDB 10.11 and 11.4 are in the required matrix; the whole suite passes on both.

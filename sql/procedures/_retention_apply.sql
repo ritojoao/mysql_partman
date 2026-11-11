@@ -54,16 +54,13 @@ BEGIN
   SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
     SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
-    SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
-           GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
+    -- bounds decoded once into _partition_decoded; pmax has a NULL upper_t and is never expired
+    CALL _decode_bounds(p_id);
+    SELECT GROUP_CONCAT(HEX(name) ORDER BY pos),
+           GROUP_CONCAT(_qi(name) ORDER BY pos SEPARATOR ', ')
       INTO v_drop, v_dropq
-                    FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                     -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
-                     AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                               AND PARTITION_ORDINAL_POSITION <= v_last
-                              THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END <= v_t_cut;
+      FROM _partition_decoded
+     WHERE pos <= v_last AND upper_t <= v_t_cut;
   ELSEIF v_i_max IS NOT NULL THEN
     SET v_i_cut = v_i_max - v_rn;
     SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),

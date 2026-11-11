@@ -1,0 +1,49 @@
+DROP PROCEDURE IF EXISTS _decode_bounds;
+
+DELIMITER $$
+
+-- Read the bounds of every partition of managed table p_id into the session temporary table
+-- _partition_decoded (recreated on each call), one row per partition:
+--   pos         PARTITION_ORDINAL_POSITION
+--   name        PARTITION_NAME
+--   bound_desc  PARTITION_DESCRIPTION as stored ('MAXVALUE' for pmax)
+--   upper_t     time tables: the upper bound as an instant, by _bound_to_time; NULL for pmax and for id tables.
+--               Local time (session time zone, which the caller sets with _tz_enter) or UTC, as _bound_to_time says.
+-- This is the one place that decodes bound text: _bounds, _retention_apply and _maintain_core read the table
+-- instead of calling _bound_to_time inside queries on information_schema. The table is a session table: it
+-- cannot be read twice in one query, and a stored function cannot open it.
+CREATE PROCEDURE _decode_bounds(IN p_id INT UNSIGNED)
+BEGIN
+  DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_ptype VARCHAR(8);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_epoch VARCHAR(16);
+
+  SELECT table_schema, table_name, partition_type, partition_method, epoch
+    INTO v_schema, v_table, v_ptype, v_pm, v_epoch
+    FROM part_config WHERE id = p_id;
+  IF v_schema IS NULL THEN
+    CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
+  END IF;
+
+  DROP TEMPORARY TABLE IF EXISTS _partition_decoded;
+  CREATE TEMPORARY TABLE _partition_decoded (
+    pos        INT NOT NULL PRIMARY KEY,
+    name       VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
+    bound_desc TEXT NULL,
+    upper_t    DATETIME NULL
+  );
+
+  -- one row per partition: with subpartitions information_schema has one per subpartition
+  -- CASE keeps _bound_to_time off other tables' rows, where a CAST can be an error in strict mode
+  INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t)
+  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
+         MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                  THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END)
+    FROM information_schema.PARTITIONS
+   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+   GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+END$$
+
+DELIMITER ;

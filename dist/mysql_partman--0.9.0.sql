@@ -760,7 +760,7 @@ DELIMITER $$
 --   lower_t, upper_t (time tables) and lower_i, upper_i (id tables); the lower bound of a partition is the
 --   upper bound of the one before it, NULL for the first; the upper bound of pmax is NULL.
 --   list_columns (one id per partition): lower_i is the value and upper_i the value + 1
---   lower_t/upper_t come from _bound_to_time: local time (session time zone, which the caller sets to the
+--   lower_t/upper_t come from _decode_bounds (_bound_to_time): local time (session time zone, which the caller sets to the
 --   table's with _tz_enter) for range_columns, range_unix_timestamp, range_to_days, range_to_seconds and range_year,
 --   UTC for range_int_epoch, range_columns_uuid7, range_columns_uuid1 and range_columns_uuid7_text
 --   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
@@ -774,7 +774,6 @@ BEGIN
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_ptype VARCHAR(8);
   DECLARE v_pm VARCHAR(32);
-  DECLARE v_epoch VARCHAR(16);
   DECLARE v_now DATETIME;
   DECLARE v_fmt VARCHAR(32);
   DECLARE v_pos, v_cur INT;
@@ -793,8 +792,8 @@ BEGIN
     RESIGNAL;
   END;
 
-  SELECT table_schema, table_name, control_type, partition_type, partition_method, epoch
-    INTO v_schema, v_table, v_ctype, v_ptype, v_pm, v_epoch
+  SELECT table_schema, table_name, control_type, partition_type, partition_method
+    INTO v_schema, v_table, v_ctype, v_ptype, v_pm
     FROM part_config WHERE id = p_id;
   IF v_schema IS NULL THEN
     CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
@@ -821,6 +820,10 @@ BEGIN
     is_current  TINYINT NOT NULL DEFAULT 0
   );
 
+  -- the bounds are decoded by _decode_bounds into _partition_decoded; this procedure adds the statistics, the
+  -- neighbouring bounds and the current partition
+  CALL _decode_bounds(p_id);
+
   IF _server_flavor() = 'mysql' THEN
     SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
     PREPARE partman_q FROM @partman_q;
@@ -833,21 +836,20 @@ BEGIN
     DEALLOCATE PREPARE partman_q;
   END IF;
   IF v_ptype = 'time' THEN
-    -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
+    -- bounds come from _partition_decoded; information_schema is read here only for the statistics
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,
            LAG(x.upper_u) OVER (ORDER BY x.pos), x.upper_u, x.nrows, x.dbytes, x.ibytes
-      FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
-                   MAX(PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
-                   MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                            THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END) AS upper_t,
-                   MAX(CASE WHEN v_pm = 'range_unix_timestamp' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                                 AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                            THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS upper_u,
-                   SUM(TABLE_ROWS) AS nrows, SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
-              FROM information_schema.PARTITIONS
-             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-             GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME) AS x;
+      FROM (SELECT d.pos AS pos, d.name AS name, IF(d.bound_desc = 'MAXVALUE', 1, 0) AS is_pmax, d.upper_t AS upper_t,
+                   CASE WHEN v_pm = 'range_unix_timestamp' AND d.bound_desc <> 'MAXVALUE'
+                        THEN CAST(d.bound_desc AS SIGNED) END AS upper_u,
+                   s.nrows AS nrows, s.dbytes AS dbytes, s.ibytes AS ibytes
+              FROM _partition_decoded AS d
+              JOIN (SELECT PARTITION_ORDINAL_POSITION AS pos, SUM(TABLE_ROWS) AS nrows,
+                           SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
+                      FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                     GROUP BY PARTITION_ORDINAL_POSITION) AS s ON s.pos = d.pos) AS x;
     UPDATE _partition_bounds
        SET lower_text = DATE_FORMAT(lower_t, v_fmt), upper_text = DATE_FORMAT(upper_t, v_fmt),
            is_current = (lower_t IS NULL OR lower_t <= v_now) AND (upper_t IS NULL OR v_now < upper_t);
@@ -855,14 +857,15 @@ BEGIN
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_i, upper_i, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, IF(v_pm = 'list_columns', x.upper_i, LAG(x.upper_i) OVER (ORDER BY x.pos)),
            IF(v_pm = 'list_columns', x.upper_i + 1, x.upper_i), x.nrows, x.dbytes, x.ibytes
-      FROM (SELECT PARTITION_ORDINAL_POSITION AS pos, PARTITION_NAME AS name,
-                   MAX(PARTITION_DESCRIPTION = 'MAXVALUE') AS is_pmax,
-                   MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                            THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS upper_i,
-                   SUM(TABLE_ROWS) AS nrows, SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
-              FROM information_schema.PARTITIONS
-             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-             GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME) AS x;
+      FROM (SELECT d.pos AS pos, d.name AS name, IF(d.bound_desc = 'MAXVALUE', 1, 0) AS is_pmax,
+                   CASE WHEN d.bound_desc <> 'MAXVALUE' THEN CAST(d.bound_desc AS SIGNED) END AS upper_i,
+                   s.nrows AS nrows, s.dbytes AS dbytes, s.ibytes AS ibytes
+              FROM _partition_decoded AS d
+              JOIN (SELECT PARTITION_ORDINAL_POSITION AS pos, SUM(TABLE_ROWS) AS nrows,
+                           SUM(DATA_LENGTH) AS dbytes, SUM(INDEX_LENGTH) AS ibytes
+                      FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                     GROUP BY PARTITION_ORDINAL_POSITION) AS s ON s.pos = d.pos) AS x;
     UPDATE _partition_bounds SET lower_text = CAST(lower_i AS CHAR), upper_text = CAST(upper_i AS CHAR);
 
     SET v_cur = NULL, v_pos = (SELECT MAX(pos) FROM _partition_bounds);
@@ -1869,6 +1872,55 @@ proc: BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS _decode_bounds;
+
+DELIMITER $$
+
+-- Read the bounds of every partition of managed table p_id into the session temporary table
+-- _partition_decoded (recreated on each call), one row per partition:
+--   pos         PARTITION_ORDINAL_POSITION
+--   name        PARTITION_NAME
+--   bound_desc  PARTITION_DESCRIPTION as stored ('MAXVALUE' for pmax)
+--   upper_t     time tables: the upper bound as an instant, by _bound_to_time; NULL for pmax and for id tables.
+--               Local time (session time zone, which the caller sets with _tz_enter) or UTC, as _bound_to_time says.
+-- This is the one place that decodes bound text: _bounds, _retention_apply and _maintain_core read the table
+-- instead of calling _bound_to_time inside queries on information_schema. The table is a session table: it
+-- cannot be read twice in one query, and a stored function cannot open it.
+CREATE PROCEDURE _decode_bounds(IN p_id INT UNSIGNED)
+BEGIN
+  DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_ptype VARCHAR(8);
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_epoch VARCHAR(16);
+
+  SELECT table_schema, table_name, partition_type, partition_method, epoch
+    INTO v_schema, v_table, v_ptype, v_pm, v_epoch
+    FROM part_config WHERE id = p_id;
+  IF v_schema IS NULL THEN
+    CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
+  END IF;
+
+  DROP TEMPORARY TABLE IF EXISTS _partition_decoded;
+  CREATE TEMPORARY TABLE _partition_decoded (
+    pos        INT NOT NULL PRIMARY KEY,
+    name       VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
+    bound_desc TEXT NULL,
+    upper_t    DATETIME NULL
+  );
+
+  -- one row per partition: with subpartitions information_schema has one per subpartition
+  -- CASE keeps _bound_to_time off other tables' rows, where a CAST can be an error in strict mode
+  INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t)
+  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
+         MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                  THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END)
+    FROM information_schema.PARTITIONS
+   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+   GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS _drop_partition;
 
 DELIMITER $$
@@ -2360,7 +2412,9 @@ proc: BEGIN
   -- Premake: split pmax into the missing partitions.
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
-    SET v_t_last = _bound_to_time(v_prev_desc, v_pm, v_epoch, NULL);
+    -- the last bound before pmax (the last partition without pmax), from the decoded bounds
+    CALL _decode_bounds(p_id);
+    SET v_t_last = (SELECT upper_t FROM _partition_decoded WHERE pos = v_nparts - IF(v_haspmax, 1, 0));
     IF v_infinite THEN
       SET v_t_ref = _time_now(v_pm);
     ELSE
@@ -2463,11 +2517,9 @@ proc: BEGIN
     SET v_cur = NULL, v_aname = NULL;
     IF v_ptype = 'time' THEN
       IF v_t_ref IS NOT NULL THEN
-        SET v_cur = (SELECT MIN(PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                        AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                                  AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                                 THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END > v_t_ref);
+        -- premake changed the layout: decode again
+        CALL _decode_bounds(p_id);
+        SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN
       SET v_cur = (SELECT MIN(PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
@@ -2811,16 +2863,13 @@ BEGIN
   SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
     SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
-    SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
-           GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
+    -- bounds decoded once into _partition_decoded; pmax has a NULL upper_t and is never expired
+    CALL _decode_bounds(p_id);
+    SELECT GROUP_CONCAT(HEX(name) ORDER BY pos),
+           GROUP_CONCAT(_qi(name) ORDER BY pos SEPARATOR ', ')
       INTO v_drop, v_dropq
-                    FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                     -- CASE keeps the CAST off other tables' rows, where strict mode makes it an error
-                     AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                               AND PARTITION_ORDINAL_POSITION <= v_last
-                              THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END <= v_t_cut;
+      FROM _partition_decoded
+     WHERE pos <= v_last AND upper_t <= v_t_cut;
   ELSEIF v_i_max IS NOT NULL THEN
     SET v_i_cut = v_i_max - v_rn;
     SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),

@@ -85,9 +85,11 @@ Each step can ship alone and keeps every existing test passing.
 
 1. **Single decode procedure.** Add `_decode_bounds(id)` that fills a per-session table with `(pos, name, desc,
    upper_t)` for every partition, using `_bound_to_time` for the built-in methods. Move `_bounds.sql` onto it.
-   No behaviour change.
+   No behaviour change. Done: the table is `_partition_decoded` (`pos`, `name`, `bound_desc`, `upper_t`); `_bounds` reads it for
+   the bounds and adds the statistics from `information_schema`.
 2. **Retention and maintenance from the table.** Replace the `information_schema` queries in
-   `_retention_apply.sql` (66) and `_maintain_core.sql` (152, 259) by queries on that table. No behaviour change.
+   `_retention_apply.sql` (66) and `_maintain_core.sql` (152, 259) by queries on that table. No behaviour change. Done, with the id branches left as they were
+   (they do not call `_bound_to_time`).
 3. **Encode procedure.** Add `_encode_time(id, t, OUT txt)` wrapping `_time_to_bound` and switch the five
    encode files above to it. Also the inline copy at `_create_partition.sql` (779), replaced by a call to the
    decode procedure. Value decode: `_decode_value(id, val, OUT t)` for the three files in the second table.
