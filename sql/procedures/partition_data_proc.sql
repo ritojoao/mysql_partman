@@ -8,16 +8,28 @@ DELIMITER $$
 --   p_source_table  a table with the same columns and a primary key: its rows are copied (or, with
 --                   delete_source, moved) into p_table in primary key order, after creating the partitions each
 --                   batch needs, so no row ever lands in pmax.
---                   NULL: drain pmax: REORGANIZE slices that create the partitions for the rows waiting in
---                   pmax (batch_size rows, at least, per slice) until pmax is empty.
+--                   NULL: drain pmax, by method (option method below), until pmax is empty.
 --   p_options JSON  batch_size (10000), batches (NULL = until done), sleep (0 seconds between batches),
 --                   delete_source (false; needs a source table), lock_wait_timeout (the table's setting),
 --                   order ('ASC' = by increasing primary key, the default; 'DESC' = by decreasing primary key, so
 --                   the rows with the highest keys, normally the newest, move first; case-insensitive; DESC needs
 --                   a source table, as a pmax drain can only create partitions upwards)
+--                   Options of the pmax drain only (no source table):
+--                   method ('reorganize' = the default: REORGANIZE slices that create the partitions for the rows
+--                   waiting in pmax, batch_size rows, at least, per slice; each slice blocks writes to the table
+--                   while it runs, and every row stays visible. 'stage' = batches with row locks only: phase out
+--                   moves the rows of pmax, batch_size per transaction, into a staging table; phase in copies them
+--                   back after creating the partitions they need, so pmax is nearly empty when it is split.
+--                   Needs a primary key like a source table. Staged rows are not visible in the table between the
+--                   two phases. Triggers of the table fire for every staged row and every row copied back),
+--                   stage_table (bare name of the staging table, in the schema of the managed table; default
+--                   <table>_pmax_stage cut to 64 characters; it must not exist when the drain starts, and it is
+--                   dropped when the drain finishes), allow_triggers (false; stage refuses a table that has
+--                   triggers unless true). stage_table and allow_triggers need method stage.
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
--- order too) to resume.
+-- order and method too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
+-- recorded; batches counts the batches of both phases.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
 -- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
 CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(261), IN p_source_table VARCHAR(261), IN p_options JSON)
@@ -43,6 +55,16 @@ BEGIN
   DECLARE v_pos, v_lower, v_upper JSON;
   DECLARE v_cmax, v_prev VARCHAR(64);
   DECLARE v_in_txn, v_started, v_finished BOOL DEFAULT FALSE;
+  DECLARE v_resume, v_method_given, v_exists, v_ok, v_from_start, v_out_done BOOL DEFAULT FALSE;
+  DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
+  DECLARE v_stored_method VARCHAR(12);
+  DECLARE v_phase VARCHAR(16) DEFAULT 'out';
+  DECLARE v_stage_name, v_stored_name VARCHAR(64);
+  DECLARE v_stage_full VARCHAR(130);
+  DECLARE v_stage_fq, v_pmax_from, v_msg TEXT;
+  DECLARE v_mval, v_sval JSON;
+  DECLARE v_allow_trg TINYINT;
+  DECLARE v_rows_in BIGINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -69,7 +91,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -88,6 +110,32 @@ BEGIN
   END IF;
   IF p_source_table IS NULL AND v_order = 'DESC' THEN
     CALL _fail('option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards');
+  END IF;
+  CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_allow_trg);
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.method') THEN
+    SET v_mval = JSON_EXTRACT(p_options, '$.method');
+    IF JSON_TYPE(v_mval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_mval)) IN ('reorganize', 'stage') THEN
+      SET v_method = LOWER(JSON_UNQUOTE(v_mval)), v_method_given = TRUE;
+    ELSEIF JSON_TYPE(v_mval) <> 'NULL' THEN
+      CALL _fail('option method must be ''reorganize'' or ''stage''');
+    END IF;
+  END IF;
+  IF p_source_table IS NOT NULL AND v_method_given THEN
+    CALL _fail('option method needs a pmax drain (no source table)');
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.stage_table') THEN
+    SET v_sval = JSON_EXTRACT(p_options, '$.stage_table');
+    IF JSON_TYPE(v_sval) = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_sval)) BETWEEN 1 AND 64 THEN
+      SET v_stage_name = JSON_UNQUOTE(v_sval);
+    ELSEIF JSON_TYPE(v_sval) <> 'NULL' THEN
+      CALL _fail('option stage_table must be a table name of 1 to 64 characters');
+    END IF;
+  END IF;
+  IF v_stage_name IS NOT NULL AND v_method <> 'stage' THEN
+    CALL _fail('option stage_table needs a pmax drain with option method stage');
+  END IF;
+  IF v_allow_trg AND v_method <> 'stage' THEN
+    CALL _fail('option allow_triggers needs a pmax drain with option method stage');
   END IF;
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_method, epoch, has_pmax,
@@ -128,10 +176,20 @@ BEGIN
   END IF;
 
   -- Resume an unfinished run, or start one.
-  SET v_lower = NULL, v_total = 0, v_batches = 0;
+  SET v_lower = NULL, v_total = 0, v_batches = 0, v_rows_in = 0;
   IF v_pd AND v_pos IS NOT NULL THEN
+    SET v_resume = TRUE;
+  END IF;
+  IF v_resume THEN
     IF JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.mode')) <> v_mode THEN
       CALL _fail(CONCAT('an unfinished ', JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.mode')), ' run exists; finish it first'));
+    END IF;
+    IF v_mode = 'pmax' THEN
+      -- a position without method is a reorganize run
+      SET v_stored_method = COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.method')), 'reorganize');
+      IF v_stored_method <> v_method THEN
+        CALL _fail(CONCAT('an unfinished ', v_stored_method, ' drain exists; run it again with option method ', v_stored_method));
+      END IF;
     END IF;
     IF v_mode = 'source' THEN
       IF JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.source')) <> v_srcname THEN
@@ -146,19 +204,79 @@ BEGIN
         SET v_lower = JSON_EXTRACT(v_pos, '$.key');
       END IF;
       SET v_total = COALESCE(CAST(JSON_EXTRACT(v_pos, '$.rows') AS SIGNED), 0);
+    ELSEIF v_method = 'stage' THEN
+      SET v_phase = COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.phase')), ''),
+          v_sval = JSON_EXTRACT(v_pos, '$.stage');
+      IF v_phase NOT IN ('out', 'in') OR v_sval IS NULL OR JSON_TYPE(v_sval) <> 'STRING'
+         OR LEFT(JSON_UNQUOTE(v_sval), CHAR_LENGTH(v_schema) + 1) <> CONCAT(v_schema, '.') THEN
+        CALL _fail('the stored position does not fit this table; clear partition_data_position and restart');
+      END IF;
+      SET v_stored_name = SUBSTRING(JSON_UNQUOTE(v_sval), CHAR_LENGTH(v_schema) + 2);
+      IF v_stage_name IS NOT NULL AND v_stage_name <> v_stored_name THEN
+        CALL _fail(CONCAT('an unfinished drain stages into ', JSON_UNQUOTE(v_sval), '; option stage_table differs'));
+      END IF;
+      SET v_stage_name = v_stored_name;
+      IF JSON_TYPE(JSON_EXTRACT(v_pos, '$.key')) = 'ARRAY' THEN
+        SET v_lower = JSON_EXTRACT(v_pos, '$.key');
+      END IF;
+      SET v_total = COALESCE(CAST(JSON_EXTRACT(v_pos, '$.rows') AS SIGNED), 0),
+          v_rows_in = COALESCE(CAST(JSON_EXTRACT(v_pos, '$.rows_in') AS SIGNED), 0);
     END IF;
+  END IF;
+
+  -- The staging table: checks first, then (fresh start only) its creation, before any marker is set.
+  IF v_method = 'stage' THEN
+    SET SESSION lock_wait_timeout = COALESCE(v_opt_lwt, v_lwt);
+    CALL _pk_columns(v_schema, v_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
+    IF NOT v_allow_trg AND EXISTS (SELECT 1 FROM information_schema.TRIGGERS
+                                    WHERE EVENT_OBJECT_SCHEMA = v_schema AND EVENT_OBJECT_TABLE = v_table) THEN
+      CALL _fail('the table has triggers, which would fire for every staged row; pass allow_triggers to accept that');
+    END IF;
+    IF v_stage_name IS NULL THEN
+      SET v_stage_name = CONCAT(LEFT(v_table, 53), '_pmax_stage');
+    END IF;
+    SET v_stage_full = CONCAT(v_schema, '.', v_stage_name),
+        v_stage_fq = CONCAT(_qi(v_schema), '.', _qi(v_stage_name)),
+        v_pmax_from = CONCAT(v_fq, ' PARTITION (pmax)');
+    SET v_exists = EXISTS (SELECT 1 FROM information_schema.TABLES
+                            WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_stage_name);
+    IF v_resume THEN
+      IF NOT v_exists THEN
+        CALL _fail(CONCAT('staging table not found: ', v_stage_full, '; the drain cannot resume'));
+      END IF;
+    ELSE
+      IF v_exists THEN
+        CALL _fail(CONCAT('staging table already exists: ', v_stage_full, '; drop it or pass stage_table'));
+      END IF;
+      CALL _exec(v_id, 'partition_data', CONCAT('CREATE TABLE ', v_stage_fq, ' LIKE ', v_fq), FALSE, v_ok, v_msg);
+      IF NOT v_ok THEN
+        CALL _fail(v_msg);
+      END IF;
+      CALL _exec(v_id, 'partition_data', CONCAT('ALTER TABLE ', v_stage_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
+      IF NOT v_ok THEN
+        CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE ', v_stage_fq), FALSE, v_exists, v_errmsg);
+        CALL _fail(v_msg);
+      END IF;
+    END IF;
+    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, v_cols);
+    SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
+  END IF;
+
+  IF v_resume THEN
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL, CONCAT('resumed after ', v_total, ' rows'));
   ELSE
     UPDATE part_config
        SET partition_data_in_progress = 1,
            partition_data_position = IF(v_mode = 'source', JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', NULL, 'rows', 0),
-                                                           JSON_OBJECT('mode', 'pmax', 'slices', 0))
+                                     IF(v_method = 'stage', JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
+                                                                         'key', NULL, 'rows', 0, 'rows_in', 0),
+                                                            JSON_OBJECT('mode', 'pmax', 'slices', 0)))
      WHERE id = v_id;
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL,
               IF(v_mode = 'source', CONCAT('started: copy from ', v_srcname, IF(v_order = 'DESC', ' in descending key order', ''), IF(v_delete, ', deleting from the source', '')),
-                                    'started: drain pmax'));
+                 IF(v_method = 'stage', CONCAT('started: drain pmax through ', v_stage_full), 'started: drain pmax')));
   END IF;
 
   -- partitions are computed in the time zone of the table
@@ -194,6 +312,92 @@ BEGIN
       SET v_in_txn = FALSE;
       CALL _log(v_id, 'partition_data', 'ok', NULL,
                 CONCAT('batch ', v_batches, ': ', v_rows, ' rows, ', v_total, ' in total, up to key ', v_upper));
+      IF v_sleep > 0 THEN
+        DO SLEEP(v_sleep);
+      END IF;
+    END LOOP;
+  ELSEIF v_method = 'stage' THEN
+    -- Phase out: the rows of pmax, in primary key order, into the staging table; row locks only, no DDL on the
+    -- table. A pass that reaches the end starts again from the beginning, as rows may have arrived behind the
+    -- cursor; the phase ends when a batch taken from the beginning is not full (or finds no row). Rows that
+    -- keep arriving in pmax therefore cannot hold the phase open: the few left are moved by the split in phase in.
+    -- Phase in: the staging table is the source of a copy with delete, as in source mode, after creating the
+    -- partitions each batch needs (pmax holds almost nothing now, so splitting it is cheap).
+    staging: LOOP
+      IF v_phase = 'out' THEN
+        IF v_out_done THEN
+          SET v_upper = NULL, v_lower = NULL;
+        ELSE
+          SET v_from_start = (v_lower IS NULL);
+          CALL _batch_range(v_pmax_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', v_lower, v_size, NULL, v_where, v_upper, v_cmax);
+        END IF;
+        IF v_upper IS NULL THEN
+          IF v_lower IS NOT NULL THEN
+            SET v_lower = NULL;
+            ITERATE staging;
+          END IF;
+          SET v_phase = 'in';
+          UPDATE part_config
+             SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
+                                                       'key', NULL, 'rows', v_total, 'rows_in', v_rows_in)
+           WHERE id = v_id;
+          CALL _log(v_id, 'partition_data', 'ok', NULL,
+                    CONCAT('phase out done: ', v_total, ' rows staged in ', v_stage_full, '; copying them back'));
+          ITERATE staging;
+        END IF;
+        IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
+          LEAVE staging;
+        END IF;
+        SET v_in_txn = TRUE;
+        START TRANSACTION;
+        CALL _batch_copy(v_pmax_from, v_stage_fq, v_cols, v_pk, v_where, TRUE, v_rows);
+        SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
+        UPDATE part_config
+           SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
+                                                     'key', v_upper, 'rows', v_total, 'rows_in', v_rows_in)
+         WHERE id = v_id;
+        COMMIT;
+        SET v_in_txn = FALSE;
+        CALL _log(v_id, 'partition_data', 'ok', NULL,
+                  CONCAT('batch ', v_batches, ': ', v_rows, ' rows staged, ', v_total, ' in total, up to key ', v_upper));
+        IF v_from_start AND v_rows < v_size THEN
+          SET v_out_done = TRUE;
+        END IF;
+      ELSE
+        CALL _batch_range(v_stage_fq, v_pk, v_pkd, v_arr, v_isnum, 'ASC', v_lower, v_size, v_ctrl_expr, v_where, v_upper, v_cmax);
+        IF v_upper IS NULL THEN
+          IF v_lower IS NOT NULL THEN
+            -- nothing after the position: look from the beginning before the staging table is dropped
+            SET v_lower = NULL;
+            ITERATE staging;
+          END IF;
+          SET v_finished = TRUE;
+          LEAVE staging;
+        END IF;
+        IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
+          LEAVE staging;
+        END IF;
+        -- the partitions for the batch, before its transaction: DDL commits
+        IF v_cmax IS NOT NULL THEN
+          IF v_ptype = 'time' THEN
+            CALL _create_until(v_id, 'time', _value_to_time(v_cmax, v_pm, v_epoch), NULL, TRUE);
+          ELSE
+            CALL _create_until(v_id, 'id', NULL, CAST(v_cmax AS SIGNED), TRUE);
+          END IF;
+        END IF;
+        SET v_in_txn = TRUE;
+        START TRANSACTION;
+        CALL _batch_copy(v_stage_fq, v_fq, v_cols, v_pk, v_where, TRUE, v_rows);
+        SET v_rows_in = v_rows_in + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
+        UPDATE part_config
+           SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
+                                                     'key', v_upper, 'rows', v_total, 'rows_in', v_rows_in)
+         WHERE id = v_id;
+        COMMIT;
+        SET v_in_txn = FALSE;
+        CALL _log(v_id, 'partition_data', 'ok', NULL,
+                  CONCAT('batch ', v_batches, ': ', v_rows, ' rows copied back, ', v_rows_in, ' in total, up to key ', v_upper));
+      END IF;
       IF v_sleep > 0 THEN
         DO SLEEP(v_sleep);
       END IF;
@@ -244,9 +448,17 @@ BEGIN
   END IF;
 
   IF v_finished THEN
+    IF v_method = 'stage' THEN
+      -- the staging table is empty: a failure here leaves the marker set, and a rerun drops it
+      CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE ', v_stage_fq), FALSE, v_ok, v_msg);
+      IF NOT v_ok THEN
+        CALL _fail(v_msg);
+      END IF;
+    END IF;
     UPDATE part_config SET partition_data_in_progress = 0, partition_data_position = NULL WHERE id = v_id;
     CALL _log(v_id, 'partition_data', 'ok', NULL,
-              IF(v_mode = 'source', CONCAT('done: ', v_total, ' rows'), 'done: pmax is empty'));
+              IF(v_mode = 'source', CONCAT('done: ', v_total, ' rows'),
+                 IF(v_method = 'stage', CONCAT('done: pmax is empty, ', v_rows_in, ' rows moved through ', v_stage_full), 'done: pmax is empty')));
   ELSE
     CALL _log(v_id, 'partition_data', 'ok', NULL,
               CONCAT('stopped after ', v_batches, ' batches (option batches); run again to resume'));

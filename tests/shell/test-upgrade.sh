@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upgrades: 0.2.0 -> 0.3.0 (guard, data kept, layout), 0.3.0 -> 0.4.0 (no table change), 0.4.0 -> 0.5.0
 # (partition_method, epoch, has_pmax, time_zone), 0.5.0 -> 0.6.0 (undo and partition_data markers), 0.6.0 -> 0.7.0
-# (subpartition and placement columns), and the chain 0.2.0 -> 0.7.0.
+# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), and the chain 0.2.0 -> 0.8.0.
 # The upgraded layout must equal a fresh install of the same version.
 # Drops and reinstalls schema partman; leaves a fresh install of the current version.
 # Usage: test-upgrade.sh <container>   (PW in the environment)
@@ -21,6 +21,8 @@ FIX5="$ROOT/tests/fixtures/mysql_partman--0.5.0.sql"
 UPD56="$ROOT/updates/mysql_partman--0.5.0--0.6.0.sql"
 FIX6="$ROOT/tests/fixtures/mysql_partman--0.6.0.sql"
 UPD67="$ROOT/updates/mysql_partman--0.6.0--0.7.0.sql"
+FIX7="$ROOT/tests/fixtures/mysql_partman--0.7.0.sql"
+UPD78="$ROOT/updates/mysql_partman--0.7.0--0.8.0.sql"
 
 # has desc text pattern: text must contain pattern (fixed string).
 has() {
@@ -55,7 +57,7 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 115
+tap_plan 128
 q "DROP DATABASE IF EXISTS partman"
 
 # ---- 0.2.0 -> 0.3.0 -> 0.4.0 (the chain) ------------------------------------------------------
@@ -173,24 +175,24 @@ snapshot cols_chain_060
 
 # 0.6.0 -> 0.7.0, still on the chain database (0.2.0 -> ... -> 0.7.0)
 parts_before=$(parts t up)
-out=$(sql < "$DIST" 2>&1); rc=$?
-(( rc != 0 )) && pass "$VERSION install fails on the 0.6.0 layout" || fail "$VERSION install fails on the 0.6.0 layout" "$out"
+out=$(sql < "$FIX7" 2>&1); rc=$?
+(( rc != 0 )) && pass "0.7.0 install fails on the 0.6.0 layout" || fail "0.7.0 install fails on the 0.6.0 layout" "$out"
 has "install guard message" "$out" "partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first"
 eq "failed install left version alone" "$(q 'SELECT partman.version()')" "0.6.0"
 cfg060=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
 log060=$(q "SELECT COUNT(*) FROM partman.part_log")
 out=$(sql < "$UPD67" 2>&1) && pass "update 0.6.0--0.7.0 applies" || fail "update 0.6.0--0.7.0 applies" "$out"
 eq "update 0.6.0--0.7.0 kept the log" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log060"
-out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.6.0 after the update" || fail "$VERSION installs over 0.6.0 after the update" "$out"
-eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+out=$(sql < "$FIX7" 2>&1) && pass "0.7.0 installs over 0.6.0 after the update" || fail "0.7.0 installs over 0.6.0 after the update" "$out"
+eq "version 0.7.0" "$(q 'SELECT partman.version()')" "0.7.0"
 eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg060"
 eq "new columns hold their defaults" "$(q "SELECT CONCAT_WS(',', IFNULL(sub_partition_method, 'NULL'), IFNULL(sub_partition_expr, 'NULL'),
      IFNULL(sub_partitions, 'NULL'), IFNULL(partition_data_directory, 'NULL'))
      FROM partman.part_config WHERE table_name = 'up'")" "NULL,NULL,NULL,NULL"
 eq "status view works on the upgraded install" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
-do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
-eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
-eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
+do_sql "run_maintenance on 0.7.0" "CALL partman.run_maintenance()"
+eq "no errors logged on 0.7.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on 0.7.0" "$(parts t up)" "$parts_before"
 q "CREATE TABLE t.upsub (id BIGINT NOT NULL, d DATETIME NOT NULL, PRIMARY KEY (id, d))"
 do_sql "a sub-partitioned table registers on the upgraded install" "CALL partman.create_partition('t.upsub', 'd', '1 day', '{\"premake\": 2, \"sub_partition_method\": \"hash\", \"sub_partition_expr\": \"id\", \"sub_partitions\": 2}')"
 eq "sub-partitioned table has 4 partitions of 2 subpartitions" "$(q "SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'upsub'")" "8"
@@ -202,6 +204,23 @@ else fail "update 0.6.0--0.7.0 twice is refused" "$out"; fi
 eq "refused update changed nothing" "$(q "SELECT COUNT(*) FROM partman.part_config")" "1"
 snapshot cols_chain_070
 
+# 0.7.0 -> 0.8.0 (no table change), still on the chain database
+cfg070=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
+log070=$(q "SELECT COUNT(*) FROM partman.part_log")
+parts_before=$(parts t up)
+out=$(sql < "$UPD78" 2>&1) && pass "update 0.7.0--0.8.0 applies" || fail "update 0.7.0--0.8.0 applies" "$out"
+eq "update 0.7.0--0.8.0 changed no table" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log070"
+out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.7.0" || fail "$VERSION installs over 0.7.0" "$out"
+eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg070"
+eq "status view works on $VERSION" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
+do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
+eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
+out=$(sql < "$UPD78" 2>&1) && pass "update 0.7.0--0.8.0 twice is harmless" || fail "update 0.7.0--0.8.0 twice is harmless" "$out"
+snapshot cols_chain_080
+same_layout "$VERSION layout equals the 0.7.0 layout" cols_chain_070 cols_chain_080
+
 q "DROP DATABASE partman"
 out=$(sql < "$FIX5" 2>&1) && pass "fresh 0.5.0 install" || fail "fresh 0.5.0 install" "$out"
 snapshot cols_fresh_050
@@ -211,9 +230,13 @@ out=$(sql < "$FIX6" 2>&1) && pass "fresh 0.6.0 install" || fail "fresh 0.6.0 ins
 snapshot cols_fresh_060
 same_layout "chain layout equals fresh 0.6.0 layout" cols_chain_060 cols_fresh_060
 q "DROP DATABASE partman"
-out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
+out=$(sql < "$FIX7" 2>&1) && pass "fresh 0.7.0 install" || fail "fresh 0.7.0 install" "$out"
 snapshot cols_fresh_070
-same_layout "0.6.0 plus update equals the fresh $VERSION layout" cols_chain_070 cols_fresh_070
+same_layout "0.6.0 plus update equals the fresh 0.7.0 layout" cols_chain_070 cols_fresh_070
+q "DROP DATABASE partman"
+out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
+snapshot cols_fresh_080
+same_layout "0.7.0 plus update equals the fresh $VERSION layout" cols_chain_080 cols_fresh_080
 
 # ---- 0.3.0 -> 0.4.0 on a fresh 0.3.0 install ------------------------------------------------
 q "DROP DATABASE partman"
@@ -265,5 +288,5 @@ same_layout "direct 0.5.0 upgrade layout equals fresh 0.6.0 layout" cols_direct_
 
 q "DROP DATABASE partman"
 out=$(sql < "$DIST" 2>&1) && pass "leaves a fresh $VERSION install" || fail "leaves a fresh $VERSION install" "$out"
-q "DROP TABLE tap.cols_chain_030; DROP TABLE tap.cols_chain_040; DROP TABLE tap.cols_chain_050; DROP TABLE tap.cols_chain_060; DROP TABLE tap.cols_fresh_050; DROP TABLE tap.cols_fresh_060; DROP TABLE tap.cols_direct_040; DROP TABLE tap.cols_direct_050; DROP TABLE tap.cols_direct_060; DROP TABLE tap.cols_chain_070; DROP TABLE tap.cols_fresh_070"
+q "DROP TABLE tap.cols_chain_030; DROP TABLE tap.cols_chain_040; DROP TABLE tap.cols_chain_050; DROP TABLE tap.cols_chain_060; DROP TABLE tap.cols_fresh_050; DROP TABLE tap.cols_fresh_060; DROP TABLE tap.cols_direct_040; DROP TABLE tap.cols_direct_050; DROP TABLE tap.cols_direct_060; DROP TABLE tap.cols_chain_070; DROP TABLE tap.cols_fresh_070; DROP TABLE tap.cols_chain_080; DROP TABLE tap.cols_fresh_080"
 tap_finish

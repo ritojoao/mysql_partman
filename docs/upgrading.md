@@ -15,7 +15,7 @@ never takes a password itself. Set `MPM_CLIENT` to use another client binary (de
 
 ```bash
 bin/upgrade.sh --dry-run -- -h db.example.com -u admin -p    # list the files, apply nothing
-bin/upgrade.sh --dist dist/mysql_partman--0.7.0.sql --updates updates -- -u admin -p
+bin/upgrade.sh --dist dist/mysql_partman--0.8.0.sql --updates updates -- -u admin -p
 ```
 
 What it does:
@@ -43,7 +43,7 @@ mysql -u root -p < updates/mysql_partman--0.3.0--0.4.0.sql    # empty placeholde
 mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
 mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
-mysql -u root -p < dist/mysql_partman--0.7.0.sql
+mysql -u root -p < dist/mysql_partman--0.8.0.sql
 ```
 
 Start at the file whose `<from>` is your installed version. Check the result with `SELECT partman.version();`.
@@ -83,7 +83,7 @@ same definer, so routines keep the same owner:
 
 ```bash
 ./build.sh --definer 'partman_admin@%'
-bin/upgrade.sh --dist dist/mysql_partman--0.7.0.sql -- -u admin -p
+bin/upgrade.sh --dist dist/mysql_partman--0.8.0.sql -- -u admin -p
 ```
 
 Check the output file name before passing it to `--dist`.

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+
+No table change: `updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder, and `dist/mysql_partman--0.8.0.sql`
+installs straight over 0.7.0. The routine count stays 69.
+
+- `partition_data_proc` option `method` for the pmax drain (no source table): `'reorganize'` (the default, the
+  REORGANIZE slices of 0.6.0, unchanged) or `'stage'`. The stage method moves the rows of `pmax` in batches with row
+  locks only, as pg_partman does for its default table: phase `out` moves them, `batch_size` rows per transaction,
+  into a staging table (`CREATE TABLE ... LIKE`, no partitioning), and phase `in` copies them back after creating
+  the partitions each batch needs, so `pmax` is nearly empty when it is split. It needs a primary key of the managed
+  table (the restrictions of a source table), refuses a table with triggers unless `allow_triggers` is true, and
+  drops the staging table when it finishes. Staged rows are not visible in the table between the two phases.
+- Options `stage_table` (name of the staging table, default `<table>_pmax_stage`) and `allow_triggers` (false);
+  both need `"method": "stage"`. `method` is refused with a source table.
+- The stored position of a pmax drain gets `method`, `phase`, `stage`, `key`, `rows` and `rows_in` for `stage`;
+  a position without `method` is a `reorganize` run. A rerun must use the same method, and `batches` counts the
+  batches of both phases. A batch that fails (a duplicate key inserted meanwhile, for example) is rolled back, the
+  staged rows stay in the staging table, and the next call resumes.
+- Docs: "Rows in pmax" runbook in `docs/usage.md`; the parity and scope matrices name the stage method.
+- Tests: `test-partition-data-stage`; `tests/shell/test-upgrade.sh` and `test-upgrade-functional.sh` cover
+  0.7.0 to 0.8.0, with the fixture of 0.7.0.
+
 ## 0.7.0
 
 Table change: apply `updates/mysql_partman--0.6.0--0.7.0.sql` to a 0.6.0 install, then install

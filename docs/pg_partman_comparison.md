@@ -23,7 +23,7 @@ when it is not stated in the pg_partman documentation this page was written from
 | `retention_schema` | `retention_schema` | Schema that receives the archive tables |
 | `retention_keep_index` | `retention_keep_index` | Drops the secondary indexes of the archive table when 0 |
 | `infinite_time_partitions` | `infinite_time_partitions` | Default is 1 here, because an outgrown `pmax` is expensive; the pg_partman default is false |
-| `partition_data_proc` | `partition_data_proc(table, source_table, options)` | Moves rows from a plain table (or drains `pmax`) in batches, one transaction each, resumable. Batches by rows, not by interval. Option `order` matches `p_order` |
+| `partition_data_proc` | `partition_data_proc(table, source_table, options)` | Moves rows from a plain table (or drains `pmax`) in batches, one transaction each, resumable. Batches by rows, not by interval. Option `order` matches `p_order`. Option `method` `stage` (0.8.0) drains `pmax` through a staging table without a blocking REORGANIZE |
 | `partition_gap_fill` | `partition_gap_fill` | Splits partitions wider than the interval |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (blocking `REMOVE PARTITIONING`), `undo_partition_proc(table, target_table, options)` (batched) | |
 | `show_partitions`, `show_partition_info`, `show_partition_name` | same names, plus views `partitions` and `status` | Result sets. See [Inspection](mysql_partman.md#inspection) |

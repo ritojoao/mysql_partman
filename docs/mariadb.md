@@ -63,7 +63,7 @@ Effort: small = a line or two, medium = one routine rewritten, large = new desig
 
 ### Install errors (to be measured)
 
-The suite starts with `sql < dist/mysql_partman--0.7.0.sql`; the runner stops at the first error. To list every error,
+The suite starts with `sql < dist/mysql_partman--0.8.0.sql`; the runner stops at the first error. To list every error,
 run the install with `--force` on a scratch container and read the `ERROR` lines (procedure below). Predicted first
 failures, in order of the install file: none in `part_config`, `part_log`, `part_settings` (plain DDL); the guards use
 `SIGNAL` (works); the first runtime failures come from items 1, 2 and 6, which only fail when a routine runs, because a
@@ -146,6 +146,6 @@ Containers must be named `mpm-*-maria` and removed with `docker rm -fv`; start a
 container is running.
 
 1. `docker run -d --name mpm-mariadb-11-4-maria --memory 900m -e MARIADB_ROOT_PASSWORD=mpm-test mariadb:11.4 --innodb-buffer-pool-size=64M --performance-schema=ON`
-2. `./build.sh`, then `docker exec -i -e MYSQL_PWD=mpm-test mpm-mariadb-11-4-maria mariadb -uroot -h127.0.0.1 --force --batch < dist/mysql_partman--0.7.0.sql 2>&1 | grep ERROR`
+2. `./build.sh`, then `docker exec -i -e MYSQL_PWD=mpm-test mpm-mariadb-11-4-maria mariadb -uroot -h127.0.0.1 --force --batch < dist/mysql_partman--0.8.0.sql 2>&1 | grep ERROR`
 3. For a per-file table, run `MPM_TAG=maria MPM_IMAGES="mariadb:11.4" bash tests/run.sh` after the install is fixed, or use the `--force` run of each test file through `tests/lib.sh` (`run_test_file`).
 4. Confirm `MPM_TAG=maria MPM_IMAGES="mysql:8.0.39" bash tests/run.sh` still passes.

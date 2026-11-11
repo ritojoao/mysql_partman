@@ -11,8 +11,10 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.7.0.sql
+mysql -u root -p < dist/mysql_partman--0.8.0.sql
 ```
+
+Upgrading from 0.7.0: no table changes; install the file over the old one (`updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder).
 
 Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
@@ -295,6 +297,9 @@ CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size":
 -- rows waiting in pmax: create their partitions in bounded slices
 CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 50000}');
 
+-- the same without a blocking REORGANIZE: rows go out through a staging table and come back (0.8.0)
+CALL partman.partition_data_proc('app.events', NULL, '{"method": "stage", "batch_size": 5000}');
+
 -- the way back
 CALL partman.undo_partition('app.events', 0);                                    -- one blocking copy
 CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size": 5000}');
@@ -303,6 +308,24 @@ CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size
 Batches are keyset pages by the primary key, one transaction each, and a stopped or failed run resumes
 where it left off. Maintenance skips the table meanwhile. All three migration paths, with the swap and the
 checks, are in [docs/migrate_to_partman.md](migrate_to_partman.md).
+
+#### Rows in pmax
+
+`check_default` or the maintenance `alert` says rows are waiting in `pmax`: a row came in beyond the
+last partition, and maintenance will not reorganize more than `pmax_repair_max_rows` of them. Choose how to
+drain them:
+
+1. Few rows, quiet hour: raise `pmax_repair_max_rows` and let maintenance reorganize once, or call
+   `partition_data_proc('app.events', NULL, NULL)` (slices of 10000 rows; each slice blocks writes to the
+   rows it moves).
+2. Many rows, no window: `partition_data_proc('app.events', NULL, '{"method": "stage", "batch_size": 5000}')`.
+   Only the rows of one batch are locked at a time. Between the two phases the rows are in the staging
+   table (`app.events_pmax_stage`), so they are not visible in `app.events` until phase `in` copies them back.
+   Use `"batches": N` to run it in pieces, and call it again with the same options to resume.
+3. Stopped or failed: `SELECT partition_data_in_progress, partition_data_position FROM partman.part_config`
+   shows the phase. Never drop the staging table by hand while the marker is set: the rows still in it are
+   not anywhere else.
+4. Tables with triggers need `"allow_triggers": true`; a table without a pmax partition has nothing to drain.
 
 ### Inspect and operate by hand
 
