@@ -121,9 +121,13 @@ proc: BEGIN
         IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
-                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
+        -- in a TIMESTAMP zone): no partition is made for it
+        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+          SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
+                              _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        END IF;
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
@@ -135,6 +139,10 @@ proc: BEGIN
     END WHILE;
     SET v_done = v_j;
 
+    -- every step of this batch was zero-width: nothing to execute
+    IF v_list = '' THEN
+      ITERATE chunk;
+    END IF;
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
                          'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');

@@ -539,9 +539,13 @@ main: BEGIN
         IF v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
-                            ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
+        -- in a TIMESTAMP zone): no partition is made for it
+        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+          SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
+                              ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        END IF;
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE

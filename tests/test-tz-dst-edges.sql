@@ -9,8 +9,8 @@
 --   * retention cut computed in the zone of the table, one second either side of a local midnight
 --   * an hourly epoch table is in UTC whatever the session zone, and has no stored time zone
 -- The named-zone block needs the time zone tables, which the docker images do not have: without them
--- CONVERT_TZ to Europe/Berlin is NULL, the block runs in '+00:00' and its 23 assertions are reported as SKIP.
-CALL tap.plan(58);
+-- CONVERT_TZ to Europe/Berlin is NULL, the block runs in '+00:00' and its 28 assertions are reported as SKIP.
+CALL tap.plan(63);
 SET SESSION time_zone = '+00:00';
 SET @partman_quiet = 1;
 CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
@@ -59,6 +59,7 @@ CALL tap.partition_bound_is('t', 'd930', 'p20261110', '1794389400', '-09:30 dail
 
 -- ---- +05:45, hourly: local hour boundaries are at :15 UTC -------------------------------------------
 -- 2026-11-10 07:59:59 UTC is 13:44:59 local
+SET SESSION time_zone = '+00:00';
 CALL tap.set_now('2026-11-10 07:59:59');
 SET SESSION time_zone = '+05:45';
 CREATE TABLE t.h545 (id BIGINT NOT NULL AUTO_INCREMENT, created_at TIMESTAMP NOT NULL, PRIMARY KEY (id, created_at));
@@ -145,11 +146,11 @@ CALL tap.query_is('SELECT @@SESSION.time_zone', '-09:30', 'epoch table: session 
 
 -- ---- named zone with DST: Europe/Berlin ----------------------------------------------------------------
 -- 2026-03-29: 02:00 CET jumps to 03:00 CEST (01:00 UTC); 2026-10-25: 03:00 CEST falls back to 02:00 CET (01:00 UTC).
--- Without time zone tables the block runs in '+00:00' and its 23 assertions are SKIP results.
+-- Without time zone tables the block runs in '+00:00' and its 28 assertions are SKIP results.
 SET SESSION time_zone = '+00:00';
 SET @tz_ok = (CONVERT_TZ('2026-01-01 00:00:00', '+00:00', 'Europe/Berlin') IS NOT NULL);
 SET @z = IF(@tz_ok, 'Europe/Berlin', '+00:00');
-SET @tap_skip_n = IF(@tz_ok, 0, 23), @tap_skip_reason = 'time zone tables not loaded';
+SET @tap_skip_n = IF(@tz_ok, 0, 28), @tap_skip_reason = 'time zone tables not loaded';
 
 -- daily across the spring change: 2026-03-26 12:00 CET is 11:00 UTC
 CALL tap.set_now('2026-03-26 11:00:00');
@@ -185,6 +186,17 @@ CALL tap._exec(CONCAT('SET SESSION time_zone = ', QUOTE(@z)));
 CREATE TABLE t.hs (id BIGINT NOT NULL AUTO_INCREMENT, created_at TIMESTAMP NOT NULL, PRIMARY KEY (id, created_at));
 CALL tap.lives_ok('CALL partman.create_parent(''t.hs'', ''created_at'', ''time'', ''1 hour'', 4)', 'Berlin hourly, gap: create_parent');
 CALL tap.query_is('SELECT time_zone FROM partman.part_config WHERE table_schema = ''t'' AND table_name = ''hs''', @z, 'Berlin hourly, gap: zone stored');
+-- Local 00:30 floors to 00:00; premake 4 gives steps 00:00 to 04:00 (target 05:00). The step 02:00 to 03:00 is
+-- zero-width (both ends are the instant of 03:00 CEST), so it gets no partition.
+CALL tap.partitions_are('t', 'hs', 'p20260329_000000,p20260329_010000,p20260329_030000,p20260329_040000,pmax', 'Berlin hourly, gap: no partition for the skipped hour');
+CALL tap.hasnt_partition('t', 'hs', 'p20260329_020000', 'Berlin hourly, gap: the skipped hour has no partition');
+-- 2026-03-29 01:00:00 UTC: 20454 days from 1970 to 2026-01-01 (56 * 365 + 14 leap days), + 87 days to 03-29
+-- = 20541 days * 86400 = 1774742400, + 3600 = 1774746000. It is also the instant of 03:00 CEST.
+CALL tap.partition_bound_is('t', 'hs', 'p20260329_010000', '1774746000', 'Berlin hourly, gap: the partition before the gap ends at 03:00 CEST (01:00 UTC)');
+-- the session zone is Europe/Berlin here: 01:59:59 is the last second before the gap, 03:00:00 the first after it
+INSERT INTO t.hs (created_at) VALUES ('2026-03-29 01:59:59'), ('2026-03-29 03:00:00');
+CALL tap.partition_rows_is('t', 'hs', 'p20260329_010000', 1, 'Berlin hourly, gap: 01:59:59 stays before the gap');
+CALL tap.partition_rows_is('t', 'hs', 'p20260329_030000', 1, 'Berlin hourly, gap: 03:00:00 goes to the partition named after it');
 SET SESSION time_zone = '+00:00';
 CALL tap.set_now('2026-03-29 00:30:00');
 CALL partman.run_maintenance_table('t.hs', NULL, FALSE);

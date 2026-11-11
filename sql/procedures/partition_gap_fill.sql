@@ -25,7 +25,7 @@ BEGIN
   DECLARE v_interval VARCHAR(32);
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
-  DECLARE v_n, v_k, v_j, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
+  DECLARE v_n, v_k, v_j, v_np, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
   DECLARE v_fq, v_msg TEXT;
   DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_ok, v_found BOOL;
@@ -91,7 +91,10 @@ BEGIN
     END IF;
 
     IF v_ptype = 'time' THEN
-      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi THEN
+      -- Nothing to split when one interval reaches the upper bound, or when the first piece ends at the
+      -- same bound as the partition (the rest would be zero-width: the hour skipped in spring)
+      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi
+         OR _time_to_bound(_time_add(v_t_lo, v_n, v_unit), v_pm, v_epoch, v_ctype) = _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
         ITERATE pos_loop;
       END IF;
       -- pieces: lower + j*n for j = 0.. while below the old upper bound
@@ -123,19 +126,24 @@ BEGIN
     END IF;
 
     IF v_msg IS NULL THEN
-      SET v_j = 0, v_list = '';
+      SET v_j = 0, v_list = '', v_np = 0;
       WHILE v_j < v_k DO
         IF v_ptype = 'time' THEN
           SET v_t_next = LEAST(_time_add(v_t_lo, (v_j + 1) * v_n, v_unit), v_t_hi);
-          SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
-                              _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
-                              ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
-                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts), v_sn, v_dd));
+          -- a zero-width piece (both ends give the same bound) is left out
+          IF _time_to_bound(_time_add(v_t_lo, v_j * v_n, v_unit), v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype) THEN
+            SET v_list = CONCAT(v_list, IF(v_list = '', '', ', '), 'PARTITION ',
+                                _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
+                                ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
+                                _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts), v_sn, v_dd));
+            SET v_np = v_np + 1;
+          END IF;
         ELSE
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(CONCAT('p', v_i_lo + v_j * v_n)), ' VALUES LESS THAN (',
                               LEAST(v_i_lo + (v_j + 1) * v_n, v_i_hi), ')',
                               _part_place(CONCAT('p', v_i_lo + v_j * v_n), v_sn, v_dd));
+          SET v_np = v_np + 1;
         END IF;
         SET v_j = v_j + 1;
       END WHILE;
@@ -160,7 +168,7 @@ BEGIN
       CALL _fail(v_msg);
     END IF;
     INSERT INTO partman_result VALUES ('gap_fill', v_sql, NULL);
-    SET v_total = v_total + v_k - 1;
+    SET v_total = v_total + v_np - 1;
   END WHILE;
 
   CALL _tz_leave(v_old_tz);
