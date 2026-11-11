@@ -134,7 +134,7 @@ re-counted for this version.
 |---|---|---|
 | `dry_run` option for `create_partition`, with gh-ost, pt-online-schema-change and spirit command lines | partial | the option is tested (`test-create-partition-dry-run.sql`); the shell quoting of the gh-ost, pt-osc and spirit command lines is tested (`test-dry-run-commands`); the tools themselves are not run by CI |
 | `spirit` command line (done in 0.9.0: the `spirit` column of the `dry_run` result, MySQL only), `max_lag` pause | partial | `max_threads_running` and `max_history_length` pause on source-side load, in `partition_data_proc` and `undo_partition_proc` (0.9.0); replica lag is visible from the source only under Group Replication (`max_applier_queue`); asynchronous replica lag stays open, so `max_lag` stays open and `sleep` between batches is the substitute (scope.md) |
-| Group Replication live test | open | no live test; scope.md lists the primary check as left for M7 |
+| Group Replication live test | open | no live test; scope.md lists the primary check as left for M7. Asynchronous source + replica (GTID, `ROW`/`STATEMENT`/`MIXED`) is tested by `tests/replication/run.sh` |
 | MariaDB | partial | 10.11 and 11.4 run the whole suite in CI (experimental until 1.0.0); a few assertions are skipped and a few differences remain, see [mariadb.md](mariadb.md) |
 | managed-services checklist on real RDS and Aurora | open | |
 | 1.0.0 API freeze | open | includes the names of the 0.7.0 options (`datetime_string`, `text_format`, `uuid` values) and whether UUID methods stay experimental |
