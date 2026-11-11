@@ -7,7 +7,7 @@
 --      partitions in one DROP, and max_partitions_per_run lower than the need (error and alert, nothing created).
 --   B  daily time table written by hand with a 300-day partition and a 4-day partition: partition_gap_fill dry
 --      run, real run (one REORGANIZE per gap), no hole left, rows in the partition of their own day, second run.
-CALL tap.plan(83);
+CALL tap.plan(86);
 SET @partman_quiet = 1;
 
 -- ---------------------------------------------------------------------------------------------------------
@@ -100,6 +100,12 @@ CALL tap.query_is('SELECT message FROM partman.part_log WHERE action = ''premake
                   'premake alert, exact text');
 CALL tap.log_count_is('t.items', 'premake', 'alert', 1, 'one alert');
 CALL tap.log_count_is('t.items', 'premake', 'ok', 1, 'no new premake statement');
+-- retention 205000 measured from 900000 would remove p500000 .. p694000: it is skipped with the premake
+CALL tap.query_is('SELECT message FROM partman.part_log WHERE action = ''retention'' AND status = ''alert''',
+                  'skipped: MAX(id) = 900000 is more than max_partitions_per_run (100) partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.',
+                  'retention alert, exact text');
+CALL tap.log_count_is('t.items', 'retention', 'ok', 1, 'no new DROP PARTITION');
+CALL tap.has_partition('t', 'items', 'p500000', 'the oldest partition is still there');
 CALL tap.log_count_is('t.items', 'check_pmax', 'alert', 2, 'the row in pmax was reported by both runs with a row there');
 CALL tap.partition_rows_is('t', 'items', 'pmax', 1, 'id 900000 still in pmax');
 

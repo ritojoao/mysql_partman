@@ -11,6 +11,8 @@ installs straight over 0.8.0. The routine count stays 69.
 - Fixed: `run_analyze`, `undo_partition`, `create_partition_time`/`create_partition_id` and `check_unique` restore the caller's `lock_wait_timeout` / `group_concat_max_len` when a statement fails.
 - Fixed: a configuration row that disappears during a maintenance run is logged as an error for that table instead of ending the whole run.
 - Fixed: retention (`run_maintenance`, `drop_partition_time`/`drop_partition_id`) and `partition_gap_fill` held their partition lists in 64 KB variables, so one run that dropped more than about 1900 partitions, or one gap of more than about 850, failed with a data too long error. The lists and the dry-run `statement` column are now `LONGTEXT`.
+- Changed: on an `id` table, a maintenance run that refuses premake because `MAX(control)` is more than `max_partitions_per_run` partitions ahead now also skips retention and logs a `retention` alert. Retention is measured from that same value, so one bad high id used to drop every partition older than it minus `retention`.
+- Scale test `test-scale-id-and-gap-fill`: `create_partition_id` over 700 partitions, id retention dropping 500 in one statement, the guard above, and `partition_gap_fill` splitting a 300-day partition.
 - Scale tests: `test-scale-many-partitions` (one table with 1000 partitions) and `test-scale-long-lists` (2259 partitions, 2253 dropped by one retention run).
 - `examples/`: five runnable scripts (daily time series, id ranges, adopting an existing table, retention and archive, monitoring queries), run by `tests/shell/test-examples.sh`.
 - docs: the reference, usage, how-to and FAQ were checked against the code; missing options, `version()`, `range_columns_text` and wrong signatures corrected.
