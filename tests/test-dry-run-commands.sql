@@ -1,8 +1,8 @@
--- The command lines of create_partition with dry_run: _shell_quote (POSIX single quotes), _gh_ost_cmd and
--- _pt_osc_cmd are tested as functions (the dry-run result set cannot be read from TAP; the shell test
+-- The command lines of create_partition with dry_run: _shell_quote (POSIX single quotes), _gh_ost_cmd,
+-- _pt_osc_cmd and _spirit_cmd are tested as functions (the dry-run result set cannot be read from TAP; the shell test
 -- tests/shell/test-dry-run-commands.sh reads the real result set). Expected values with a quote, a backslash
 -- or a newline are written as HEX or with CHAR(39) to avoid escape counting.
-CALL tap.plan(18);
+CALL tap.plan(23);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tdc;
@@ -36,6 +36,16 @@ CALL tap.query_is('SELECT partman._pt_osc_cmd(''my db'', ''my t'', ''X'')',
 CALL tap.query_is('SELECT partman._pt_osc_cmd(''tdr'', ''a,b'', ''X'') IS NULL', '1', 'pt-osc: comma in table gives NULL');
 CALL tap.query_is('SELECT partman._pt_osc_cmd(''a,b'', ''t'', ''X'') IS NULL', '1', 'pt-osc: comma in schema gives NULL');
 CALL tap.query_is('SELECT partman._pt_osc_cmd(NULL, ''t'', ''X'') IS NULL', '1', 'pt-osc: NULL schema gives NULL');
+
+-- _spirit_cmd (the MariaDB branch is in create_partition, tested by the shell test)
+CALL tap.query_is('SELECT partman._spirit_cmd(''tdr'', ''t'', ''PARTITION BY HASH(`id`) PARTITIONS 4'')',
+                  'spirit --host=''<host:port>'' --username=''<user>'' --password=''<password>'' --database=''tdr'' --table=''t'' --alter=''PARTITION BY HASH(`id`) PARTITIONS 4''', 'spirit: plain names');
+CALL tap.query_is('SELECT HEX(partman._spirit_cmd(CONCAT(''o'', CHAR(39), ''q''), ''my t'', ''X''))',
+                  HEX(CONCAT('spirit --host=''<host:port>'' --username=''<user>'' --password=''<password>'' --database=', CHAR(39), 'o', CHAR(39), CHAR(92), CHAR(39), CHAR(39), 'q', CHAR(39), ' --table=', CHAR(39), 'my t', CHAR(39), ' --alter=', CHAR(39), 'X', CHAR(39))),
+                  'spirit: quote in schema, space in table');
+CALL tap.query_is('SELECT partman._spirit_cmd(''tdr'', ''t'', NULL) IS NULL', '1', 'spirit: NULL clause gives NULL');
+CALL tap.query_is('SELECT partman._spirit_cmd(NULL, ''t'', ''X'') IS NULL', '1', 'spirit: NULL schema gives NULL');
+CALL tap.query_is('SELECT partman._spirit_cmd(''tdr'', ''a,b'', ''X'') LIKE ''%--table=''''a,b'''' %''', '1', 'spirit: a comma in the name is kept');
 
 -- end to end: names that need quoting
 CREATE TABLE tdc.`my t` (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));

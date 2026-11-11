@@ -117,7 +117,7 @@ CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offse
 | `allow_copy` | both | `true`: partition a table that has rows with one blocking `ALTER TABLE`; the partitions cover the existing rows (see [docs/migrate_to_partman.md](migrate_to_partman.md)) |
 | `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
 | `maintenance_order` | both | integer or `null` |
-| `dry_run` | both | `true` (a JSON boolean): validate and return the `ALTER` and the gh-ost and pt-online-schema-change command lines; change nothing |
+| `dry_run` | both | `true` (a JSON boolean): validate and return the `ALTER` and the gh-ost, pt-online-schema-change and spirit (MySQL only) command lines; change nothing |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | both | HASH or KEY subpartitions, all three or none: `"hash"` or `"key"`, an expression or column list, 1 to 1024 |
 | `partition_data_directory` | both | `DATA DIRECTORY` of the partitions created from then on |
 | `datetime_string` | `time` | `DATE_FORMAT` pattern (`%Y %m %d %H %i %s` and `_`) for the date part of partition names |

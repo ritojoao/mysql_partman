@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# create_partition with dry_run: the gh_ost and pt_osc columns of the real result set are single-quoted for
+# create_partition with dry_run: the gh_ost, pt_osc and spirit columns of the real result set are single-quoted for
 # a POSIX shell. Plain names, a round trip through the shell parser with a quote and a space in the names,
 # and a comma in the table name (no pt_osc line, a note).
 # Usage: test-dry-run-commands.sh <container>   (PW in the environment)
@@ -15,7 +15,7 @@ cleanup
 # raw_row SQL: the first row, columns separated by a tab, without the client's escaping of backslash and newline.
 raw_row() { mysql_client --raw --batch --skip-column-names -e "$1" 2>&1; }
 
-tap_plan 14
+tap_plan 18
 q "CREATE DATABASE tdc2; CREATE DATABASE \`o'q\`"
 q "CREATE TABLE tdc2.t (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
 q "CREATE TABLE \`o'q\`.\`t 1\` (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
@@ -27,16 +27,19 @@ dry() {  # dry SCHEMA_TABLE_SQL_LITERAL
 
 # --- 1. plain names ------------------------------------------------------------------------------
 row=$(dry "'tdc2.t'")
-IFS=$'\t' read -r alter_sql clause gh pt note <<<"$row"
+IFS=$'\t' read -r alter_sql clause gh pt sp note <<<"$row"
 rep="'\\''"
 want_clause="${clause//\'/$rep}"
 eq "gh_ost line for plain names" "$gh" "gh-ost --database='tdc2' --table='t' --alter='${want_clause}' --execute"
 eq "pt_osc line for plain names" "$pt" "pt-online-schema-change --alter '${want_clause}' 'D=tdc2,t=t' --execute"
+sp_want="spirit --host='<host:port>' --username='<user>' --password='<password>' --database='tdc2' --table='t' --alter='${want_clause}'"
+is_mariadb && sp_want="NULL"
+eq "spirit line for plain names (NULL on MariaDB)" "$sp" "$sp_want"
 eq "no note for plain names" "$note" "NULL"
 
 # --- 2. round trip through the shell parser -------------------------------------------------------
 row=$(dry "'\`o''q\`.\`t 1\`'")
-IFS=$'\t' read -r alter_sql clause gh pt note <<<"$row"
+IFS=$'\t' read -r alter_sql clause gh pt sp note <<<"$row"
 [[ -n "$gh" && "$gh" != ERROR* ]] || fail "dry run on o'q.t 1" "$row"
 parsed=$(eval "set -- $gh; printf '%s\n' \"\$#\" \"\$1\" \"\$2\" \"\$3\" \"\$4\" \"\$5\"")
 mapfile -t g <<<"$parsed"
@@ -52,9 +55,15 @@ eq "pt_osc: command, --alter and --execute" "${p[1]} ${p[2]} ${p[5]}" "pt-online
 eq "pt_osc: alter is the clause" "${p[3]}" "$clause"
 eq "pt_osc: DSN with a quote and a space" "${p[4]}" "D=o'q,t=t 1"
 
+parsed=$(eval "set -- ${sp//NULL/x}; printf '%s\n' \"\$#\" \"\$5\" \"\$6\" \"\$7\"")
+mapfile -t s <<<"$parsed"
+eq_mysql "spirit: seven words" "${s[0]}" "7" "spirit needs MySQL 8.0+"
+eq_mysql "spirit: database and table" "${s[1]} ${s[2]}" "--database=o'q --table=t 1" "spirit needs MySQL 8.0+"
+eq_mysql "spirit: alter is the clause" "${s[3]}" "--alter=${clause}" "spirit needs MySQL 8.0+"
+
 # --- 3. comma in the table name -------------------------------------------------------------------
 row=$(dry "'tdc2.\`a,b\`'")
-IFS=$'\t' read -r alter_sql clause gh pt note <<<"$row"
+IFS=$'\t' read -r alter_sql clause gh pt sp note <<<"$row"
 eq "comma in a table name: pt_osc is NULL" "$pt" "NULL"
 [[ "$note" == *comma* ]] && pass "comma in a table name: note mentions the comma" || fail "comma in a table name: note mentions the comma" "note: $note"
 

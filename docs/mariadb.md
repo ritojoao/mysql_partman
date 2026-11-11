@@ -112,7 +112,7 @@ There is one install file. Where a server lacks something, the code branches at 
 - `_bounds`: `information_schema_stats_expiry` (MySQL only).
 - `_run_maintenance`: `super_read_only`, `innodb_read_only` and the Group Replication role (MySQL only).
 - `check_unique`: the `information_schema.STATISTICS.EXPRESSION` column (MySQL only).
-- `_create_partition`: integer display width in the epoch message (MariaDB only); refusal of `SYSTEM_TIME`
+- `_create_partition`: the `spirit` column of the `dry_run` result is NULL on MariaDB (spirit needs MySQL 8.0+); integer display width in the epoch message (MariaDB only); refusal of `SYSTEM_TIME`
   partitioning.
 
 A stored routine that names a system variable the server does not know fails at `CREATE`. Where that applies, the
