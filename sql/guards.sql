@@ -38,7 +38,8 @@ BEGIN
       'partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first';
   END IF;
   -- 0.7.0--0.8.0 changes no table: there is no layout to check for it.
-  -- 0.8.0--0.9.0 changes no table: there is no layout to check for it.
+  -- 0.8.0--0.9.0 adds columns to part_config only by that script, which skips what exists: there is no layout to
+  -- check for it (the installed routines name the new columns, so install the update script first).
 END$$
 
 DELIMITER ;

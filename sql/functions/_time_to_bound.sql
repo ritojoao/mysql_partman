@@ -21,7 +21,10 @@ CREATE FUNCTION _time_to_bound(p_t DATETIME, p_method VARCHAR(32), p_epoch VARCH
 BEGIN
   DECLARE v_u BIGINT;
   DECLARE v_x VARCHAR(16);
-  IF p_method = 'range_unix_timestamp' THEN
+  IF p_method = 'range_columns_custom' THEN
+    -- the user function time_encoder is needed, which a function cannot call: use _encode_time_by
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'partman: range_columns_custom bounds come from _encode_time_by';
+  ELSEIF p_method = 'range_unix_timestamp' THEN
     SET v_u = UNIX_TIMESTAMP(p_t);
     -- UNIX_TIMESTAMP gives 0 outside its range (1970 to 3001 on 8.0.28 and later)
     IF v_u = 0 AND p_t > CAST('1971-01-01 00:00:00' AS DATETIME) THEN

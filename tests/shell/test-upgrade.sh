@@ -245,8 +245,9 @@ eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WH
 eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
 out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 twice is harmless" || fail "update 0.8.0--0.9.0 twice is harmless" "$out"
 snapshot cols_chain_090
-eq "$VERSION layout differs from 0.8.0 only in the comment of part_log.action" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
-   UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name = 'action')")" "0"
+eq "$VERSION layout differs from 0.8.0 only in two comments and the columns time_encoder and time_decoder" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
+   UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name = 'action') AND NOT (tbl = 'part_config' AND name IN ('partition_method', 'time_encoder', 'time_decoder', 'created_at'))")" "0"
+eq "time_encoder and time_decoder sit before created_at" "$(q "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND ORDINAL_POSITION >= (SELECT ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME = 'datetime_string')")" "datetime_string,time_encoder,time_decoder,created_at"
 
 q "DROP DATABASE partman"
 out=$(sql < "$FIX5" 2>&1) && pass "fresh 0.5.0 install" || fail "fresh 0.5.0 install" "$out"

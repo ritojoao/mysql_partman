@@ -22,12 +22,14 @@ DELIMITER $$
 --                          first 12 hex digits are the milliseconds since 1970-01-01 00:00:00 UTC
 --   range_columns_text     '2026-11-10 00:00:00' and the like (with the quotes): a string in the format that
 --                          _text_format gives for the key in p_epoch (text_<format>), the session time zone
+--   range_columns_custom   NULL: the user function time_decoder is needed, which a function cannot call; procedures
+--                          use _decode_value_by (_decode_bounds for a whole table)
 -- Inverse of _time_to_bound.
 CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
 RETURN CASE
-  WHEN p_desc IS NULL OR p_desc = 'MAXVALUE' THEN NULL
+  WHEN p_desc IS NULL OR p_desc = 'MAXVALUE' OR p_method = 'range_columns_custom' THEN NULL
   WHEN p_method = 'range_unix_timestamp' THEN
     IF(p_tz IS NULL OR p_tz = @@SESSION.time_zone,
        FROM_UNIXTIME(CAST(p_desc AS SIGNED)),

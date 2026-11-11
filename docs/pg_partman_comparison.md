@@ -29,7 +29,7 @@ when it is not stated in the pg_partman documentation this page was written from
 | `show_partitions`, `show_partition_info`, `show_partition_name` | same names, plus views `partitions` and `status` | Result sets. See [Inspection](mysql_partman.md#inspection) |
 | `dump_partitioned_table_definition` | `dump_partitioned_table_definition` | See [reference](mysql_partman.md#dump_partitioned_table_definition) |
 | `datetime_string` | `datetime_string` option (0.7.0) | A `DATE_FORMAT` pattern for the date part of partition names (tokens `%Y %m %d %H %i %s` and `_`), not free text. Stored in `part_config.datetime_string` |
-| `time_encoder`, `time_decoder` | `text_format`, `epoch` and `uuid` options | Fixed set instead of user functions: `text_format` is one of `datetime`, `date`, `compact`, `iso8601`, `yyyymmdd`; `epoch` is `seconds` to `nanoseconds` on integer columns; `uuid` is `"v7"` on `BINARY(16)` or text, `"v1"` on `BINARY(16)` (from `UUID_TO_BIN(UUID(), 1)`). Arbitrary encoders are not available: MySQL stored functions cannot be passed by name nor run dynamic SQL. See [Text time columns](mysql_partman.md#text-time-columns), [Integer epoch columns](mysql_partman.md#integer-epoch-columns), [UUID](mysql_partman.md#uuid-v1-swapped-and-v7-as-text) |
+| `time_encoder`, `time_decoder` | `time_encoder` and `time_decoder` options (0.9.0), plus the `text_format`, `epoch` and `uuid` options | User functions are named as `schema.function` (integer or `CHAR`/`VARCHAR` column; one parameter, `DETERMINISTIC`, checked at create time, see [Custom encoder](mysql_partman.md#custom-encoder)). Procedures call them through dynamic SQL; the views `partitions` and `status` cannot, so `partitions` shows stored bounds and `status.premade` is 0. The fixed sets stay for columns that need no function: `text_format` is one of `datetime`, `date`, `compact`, `iso8601`, `yyyymmdd`; `epoch` is `seconds` to `nanoseconds` on integer columns; `uuid` is `"v7"` on `BINARY(16)` or text, `"v1"` on `BINARY(16)` (from `UUID_TO_BIN(UUID(), 1)`). See [Text time columns](mysql_partman.md#text-time-columns), [Integer epoch columns](mysql_partman.md#integer-epoch-columns), [UUID](mysql_partman.md#uuid-v1-swapped-and-v7-as-text) |
 | template table (`template_table`) | not available | Not needed: partitions of one MySQL table share its definition, indexes and privileges |
 | default partition | `pmax VALUES LESS THAN (MAXVALUE)` | Plays the default partition for RANGE layouts. It must stay empty: splitting it while empty is metadata-only, with rows it is a blocking copy. `check_default` counts its rows; maintenance repairs small amounts (`pmax_repair_max_rows`). Option `"pmax": false` gives a layout with no catch-all. LIST layouts have none |
 | sub-partitioning (`create_sub_parent`, `part_config_sub`) | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` options | One level, HASH or KEY only; the subpartition columns live in `part_config`. Time-in-time or time-in-id subpartitions are not available: MySQL allows only HASH/KEY subpartitions. See [Subpartitions](mysql_partman.md#subpartitions) |
@@ -61,8 +61,8 @@ pointing to it are allowed. Registration refuses such tables; the integrity chec
 
 **Stored functions cannot run dynamic SQL.** Anything that reads a user table or runs DDL is a `PROCEDURE`, and
 "return values" are result sets or `OUT` parameters. That is why `run_maintenance` and `show_partitions` are
-`CALL`ed, and why `time_encoder`/`time_decoder` function names cannot be accepted; the fixed `text_format` set
-replaces them.
+`CALL`ed. It is also why `time_encoder`/`time_decoder` are called by a procedure (`_encode_time_by`, `_decode_value_by`)
+and why the views cannot decode a custom bound.
 
 **DDL is not transactional.** Every DDL statement commits by itself, so a failed run can leave work half done.
 Each statement is logged in `part_log`, and maintenance is re-entrant: the next run finds what is missing and

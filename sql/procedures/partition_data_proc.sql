@@ -202,6 +202,9 @@ BEGIN
   IF v_undo THEN
     CALL _fail('undo_partition_proc has not finished on this table');
   END IF;
+  IF v_pm = 'range_columns_custom' AND v_method = 'stage' THEN
+    CALL _fail('option method stage is not supported with time_encoder and time_decoder');
+  END IF;
   IF v_ivl AND v_ptype = 'time' AND v_ctype NOT IN ('date', 'datetime', 'timestamp') THEN
     CALL _fail('option batch_interval needs a control column of type date, datetime or timestamp, or a table partitioned by id');
   END IF;

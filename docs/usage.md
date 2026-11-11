@@ -114,6 +114,7 @@ CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offse
 | `list` | `id` | `true`, interval `'1'` only: `LIST COLUMNS`, one partition per id, no catch-all |
 | `uuid` | `time` | `'v7'` (experimental): a `BINARY(16)` column of UUIDv7 values, bounds are the smallest UUID of each boundary instant in UTC; `'v7'` also takes a `CHAR`/`VARCHAR` of 36 or more characters, and `'v1'` a `BINARY(16)` filled by `UUID_TO_BIN(UUID(), 1)` |
 | `text_format` | `time` | `'datetime'`, `'date'`, `'compact'`, `'iso8601'` or `'yyyymmdd'`: a `CHAR`/`VARCHAR` column holds a time as fixed-width text; not with `epoch` or `uuid` |
+| `time_encoder`, `time_decoder` | `time` | (0.9.0) two functions `'schema.function'` that turn an instant into the value of an integer or `CHAR`/`VARCHAR` column and back (a ULID or snowflake id); both or neither, not with `text_format`, `epoch` or `uuid`; see [Custom encoder](mysql_partman.md#custom-encoder) |
 | `allow_copy` | both | `true`: partition a table that has rows with one blocking `ALTER TABLE`; the partitions cover the existing rows (see [docs/migrate_to_partman.md](migrate_to_partman.md)) |
 | `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
 | `maintenance_order` | both | integer or `null` |

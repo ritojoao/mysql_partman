@@ -169,6 +169,7 @@ Options:
 | `list` | false | `true` (*since 0.5.0*), id columns with interval `'1'` only: `LIST COLUMNS(col)`, one partition per id value, no catch-all; see [LIST layouts](#list-layouts). Cannot be combined with `"pmax": true` |
 | `uuid` | none | `"v7"` (*since 0.5.0, experimental*): a `BINARY(16)` column holds UUIDv7 values; see [UUIDv7](#uuidv7-experimental). `"v1"` (*since 0.7.0*) takes a `BINARY(16)` from `UUID_TO_BIN(UUID(), 1)`, and `"v7"` also takes a `CHAR`/`VARCHAR` of 36 or more characters; see [UUID v1 (swapped) and v7 as text](#uuid-v1-swapped-and-v7-as-text). Not with `epoch` or `list` |
 | `text_format` | none | `"datetime"`, `"date"`, `"compact"`, `"iso8601"` or `"yyyymmdd"` (*since 0.7.0*): a `CHAR`/`VARCHAR` column holds a time as fixed-width text; see [Text time columns](#text-time-columns). Not with `epoch` or `uuid` |
+| `time_encoder`, `time_decoder` | none | (*since 0.9.0*) two user functions, `"schema.function"`, that turn an instant into the value of an integer or `CHAR`/`VARCHAR` control column and back; see [Custom encoder](#custom-encoder). Both or neither; not with `text_format`, `epoch` or `uuid` |
 | `allow_copy` | false | true: allow partitioning a non-empty table with one blocking table copy (0.6.0) |
 | `dry_run` | false | `true` (*since 0.7.0*, a JSON boolean): validate everything, change nothing, and return the `ALTER` plus online schema change command lines; see [dry_run](#dry_run-and-online-schema-change-command-lines). A non-empty table is not refused for `allow_copy` |
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
@@ -198,6 +199,7 @@ The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
 | integer, interval `'1'`, option `"list": true` | id | `LIST COLUMNS(col)` | 0.5.0 |
 | `BINARY(16)`, option `"uuid": "v7"` | time | `RANGE COLUMNS(col)` with `BINARY` bounds | 0.5.0, experimental |
 | `CHAR(n)`/`VARCHAR(n)`, option `text_format` | time | `RANGE COLUMNS(col)` with string bounds | 0.7.0 |
+| integer or `CHAR(n)`/`VARCHAR(n)`, options `time_encoder` and `time_decoder` | time | `RANGE COLUMNS(col)` with the bounds the encoder gives | 0.9.0 |
 
 New tables get the method in the table, except that a `DATE` or `DATETIME` column is always
 `RANGE COLUMNS` and `TIMESTAMP` is always `RANGE (UNIX_TIMESTAMP(col))`.
@@ -420,8 +422,60 @@ Rules:
   longer.
 - A `CHAR`/`VARCHAR` column without the option is refused (`column type varchar is not supported`).
 - pg_partman 5 takes a `time_encoder` and a `time_decoder` function for a text control column, so any format
-  works there. MySQL stored functions cannot be passed by name and cannot run dynamic SQL, so mysql_partman
-  offers this fixed set of formats instead.
+  works there. mysql_partman has the same for any control column since 0.9.0, see [Custom encoder](#custom-encoder);
+  this fixed set of formats needs no function.
+
+### Custom encoder
+
+*Since 0.9.0.* `{"time_encoder": "schema.function", "time_decoder": "schema.function"}` partitions by time a column
+whose value is built from a time by your own function: a ULID, a snowflake id, a sortable key. `partition_type` is
+`time`, `partition_method` is `range_columns_custom`, the layout is `RANGE COLUMNS(col)` and the bound of a
+partition is what the encoder returns for its upper boundary (quoted for a `CHAR`/`VARCHAR` column, a plain integer
+for an integer column). The names are stored in `part_config.time_encoder` and `part_config.time_decoder`.
+
+- The encoder takes one instant (`DATETIME`, in UTC, whole seconds) and returns the control value of the first row
+  that can belong to that instant. The decoder takes a control value and returns the instant it was built from;
+  fractions of a second are cut. Both must be stored functions, `DETERMINISTIC`, with exactly one parameter, and
+  must not return NULL.
+- Both are checked at create time, with `partman: ...` errors: the pair is given together (`go together`); each name
+  is `schema.function` of plain identifier characters (`must be schema.function`); each exists as a function (`is not
+  a function`), is `DETERMINISTIC` (`must be DETERMINISTIC`) and takes one parameter (`must take one parameter`); the
+  encoder returns an integer or, for text, 1 to 38 characters from `0-9 A-Z a-z _ . : -`; on five fixed instants from
+  2000 to 2038 the bounds are strictly increasing (`not increasing`) and the decoder gives back the instant that was
+  encoded (`round trip failed`). The text order is compared byte by byte, so a column with a case-insensitive
+  collation must not rely on letter case.
+- An already partitioned table is adopted only when every bound but `MAXVALUE` decodes and encodes back to the same
+  text (`does not match time_encoder`), so the dump of the table can re-create it.
+- Maintenance, retention and `partition_data_proc` decode and encode through the functions (`_encode_time`,
+  `_decode_value`, `_decode_bounds`). "Now" is UTC. `dump_partitioned_table_definition` writes both options.
+- The views cannot call a function by name: `partitions` shows the bounds as stored (without quotes) and
+  `status.premade` is 0.
+- Refused: adopting a table that has subpartitions (`cannot be adopted with options time_encoder and time_decoder`) and
+  `partition_data_proc` with `"method": "stage"`.
+- Untested with this method: new tables with subpartition options, and the other procedures that still call the built-in conversion
+  functions directly. A function that reads tables or has side effects is the caller's risk (it is called once per
+  partition per maintenance run, through dynamic SQL).
+- The functions are called with the privileges of the routine owner; keep them in a schema the maintenance account
+  can read (`EXECUTE`).
+
+Example, a snowflake-style `BIGINT` (seconds since 2020-01-01 in the high bits):
+
+```sql
+CREATE FUNCTION app.snow_enc(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
+  RETURN TIMESTAMPDIFF(SECOND, '2020-01-01 00:00:00', p_t) * 4194304;
+CREATE FUNCTION app.snow_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
+  RETURN TIMESTAMPADD(SECOND, p_v DIV 4194304, '2020-01-01 00:00:00');
+
+CREATE TABLE app.events (id BIGINT NOT NULL, payload JSON, PRIMARY KEY (id));
+CALL partman.create_partition('app.events', 'id', '1 day',
+  '{"time_encoder": "app.snow_enc", "time_decoder": "app.snow_dec", "retention": "30 day"}');
+```
+
+A ULID-like sortable text works the same way: encode the Unix time as 8 characters of base 36 with
+`LPAD(CONV(TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', p_t), 10, 36), 8, '0')` and decode with
+`TIMESTAMPADD(SECOND, CAST(CONV(p_v, 36, 10) AS UNSIGNED), '1970-01-01 00:00:00')` on a `VARCHAR(12)` column; digits
+sort before upper case letters in a binary collation, so the text order is the time order. Test:
+`tests/test-custom-encoder.sql`.
 
 ### Subpartitions
 
@@ -1031,7 +1085,7 @@ One row per managed table.
 | `control_column` | VARCHAR(64) | | 0.1.0 | |
 | `control_type` | VARCHAR(64) | | 0.1.0 | `DATA_TYPE` of the column at registration (`datetime`, `timestamp`, `bigint`) |
 | `partition_type` | ENUM('time','id') | | 0.1.0 | |
-| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `range_columns_text`, `list_columns` |
+| `partition_method` | VARCHAR(32) | `range_columns` | 0.5.0 | `range_columns`, `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`, `range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `range_columns_text`, `range_columns_custom`, `list_columns` |
 | `partition_interval` | VARCHAR(32) | | 0.1.0 | normalized: `'1 day'`, `'1000000'` |
 | `epoch` | VARCHAR(16) | `none` | 0.5.0 | `none`, `seconds`, `milliseconds`, `microseconds`, `nanoseconds`; not `none` only with `range_int_epoch`. With `range_columns_text` it holds `text_<format>` (`text_datetime`, `text_date`, ...) |
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
@@ -1057,6 +1111,8 @@ One row per managed table.
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | VARCHAR(8), VARCHAR(255), INT UNSIGNED | NULL | 0.7.0 | subpartitioning; see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | VARCHAR(255) | NULL | 0.7.0 | `DATA DIRECTORY` of new partitions |
 | `datetime_string` | VARCHAR(32) | NULL | 0.7.0 | `DATE_FORMAT` pattern for time partition names; NULL = default per interval |
+| `time_encoder` | VARCHAR(140) | NULL | 0.9.0 | `schema.function`: instant to bound text (`range_columns_custom`); NULL = built-in |
+| `time_decoder` | VARCHAR(140) | NULL | 0.9.0 | `schema.function`: bound text to instant (`range_columns_custom`); NULL = built-in |
 | `undo_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_position` | JSON | NULL | 0.6.0 | `partition_data_proc`: source or staging table and last copied key, for resume |

@@ -55,6 +55,8 @@ main: BEGIN
   DECLARE v_dts VARCHAR(32);
   DECLARE v_tf VARCHAR(16);
   DECLARE v_tw, v_tlen BIGINT;
+  DECLARE v_enc, v_dec VARCHAR(140);
+  DECLARE v_b_lo, v_b_hi VARCHAR(40);
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
@@ -132,6 +134,34 @@ main: BEGIN
   IF v_tf IS NOT NULL AND v_uuid IS NOT NULL THEN
     CALL _fail('options text_format, epoch and uuid are exclusive');
   END IF;
+  -- Options time_encoder and time_decoder: user functions 'schema.function' that map an instant to a bound and back
+  -- (method range_columns_custom). They go together and are checked by _check_time_codec once the type is known.
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.time_encoder') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.time_encoder'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' THEN
+      SET v_enc = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option time_encoder must be a string schema.function');
+    END IF;
+  END IF;
+  IF p_options IS NOT NULL AND JSON_TYPE(p_options) = 'OBJECT' AND JSON_CONTAINS_PATH(p_options, 'one', '$.time_decoder') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.time_decoder'), v_jt = JSON_TYPE(v_val);
+    IF v_jt = 'STRING' THEN
+      SET v_dec = JSON_UNQUOTE(v_val);
+    ELSEIF v_jt <> 'NULL' THEN
+      CALL _fail('option time_decoder must be a string schema.function');
+    END IF;
+  END IF;
+  IF (v_enc IS NULL) <> (v_dec IS NULL) THEN
+    CALL _fail('options time_encoder and time_decoder go together');
+  END IF;
+  IF v_enc IS NOT NULL AND (v_epoch <> 'none' OR v_tf IS NOT NULL OR v_uuid IS NOT NULL) THEN
+    CALL _fail('options time_encoder, text_format, epoch and uuid are exclusive');
+  END IF;
+  IF v_enc IS NOT NULL AND v_ctype NOT IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'char', 'varchar') THEN
+    CALL _fail(CONCAT('option time_encoder needs an integer or CHAR/VARCHAR column, ', p_column, ' is ', v_ctype));
+  END IF;
+
   IF v_uuid IS NOT NULL AND v_ctype IN ('char', 'varchar') THEN
     -- text layout: only v7, in lowercase canonical form (36 characters), on a case-insensitive collation
     IF v_uuid = 'v1' THEN
@@ -152,7 +182,11 @@ main: BEGIN
   END IF;
 
   -- The partition type follows from the column type.
-  IF v_uuid IS NOT NULL THEN
+  IF v_enc IS NOT NULL THEN
+    -- plain RANGE COLUMNS on the value the user function gives; bounds are the encoder of the boundary instant (UTC)
+    CALL _check_time_codec(v_enc, v_dec, v_ctype);
+    SET v_type = 'time', v_pm = 'range_columns_custom';
+  ELSEIF v_uuid IS NOT NULL THEN
     -- experimental: bounds are the smallest UUID of the boundary instant, in UTC
     SET v_type = 'time',
         v_pm = IF(v_ctype IN ('char', 'varchar'), 'range_columns_uuid7_text',
@@ -233,7 +267,7 @@ main: BEGIN
     SET v_keys = JSON_KEYS(p_options), v_nk = JSON_LENGTH(v_keys), v_i = 0;
     WHILE v_i < v_nk DO
       SET v_key = JSON_UNQUOTE(JSON_EXTRACT(v_keys, CONCAT('$[', v_i, ']')));
-      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'dry_run', 'epoch','uuid', 'text_format', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
+      IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'dry_run', 'epoch','uuid', 'text_format', 'time_encoder', 'time_decoder', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
                            'partition_data_directory', 'datetime_string') THEN
@@ -509,8 +543,9 @@ main: BEGIN
         CALL _fail('rows do not look like UUIDv7 text: the version digit 7 is expected at position 15');
       END IF;
       IF v_type = 'time' THEN
-        SET v_min_t = _value_to_time(CAST(@partman_min AS CHAR), v_pm, v_epoch),
-            v_max_t = _value_to_time(CAST(@partman_max AS CHAR), v_pm, v_epoch);
+        -- through the procedure: a custom decoder is a user function, which only dynamic SQL can call
+        CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_min AS CHAR), v_min_t);
+        CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_max AS CHAR), v_max_t);
       ELSE
         SET v_min_i = CAST(@partman_min AS SIGNED), v_max_i = CAST(@partman_max AS SIGNED);
       END IF;
@@ -541,9 +576,12 @@ main: BEGIN
         END IF;
         -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
         -- in a TIMESTAMP zone): no partition is made for it
-        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+        -- (CALL, not the function: a custom encoder is a user function, which only dynamic SQL can call)
+        CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_lo, v_b_lo);
+        CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_hi, v_b_hi);
+        IF v_b_lo <> v_b_hi THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
-                              ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              ' VALUES LESS THAN (', v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
         END IF;
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
@@ -573,11 +611,11 @@ main: BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory, datetime_string)
+                             partition_data_directory, datetime_string, time_encoder, time_decoder)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd, v_dts);
+            v_sm, v_sx, v_sn, v_dd, v_dts, v_enc, v_dec);
     SET v_id = LAST_INSERT_ID();
     SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
@@ -709,6 +747,9 @@ main: BEGIN
     IF v_pm = 'list_columns' THEN
       SET v_haspmax = 0;
     END IF;
+    IF v_pm = 'range_columns_custom' AND v_sn IS NOT NULL THEN
+      CALL _fail('a table with subpartitions cannot be adopted with options time_encoder and time_decoder');
+    END IF;
 
     SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
@@ -790,12 +831,25 @@ main: BEGIN
                              retention, retention_keep_table, retention_keep_index, retention_schema,
                              automatic_maintenance, maintenance_order,
                              sub_partition_method, sub_partition_expr, sub_partitions,
-                             partition_data_directory, datetime_string)
+                             partition_data_directory, datetime_string, time_encoder, time_decoder)
     VALUES (v_schema, v_table, v_col, v_ctype, v_type, v_pm, v_epoch, v_haspmax, v_tz,
             v_norm, v_offset, LOWER(v_trunc), v_premake, v_infinite,
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
-            v_sm, v_sx, v_sn, v_dd, v_dts);
+            v_sm, v_sx, v_sn, v_dd, v_dts, v_enc, v_dec);
     SET v_id = LAST_INSERT_ID();
+    IF v_pm = 'range_columns_custom' THEN
+      -- every existing bound must be one the encoder gives (so the dump of the table can re-create it). The check
+      -- needs the configuration row, so a failure takes the row out again before it goes on.
+      BEGIN
+        DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        BEGIN
+          DELETE FROM part_config WHERE id = v_id;
+          SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+          RESIGNAL;
+        END;
+        CALL _check_custom_bounds(v_id);
+      END;
+    END IF;
     IF v_dry THEN
       CALL _log(v_id, 'create_parent', 'dry_run', NULL, 'table would be adopted; no ALTER needed');
       DELETE FROM part_config WHERE id = v_id;

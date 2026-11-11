@@ -5,6 +5,8 @@
 -- lower_bound is NULL for the first partition, upper_bound is NULL for pmax. Same columns as show_partitions
 -- without is_current, which needs the data (a view cannot read it). Row and byte figures are the estimates
 -- of information_schema; with subpartitions they are the sums over the subpartitions of the partition.
+-- A custom encoder table (range_columns_custom) shows the bounds as stored, without quotes: a view cannot call the
+-- user function time_decoder (show_partitions and the other procedures decode them).
 -- A LIST layout (one id per partition): lower_bound is the value and upper_bound the
 -- value + 1.
 CREATE OR REPLACE VIEW partitions AS
@@ -17,7 +19,7 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
                p.PARTITION_ORDINAL_POSITION AS `position`,
                p.PARTITION_NAME AS partition_name,
                CASE WHEN MAX(p.PARTITION_DESCRIPTION) = 'MAXVALUE' THEN NULL
-                    WHEN c.partition_type = 'time' AND c.partition_method <> 'range_columns'
+                    WHEN c.partition_type = 'time' AND c.partition_method NOT IN ('range_columns', 'range_columns_custom')
                       THEN DATE_FORMAT(_bound_to_time(MAX(p.PARTITION_DESCRIPTION), c.partition_method, c.epoch, c.time_zone),
                                        '%Y-%m-%d %H:%i:%s')
                     ELSE TRIM(BOTH '''' FROM MAX(p.PARTITION_DESCRIPTION)) END AS upper_txt,
