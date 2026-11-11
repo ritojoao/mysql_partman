@@ -16,6 +16,10 @@ installs straight over 0.8.0. The routine count stays 69.
   was accepted and then ignored) and a key containing a comma is refused.
 - tests: six `test-cov-*.sql` files (185 assertions) for the interval grammar, the option helpers, the calendar
   functions, grid and partition names, the plain helpers, `_exec` and `_log`.
+- CI: MariaDB 10.11 and 11.4 are in the required matrix; the whole suite passes on both.
+- `tests/test-api-surface.sql` pins the public routines, their parameters, the views and the columns of the
+  configuration tables; `docs/api_stability.md` states what is public and how it may change.
+- docs: `docs/mariadb.md` is now the MariaDB support document (known differences, what the suite skips).
 - tests: `test-partition-data-names.sql` (stage drain with the same table name in two schemas, dotted and 64-character names), `test-handler-paths.sql`.
 
 ## 0.8.0

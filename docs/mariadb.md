@@ -12,8 +12,8 @@ Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
   passing assertions and 0 failures. The difference is assertions that are skipped on MariaDB (see "What the suite
   skips on MariaDB").
 
-In `.github/workflows/test.yml` the MariaDB jobs still have `continue-on-error: true`, so a MariaDB failure does not
-fail the build. The MySQL jobs do.
+In `.github/workflows/test.yml` the MariaDB images are in the same matrix as the MySQL images: a failure on any of
+them fails the build.
 
 ## Install
 
