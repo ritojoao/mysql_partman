@@ -209,6 +209,8 @@ File names mirror pg_partman where the case is the same.
 | `test-instant-column.sql` | EXCHANGE refused, alert logged | M2 |
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | M1 |
 | `shell/test-examples.sh` | every script under `examples/` runs without error and cleans up | 0.9.0 |
+| `shell/test-docs-log-reference.sh` (4) | static: every action passed to `_log` or `_exec` in `sql/procedures/` is in `docs/log_and_errors.md`, and no action listed there is gone | 0.9.0 |
+| `shell/test-docs-reference-complete.sh` (8) | static, no database: `docs/mysql_partman.md` names every public routine, `part_config` and `part_log` column, setting key, view and option key found in `sql/`, and documents no routine that is gone | 0.9.0 |
 | `shell/test-long-trx.sh` | pre-check skips the table | M2 |
 | `shell/test-concurrent-run.sh` | second run skips | M1 |
 | `shell/test-concurrent-data.sh` (9) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released | M5, done |
@@ -220,6 +222,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
 | `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
 | `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
+| `test-scale-retention-archive.sql` (70) | `retention_keep_table = 1` at volume: 150 partitions from one `REORGANIZE`, 120 archived in one run (table, row and log counts), `retention_keep_index = 0`, `retention_schema`, pre-existing archive tables (empty, with rows, after an interrupted `EXCHANGE`) with the run going on after the refused one, dry run of `drop_partition_time`, a second full run that changes nothing | 0.9.0 |
 | `test-analyze.sql` | ANALYZE of the previous current partition, setting, column and argument precedence | M2 |
 | `shell/test-event-scheduler.sh` | the event fires every second and maintains, with `analyze` on: the analyze row has a run id and names yesterday's partition; schedule restored | M2 / M3 |
 | `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
@@ -267,6 +270,7 @@ File names mirror pg_partman where the case is the same.
 | `test-cov-grid-and-names.sql` (20) | `_time_floor` grid per unit, `_time_name` patterns, `_time_literal` | 0.9.0 |
 | `test-cov-plain-helpers.sql` (40) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval` | 0.9.0 |
 | `test-cov-exec-log.sql` (28) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, run id, clock | 0.9.0 |
+| `test-scale-id-and-gap-fill.sql` (86) | volume on the id side and in `partition_gap_fill`: `create_partition_id` for 700 partitions (two statements), rows at the edges, maintenance after a high id, id retention dropping 500 partitions, `max_partitions_per_run` error and alert, id retention skipped with it; a 300-day and a 4-day partition split by `partition_gap_fill` (dry run, real run, no hole left, second run) | 0.9.0 |
 | `test-upgrade.sql` + `shell/test-upgrade.sh` | install each released version, apply updates, compare schema with a fresh install | M1 onward |
 
 Every new feature lands with its test file in the same change, and a bug fix

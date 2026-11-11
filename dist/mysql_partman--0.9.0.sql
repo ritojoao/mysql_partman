@@ -2373,7 +2373,13 @@ proc: BEGIN
   END IF;
 
   -- Retention: expired partitions, never the last one before pmax.
-  IF v_retention IS NOT NULL AND v_retention <> '' THEN
+  -- Id tables measure retention from MAX(control column). When premake has just refused that same value as
+  -- too far ahead, it may be a bad row: nothing is removed on its account.
+  IF v_retention IS NOT NULL AND v_retention <> '' AND v_too_many AND v_ptype <> 'time' THEN
+    CALL _log(p_id, 'retention', 'alert', NULL,
+              CONCAT('skipped: MAX(', v_col, ') = ', v_i_max, ' is more than max_partitions_per_run (', v_maxrun,
+                     ') partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.'));
+  ELSEIF v_retention IS NOT NULL AND v_retention <> '' THEN
     CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_dry_run, v_rfail);
     IF v_rfail THEN
       SET v_failed = TRUE;
