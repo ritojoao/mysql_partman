@@ -11,10 +11,10 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.8.0.sql
+mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-Upgrading from 0.7.0: no table changes; install the file over the old one (`updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder).
+Upgrading from 0.8.0: no table changes; install the file over the old one (`updates/mysql_partman--0.8.0--0.9.0.sql` is a placeholder).
 
 Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 

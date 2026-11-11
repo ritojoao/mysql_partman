@@ -1717,6 +1717,7 @@ proc: BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
   END;
@@ -2392,6 +2393,12 @@ BEGIN
     RESIGNAL;
   END;
 
+  -- A row that vanished since the caller listed it (config_cleanup, undo_partition) is an error of this table.
+  -- Without this test the SELECT ... INTO below raises NOT FOUND, which the cursor handler of _run_maintenance
+  -- reads as the end of its loop: the tables after this one would not run.
+  IF NOT EXISTS (SELECT 1 FROM part_config WHERE id = p_id) THEN
+    CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
+  END IF;
   SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = p_id;
   IF v_pd OR v_undo THEN
     CALL _log(p_id, 'maintenance', 'skipped', NULL,
@@ -3159,6 +3166,12 @@ CREATE PROCEDURE check_unique(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  -- a failed statement must not leave the caller's session with the raised group_concat_max_len
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION group_concat_max_len = v_old_gcml;
+    RESIGNAL;
+  END;
 
   IF p_table IS NOT NULL AND v_one IS NULL THEN
     CALL _fail(CONCAT('not managed: ', p_table));
@@ -4128,6 +4141,12 @@ BEGIN
      WHERE p_table IS NULL OR id = v_one
      ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+  -- a statement that fails (a part_log insert refused, a killed sleep) must not leave the table's lock_wait_timeout
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    RESIGNAL;
+  END;
 
   SET v_one = _config_id(p_table);
   IF p_table IS NOT NULL AND v_one IS NULL THEN
@@ -4414,6 +4433,12 @@ BEGIN
   DECLARE v_lwt, v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_ok BOOL;
   DECLARE v_msg TEXT;
+  -- a statement that fails (a part_log insert refused) must not leave the table's lock_wait_timeout
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));

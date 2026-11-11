@@ -173,7 +173,7 @@ File names mirror pg_partman where the case is the same.
 | `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` (25) | M5, done |
 | `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` (34) | M5, done |
 | `test-partition-data-stage.sql` (80) | `partition_data_proc` `method` `stage`: time and id partitions, stop and resume in phase out and in phase in, position JSON, other method and other staging table refused on resume, existing and custom staging table, triggers refused unless `allow_triggers`, composite key, duplicate key on copy back, refusals, uuid7 binary key refused | 0.8.0 |
-| `test-partition-data-names.sql` (30) | `partition_data_proc` `method` `stage` with awkward names: the same table name in two schemas drained side by side, a table name with a dot, a 64-character table name (staging name cut to 64), ordinary name keeps `<table>_pmax_stage` | 0.8.0 |
+| `test-partition-data-names.sql` (30) | `partition_data_proc` `method` `stage` with awkward names: the same table name in two schemas drained side by side, a table name with a dot, a 64-character table name (staging name cut to 64), ordinary name keeps `<table>_pmax_stage` | 0.9.0 |
 | `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |
 | `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
 | resume after interruption | `test-partition-data-resume.sql` (38) | M5, done |
@@ -228,7 +228,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-view-privileges.sh` (18) | an account with `SELECT` on `partitions` and `status` only: it reads both, sees the name of managed tables but no partitions (control: with `SELECT` on the table they show), cannot read `part_config` or `part_log`, cannot call `create_parent`, `run_maintenance` or `drop_partition_time`; account removed | 0.7.0 |
 | `test-datetime-string.sql` (15) | `datetime_string`: day, month and hour names, default unchanged, five refusals, maintenance, `show_partition_name`, dump, `part_config` | 0.7.0 |
 | `test-odd-identifiers.sql` (96) | hostile but legal identifiers (quote, backslash, `LIKE` wildcards, reserved words, 64 characters, digit and `$`, accents, space, dots, backticks, a colliding pair) through `create_partition`, `run_maintenance`, retention, the `status` view and `undo_partition` | 0.7.0 |
-| `test-handler-paths.sql` (9) | `lock_wait_timeout` of the caller restored when logging fails inside `run_analyze` (one table and all), `undo_partition` and `create_partition_time` (trigger on `part_log`) | 0.8.0 |
+| `test-handler-paths.sql` (9) | `lock_wait_timeout` of the caller restored when logging fails inside `run_analyze` (one table and all), `undo_partition` and `create_partition_time` (trigger on `part_log`) | 0.9.0 |
 | `test-split-name.sql` (50) | `_split_name`: plain, quoted and mixed forms, dots and doubled backticks inside quoted names, refusals, parameter lengths | 0.7.0 |
 | `test-subpart-text-uuid.sql` (28) | HASH subpartitions on the text, UUID v7 and v1 binary, and UUID v7 text layouts: creation, subpartition count per partition, premake, retention | 0.7.0 |
 | `shell/test-upgrade-functional.sh` (195) | managed tables still work after the update chain from fixtures 0.2.0 to 0.8.0: config rows, premake, retention, views, `part_log`, row counts | 0.7.0 |

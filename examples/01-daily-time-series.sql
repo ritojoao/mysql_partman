@@ -1,6 +1,6 @@
 -- 01-daily-time-series.sql
 -- Daily partitions on a DATETIME column: create_parent, premake, maintenance, retention.
--- Needs: mysql_partman installed (dist/mysql_partman--0.8.0.sql), a user with the privileges to create schemas.
+-- Needs: mysql_partman installed (dist/mysql_partman--0.9.0.sql), a user with the privileges to create schemas.
 -- Run:   mysql < examples/01-daily-time-series.sql
 -- Creates schema partman_example_1 and drops it (and its config rows) at the end.
 
