@@ -876,7 +876,7 @@ Newest first is a property of the primary key, so it holds when the key grows wi
 time (an auto-increment id or a key that starts with the control column).
 
 An unknown option is refused (`partman: unknown option ...`). Asynchronous replica lag is not
-visible from the source in SQL, so it is not checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
+visible from the source in SQL: a watcher sets the external throttle flag instead (see [throttle_set](#throttle_set-throttle_clear-throttle_status)), and the run pauses while it is on.
 `max_threads_running` and `max_history_length` pause on the load of the source server only; `max_applier_queue`
 sees the replicas only under Group Replication.
 

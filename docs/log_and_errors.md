@@ -355,7 +355,7 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 `partition_data_async_run` and the event raise nothing: an error of a job is stored in `part_async_queue.message` and the
 job becomes `failed`. `not managed: <table>` (see above), `options must be a JSON object` and `unknown option <key>` are
 raised as for `partition_data_proc`; the option value messages of `partition_data_proc` (`option batch_size must be an
-integer ...`, `option method must be ...`, `option max_wait needs ...`) are raised by `partition_data_async` when the job
+integer ...`, `option method must be ...`) are raised by `partition_data_async` when the job
 is queued.
 
 | routine | message | cause | what to do |
@@ -409,7 +409,7 @@ is queued.
 updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for four columns, in this order. The
 first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
 (`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`). The step
-0.7.0 to 0.8.0 changes no table, and 0.8.0 to 0.9.0 only adds `part_async_queue`, which the install file creates itself, so nothing is checked for them. Apply the script, then
+0.7.0 to 0.8.0 changes no table, and 0.8.0 to 0.9.0 adds the tables `part_async_queue` and `part_throttle`, the setting `test_hooks` and the index `ix_config_run`, all of which the install file creates itself, so nothing is checked for them. Apply the script, then
 install again. See [upgrading.md](upgrading.md).
 
 ### Internal
