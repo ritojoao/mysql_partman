@@ -173,6 +173,7 @@ File names mirror pg_partman where the case is the same.
 | `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` (25) | M5, done |
 | `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` (34) | M5, done |
 | `test-partition-data-stage.sql` (80) | `partition_data_proc` `method` `stage`: time and id partitions, stop and resume in phase out and in phase in, position JSON, other method and other staging table refused on resume, existing and custom staging table, triggers refused unless `allow_triggers`, composite key, duplicate key on copy back, refusals, uuid7 binary key refused | 0.8.0 |
+| `test-partition-data-names.sql` (30) | `partition_data_proc` `method` `stage` with awkward names: the same table name in two schemas drained side by side, a table name with a dot, a 64-character table name (staging name cut to 64), ordinary name keeps `<table>_pmax_stage` | 0.8.0 |
 | `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |
 | `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
 | resume after interruption | `test-partition-data-resume.sql` (38) | M5, done |
