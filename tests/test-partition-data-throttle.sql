@@ -1,14 +1,15 @@
--- partition_data_proc load-aware throttling: options max_threads_running, max_history_length and max_wait. With a
+-- partition_data_proc load-aware throttling: options max_threads_running, max_history_length, max_applier_queue and max_wait. With a
 -- limit given, the run reads the server load before each batch and, while it is over the limit, sleeps 1 second and
 -- reads again; a pause longer than max_wait stops the run before the batch, with the position kept, and logs
 -- 'paused: <status> <value> > <limit> for <n> s, run stopped'. A real load cannot be forced, so the tests replace the
 -- value read from the server with the session variables @partman_test_threads_running and
--- @partman_test_history_length (see _load_check). max_wait without a limit and invalid values are refused.
-CALL tap.plan(45);
+-- @partman_test_history_length and @partman_test_applier_queue (see _load_check). max_wait without a limit and invalid values are refused.
+CALL tap.plan(55);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 SET @partman_test_threads_running = NULL;
 SET @partman_test_history_length = NULL;
+SET @partman_test_applier_queue = NULL;
 
 CREATE TABLE t.src (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
 INSERT INTO t.src VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60);
@@ -67,6 +68,23 @@ SET @partman_test_history_length = NULL;
 CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_h'', ''t.src'', ''{"max_history_length": 2000000000}'')', 'history: resume');
 CALL tap.query_is('SELECT COUNT(*) FROM t.n_h', '6', 'history: all rows copied');
 
+-- applier queue (Group Replication): not exceeded, then paused, then resumed
+CREATE TABLE t.n_a (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
+CALL partman.create_partition('t.n_a', 'id', '4', '{"premake": 1}');
+SET @partman_test_applier_queue = 5;
+CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_a'', ''t.src'', ''{"batch_size": 2, "max_applier_queue": 100}'')', 'applier: value below the limit, copy runs');
+CALL tap.query_is('SELECT COUNT(*) FROM t.n_a', '6', 'applier: all rows copied');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''n_a'' AND message LIKE ''paused:%''', '0', 'applier: no pause logged');
+CREATE TABLE t.n_a2 (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
+CALL partman.create_partition('t.n_a2', 'id', '4', '{"premake": 1}');
+SET @partman_test_applier_queue = 900;
+CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_a2'', ''t.src'', ''{"max_applier_queue": 500, "max_wait": 0}'')', 'applier: paused call returns');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''n_a2'' AND action = ''partition_data'' AND status = ''ok'' AND message = ''paused: applier queue 900 > 500 for 0 s, run stopped''', '1', 'applier: logged');
+CALL tap.query_is('SELECT COUNT(*) FROM t.n_a2', '0', 'applier: no row moved');
+SET @partman_test_applier_queue = NULL;
+CALL tap.lives_ok('CALL partman.partition_data_proc(''t.n_a2'', ''t.src'', ''{"max_applier_queue": 2000000000}'')', 'applier: resume');
+CALL tap.query_is('SELECT COUNT(*) FROM t.n_a2', '6', 'applier: all rows copied after the resume');
+
 -- pmax drain: rows 100 to 105 wait in pmax
 CREATE TABLE t.n_pm (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
 CALL partman.create_partition('t.n_pm', 'id', '4', '{"premake": 1}');
@@ -88,11 +106,16 @@ CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": 1.5}'')', '^partman: option max_threads_running must be an integer from 1 to 2147483647 or null$', 'invalid: max_threads_running fraction');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_history_length": 0}'')', '^partman: option max_history_length must be an integer from 1 to 2147483647 or null$', 'invalid: max_history_length 0');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_history_length": -1}'')', '^partman: option max_history_length must be an integer from 1 to 2147483647 or null$', 'invalid: max_history_length negative');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_applier_queue": 0}'')', '^partman: option max_applier_queue must be an integer from 1 to 2147483647 or null$', 'invalid: max_applier_queue 0');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_applier_queue": -1}'')', '^partman: option max_applier_queue must be an integer from 1 to 2147483647 or null$', 'invalid: max_applier_queue negative');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": 5, "max_wait": -1}'')', '^partman: option max_wait must be an integer from 0 to 86400$', 'invalid: max_wait negative');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": 5, "max_wait": 1.5}'')', '^partman: option max_wait must be an integer from 0 to 86400$', 'invalid: max_wait fraction');
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running or max_history_length$', 'max_wait alone is refused');
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": null, "max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running or max_history_length$', 'max_wait with both limits null is refused');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running, max_history_length or max_applier_queue$', 'max_wait alone is refused');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"max_threads_running": null, "max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running, max_history_length or max_applier_queue$', 'max_wait with both limits null is refused');
 CALL tap.query_is('SELECT COUNT(*) FROM t.n_bad', '0', 'invalid: nothing copied');
 CALL tap.log_count_is('t.n_bad', 'partition_data', NULL, 0, 'invalid: no partition_data row');
 
+SET @partman_test_threads_running = NULL;
+SET @partman_test_history_length = NULL;
+SET @partman_test_applier_queue = NULL;
 CALL tap.finish();

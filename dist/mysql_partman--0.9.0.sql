@@ -2105,12 +2105,15 @@ DELIMITER $$
 -- read (no row, no privilege, performance_schema off) counts as not exceeded. Threads_running comes from
 -- performance_schema.global_status on MySQL and from information_schema.GLOBAL_STATUS on MariaDB, where
 -- performance_schema is off by default; the table name is chosen at run time, so the routine compiles on both.
--- The history list length is the InnoDB metric trx_rseg_history_len.
--- Test hooks: when the session variable @partman_test_threads_running or @partman_test_history_length is not NULL,
--- it replaces the value read from the server.
-CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, OUT p_reason VARCHAR(255))
+-- The history list length is the InnoDB metric trx_rseg_history_len. The applier queue is the largest
+-- COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats (Group
+-- Replication, InnoDB Cluster): MySQL only, read with dynamic SQL so that MariaDB never parses the table name. On
+-- MariaDB it is not read; on a MySQL server without Group Replication the table is empty and MAX is NULL.
+-- Test hooks: when the session variable @partman_test_threads_running, @partman_test_history_length or
+-- @partman_test_applier_queue is not NULL, it replaces the value read from the server.
+CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, OUT p_reason VARCHAR(255))
 BEGIN
-  DECLARE v_threads, v_hist BIGINT;
+  DECLARE v_threads, v_hist, v_applier BIGINT;
   -- an unreadable value stays NULL: not exceeded
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
 
@@ -2142,6 +2145,21 @@ BEGIN
       SET p_reason = CONCAT('history list length ', v_hist, ' > ', p_max_history);
     END IF;
   END IF;
+  IF p_reason IS NULL AND p_max_applier IS NOT NULL THEN
+    IF @partman_test_applier_queue IS NOT NULL THEN
+      SET v_applier = @partman_test_applier_queue;
+    ELSEIF _server_flavor() <> 'mariadb' THEN
+      SET @partman_lc = NULL;
+      SET @partman_lq = 'SELECT MAX(COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE) INTO @partman_lc FROM performance_schema.replication_group_member_stats';
+      PREPARE partman_lq FROM @partman_lq;
+      EXECUTE partman_lq;
+      DEALLOCATE PREPARE partman_lq;
+      SET v_applier = @partman_lc;
+    END IF;
+    IF v_applier IS NOT NULL AND v_applier > p_max_applier THEN
+      SET p_reason = CONCAT('applier queue ', v_applier, ' > ', p_max_applier);
+    END IF;
+  END IF;
 END$$
 
 DELIMITER ;
@@ -2152,14 +2170,14 @@ DELIMITER $$
 -- Pause while the load is over a limit (see _load_check): re-check every second. p_reason is NULL when the load is
 -- fine, or became fine within p_max_wait seconds; otherwise the load is still over a limit after p_max_wait seconds
 -- of pausing and p_reason is e.g. 'Threads_running 12 > 5 for 60 s'. p_max_wait 0 never sleeps.
-CREATE PROCEDURE _load_wait(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_wait INT, OUT p_reason VARCHAR(255))
+CREATE PROCEDURE _load_wait(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_applier BIGINT, IN p_max_wait INT, OUT p_reason VARCHAR(255))
 BEGIN
   DECLARE v_reason VARCHAR(255);
   DECLARE v_waited INT DEFAULT 0;
 
   SET p_reason = NULL;
   pause: LOOP
-    CALL _load_check(p_max_threads, p_max_history, v_reason);
+    CALL _load_check(p_max_threads, p_max_history, p_max_applier, v_reason);
     IF v_reason IS NULL THEN
       LEAVE pause;
     END IF;
@@ -3747,7 +3765,10 @@ DELIMITER $$
 --                   read, and while it is greater than the value the run sleeps 1 second and reads it again),
 --                   max_history_length (NULL = off; the same on the InnoDB history list length, metric trx_rseg_history_len;
 --                   a value that cannot be read counts as not exceeded),
---                   max_wait (60 seconds; 0 or more; needs one of the two limits: the longest one pause may last. When the
+--                   max_applier_queue (NULL = off; the same on the largest Group Replication applier queue,
+--                   COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE of performance_schema.replication_group_member_stats; MySQL
+--                   only: on MariaDB, or without Group Replication, it counts as not exceeded),
+--                   max_wait (60 seconds; 0 or more; needs one of the three limits: the longest one pause may last. When the
 --                   load is still over a limit after that long, the run stops before moving the batch, as when batches is
 --                   reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
@@ -3797,7 +3818,7 @@ BEGIN
   DECLARE v_nlit TEXT;
   DECLARE v_vt DATETIME;
   DECLARE v_vi BIGINT;
-  DECLARE v_max_thr, v_max_hist, v_max_wait BIGINT;
+  DECLARE v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pause VARCHAR(255);
   DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -3826,7 +3847,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -3836,10 +3857,11 @@ BEGIN
   CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
   CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
+  CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
-  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL);
+  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
   IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running or max_history_length');
+    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
   END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
@@ -4082,7 +4104,7 @@ BEGIN
         LEAVE interval_batches;
       END IF;
       IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
         IF v_pause IS NOT NULL THEN
           LEAVE interval_batches;
         END IF;
@@ -4151,7 +4173,7 @@ BEGIN
         LEAVE copy;
       END IF;
       IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
         IF v_pause IS NOT NULL THEN
           LEAVE copy;
         END IF;
@@ -4212,7 +4234,7 @@ BEGIN
           LEAVE staging;
         END IF;
         IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
           IF v_pause IS NOT NULL THEN
             LEAVE staging;
           END IF;
@@ -4247,7 +4269,7 @@ BEGIN
           LEAVE staging;
         END IF;
         IF v_throttle THEN
-          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
           IF v_pause IS NOT NULL THEN
             LEAVE staging;
           END IF;
@@ -4304,7 +4326,7 @@ BEGIN
         LEAVE drain;
       END IF;
       IF v_throttle THEN
-        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
         IF v_pause IS NOT NULL THEN
           LEAVE drain;
         END IF;
@@ -4929,7 +4951,11 @@ DELIMITER $$
 --                   table without rows: REMOVE PARTITIONING at once, nothing to move.
 --   p_options JSON  batch_size (10000), batches (NULL = until done), sleep (0 seconds between batches),
 --                   keep_partitions (false: true = leave the emptied table partitioned, only unmanage it),
---                   delete_source (true, the only value: the rows leave the table), lock_wait_timeout
+--                   delete_source (true, the only value: the rows leave the table), lock_wait_timeout,
+--                   max_threads_running, max_history_length, max_applier_queue and max_wait: the load limits of
+--                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds, needs a
+--                   limit). Before each batch the load is read; a pause longer than max_wait stops the run before the
+--                   batch, as when batches is reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
 -- partition was emptied are found by the final check, which then stops with an error and keeps the table.
@@ -4939,13 +4965,15 @@ BEGIN
   DECLARE v_schema, v_table, v_tgt_schema, v_tgt_table, v_part VARCHAR(64);
   DECLARE v_lock VARCHAR(64);
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
-  DECLARE v_lwt, v_size, v_max_batches, v_sleep, v_opt_lwt, v_rows, v_total, v_batches, v_ord BIGINT;
+  DECLARE v_lwt, v_size, v_max_batches, v_sleep, v_opt_lwt, v_rows, v_total, v_batches, v_ord, v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pd, v_undo, v_delete, v_keep, v_empty TINYINT;
   DECLARE v_fq, v_tgt_fq, v_from, v_cols, v_pk, v_pkd, v_arr, v_where, v_errmsg, v_msg TEXT;
   DECLARE v_isnum VARCHAR(64);
   DECLARE v_npk INT;
   DECLARE v_upper JSON;
   DECLARE v_cmax VARCHAR(64);
+  DECLARE v_pause VARCHAR(255);
+  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -4972,13 +5000,21 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
   CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_opt_lwt);
   CALL _option_bool(p_options, 'delete_source', 1, FALSE, v_delete);
   CALL _option_bool(p_options, 'keep_partitions', 0, FALSE, v_keep);
+  CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
+  CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
+  CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
+  CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL OR v_max_app IS NOT NULL);
+  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
+    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
+  END IF;
   IF NOT v_delete THEN
     CALL _fail('option delete_source cannot be false: undo moves the rows out of the table');
   END IF;
@@ -5063,6 +5099,13 @@ BEGIN
           SET v_stop = TRUE;
           LEAVE parts;
         END IF;
+        IF v_throttle THEN
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_app, v_max_wait, v_pause);
+          IF v_pause IS NOT NULL THEN
+            SET v_stop = TRUE;
+            LEAVE parts;
+          END IF;
+        END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;
         CALL _batch_copy(v_from, v_tgt_fq, v_cols, v_pk, v_where, TRUE, v_rows);
@@ -5089,7 +5132,9 @@ BEGIN
     END LOOP parts;
   END IF;
 
-  IF v_stop THEN
+  IF v_pause IS NOT NULL THEN
+    CALL _log(v_id, 'undo', 'ok', NULL, CONCAT('paused: ', v_pause, ', run stopped'));
+  ELSEIF v_stop THEN
     CALL _log(v_id, 'undo', 'ok', NULL, CONCAT('stopped after ', v_batches, ' batches (option batches); run again to resume'));
   ELSE
     SET @partman_rows = NULL;
