@@ -76,6 +76,8 @@ Maintenance must be called regularly. Two ways:
   It needs `event_scheduler = ON` (the default from MySQL 8.0; off by default on
   RDS/Aurora, where it is set in the parameter group).
 - Any external scheduler: `mysql -e "CALL partman.run_maintenance()"`.
+- One event per application schema, each with its own schedule and DEFINER: see
+  [maintenance_event_definition](#maintenance_event_definition).
 
 Choose an interval of at most half the smallest partition interval. For hourly
 partitions run it every 10 or 15 minutes:
@@ -551,6 +553,65 @@ CALL partman.run_maintenance_proc(p_wait, p_analyze);
 
 Same as `run_maintenance()` with explicit seconds to wait between tables (`p_wait` NULL = setting `maintenance_wait`, 0 = no pause, negative = 0) and an
 analyze override (as in `run_maintenance_table`). It purges `part_log` at the end, like `run_maintenance()`. Name kept for pg_partman familiarity.
+
+### run_maintenance_schema
+
+*Since 0.9.0.*
+
+```sql
+CALL partman.run_maintenance_schema(p_schema);
+```
+
+Same as `run_maintenance()`, limited to the tables of one schema that have `automatic_maintenance = 1`
+(`p_schema` is the `table_schema` of `part_config`, compared as stored). Pause, lock, read-only checks, logging and the
+`part_log` purge are those of `run_maintenance()`. A schema without managed tables is not an error: nothing runs and
+nothing is logged. `NULL` raises `partman: schema must not be NULL`. The events built by
+`maintenance_event_definition` call it.
+
+### maintenance_event_definition
+
+*Since 0.9.0.*
+
+```sql
+CALL partman.maintenance_event_definition(p_options);
+```
+
+Returns one row with one column, `event_sql`: a complete `CREATE EVENT` statement for a maintenance event, to be
+run by hand. The procedure never creates the event (`CREATE EVENT` cannot be executed from a stored procedure), so
+it works on a server whose scheduler is off and needs no `EVENT` privilege. It is the equivalent of
+`pg_partman_bgw.dbname` and `pg_partman_bgw.role`: one event per application schema, each with its own schedule
+and DEFINER. Like the other inspection procedures it also fills `partman.partman_result`.
+
+`p_options` is a JSON object or NULL (all defaults); a JSON null counts as not given. Unknown keys are refused.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `schema` | string, 1 to 64 characters | NULL | NULL: the event calls `run_maintenance()` for every managed table. A schema: it calls `run_maintenance_schema('<schema>')` |
+| `name` | string, at most 64 characters | `run_maintenance_event`, or `run_maintenance_<schema>` with a schema | name of the event in schema `partman` |
+| `every` | string | `1 HOUR` | `<n> MINUTE`, `<n> HOUR` or `<n> DAY`, `n` from 1 to 999999 without leading zeros, unit in upper case |
+| `definer` | string `user@host` | NULL | NULL: no DEFINER clause (the account that runs the statement). Otherwise `DEFINER = 'user'@'host'`, split at the last `@` |
+| `enabled` | boolean | true | false adds `DISABLE`, so the event exists but does not run until `ALTER EVENT ... ENABLE` |
+
+```sql
+CALL partman.maintenance_event_definition('{"schema": "app", "every": "15 MINUTE", "definer": "maint@10.0.%"}');
+```
+
+```
+CREATE DEFINER = 'maint'@'10.0.%' EVENT IF NOT EXISTS `partman`.`run_maintenance_app`
+  ON SCHEDULE EVERY 15 MINUTE
+  ON COMPLETION PRESERVE
+  COMMENT 'mysql_partman: CALL partman.run_maintenance_schema()'
+  DO CALL partman.run_maintenance_schema('app');
+```
+
+The event name is quoted as an identifier (backticks doubled); the schema, user and host are quoted as string
+literals (quotes and backslashes doubled). `IF NOT EXISTS` makes a second run of the statement a no-op: to change an
+existing event use `ALTER EVENT`. Errors: see [log_and_errors.md](log_and_errors.md#maintenance_event_definition-and-run_maintenance_schema).
+The DEFINER account needs `EXECUTE` on the routines it calls (`partman.run_maintenance_schema`) and the privileges
+`run_maintenance` needs. When both the default event and per-schema events exist, a table is maintained by each of
+them; disable or drop `run_maintenance_event` (`ALTER EVENT partman.run_maintenance_event DISABLE`) when you move to
+per-schema events. Overlapping runs are harmless: a run that finds the lock `partman.maintenance` taken logs one
+`skip` row and returns.
 
 ### What a run does
 

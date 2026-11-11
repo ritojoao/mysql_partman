@@ -249,6 +249,24 @@ stop the run: they become a `maintenance` row with status `error` (see the table
 can still stop one table with `partition boundary is past the supported DATETIME range`; the run records it as
 `errno 1644: partman: partition boundary is past the supported DATETIME range` in a `maintenance` row.
 
+### maintenance_event_definition and run_maintenance_schema
+
+`run_maintenance_schema` runs like `run_maintenance` (errors of a table do not stop the run). Its only error is below.
+`maintenance_event_definition` raises the others; `<key>` is the offending option.
+
+| routine | message | cause |
+|---|---|---|
+| `run_maintenance_schema` | `schema must not be NULL` | `p_schema` is NULL; a schema without managed tables is not an error |
+| `maintenance_event_definition` | `options must be a JSON object` | `p_options` is JSON but not an object |
+| `maintenance_event_definition` | `unknown option <key>` | a key other than `schema`, `name`, `every`, `definer`, `enabled` (case sensitive) |
+| `maintenance_event_definition` | `option schema must be a string of 1 to 64 characters` | `schema` is not a string, is empty or is longer than 64 characters |
+| `maintenance_event_definition` | `option name must be a non-empty string` | `name` is not a string or is empty |
+| `maintenance_event_definition` | `option name is longer than 64 characters` | MySQL event names have at most 64 characters |
+| `maintenance_event_definition` | `default event name is longer than 64 characters, set option name` | `run_maintenance_<schema>` is too long; pass `name` |
+| `maintenance_event_definition` | `option every must be like 30 MINUTE, 1 HOUR or 2 DAY (1 to 999999)` | not `<n> MINUTE`, `<n> HOUR` or `<n> DAY` with `n` from 1 to 999999 without leading zeros, upper case, one space |
+| `maintenance_event_definition` | `option definer must be user@host` | `definer` is not a string, has no `@`, or an empty user or host |
+| `maintenance_event_definition` | `option enabled must be true, false, 1 or 0` | `enabled` has another value |
+
 ### drop_partition_time and drop_partition_id
 
 | message | cause | what to do |

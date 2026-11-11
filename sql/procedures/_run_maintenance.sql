@@ -6,6 +6,8 @@ DELIMITER $$
 --   p_table    'schema.table', quoted or not (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
 --   p_analyze  1/0 or NULL = follow the setting
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
+--   p_schema   with p_table NULL: only the tables of this schema (NULL = every schema); a schema without managed
+--              tables is no error, the run has nothing to do
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
@@ -15,7 +17,7 @@ DELIMITER $$
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
-                                  IN p_wait DECIMAL(10,3))
+                                  IN p_wait DECIMAL(10,3), IN p_schema VARCHAR(64))
 proc: BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
   DECLARE v_first BOOL DEFAULT TRUE;
@@ -32,7 +34,7 @@ proc: BEGIN
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
-     WHERE (p_table IS NULL AND automatic_maintenance = 1)
+     WHERE (p_table IS NULL AND automatic_maintenance = 1 AND (p_schema IS NULL OR table_schema = p_schema))
         OR (p_table IS NOT NULL AND id = v_one)
      ORDER BY maintenance_order IS NULL, maintenance_order, table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
