@@ -38,6 +38,13 @@ DELIMITER $$
 --                   non-empty intervals. The control column must be DATE, DATETIME or TIMESTAMP, or the table must be
 --                   partitioned by id. Rows whose control value is NULL are not moved. The position records the next
 --                   interval, so a run resumes only with the same option)
+--                   max_threads_running (NULL = off; a positive integer: before each batch the server status Threads_running is
+--                   read, and while it is greater than the value the run sleeps 1 second and reads it again),
+--                   max_history_length (NULL = off; the same on the InnoDB history list length, metric trx_rseg_history_len;
+--                   a value that cannot be read counts as not exceeded),
+--                   max_wait (60 seconds; 0 or more; needs one of the two limits: the longest one pause may last. When the
+--                   load is still over a limit after that long, the run stops before moving the batch, as when batches is
+--                   reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
 -- order, method and batch_interval too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
@@ -85,6 +92,9 @@ BEGIN
   DECLARE v_nlit TEXT;
   DECLARE v_vt DATETIME;
   DECLARE v_vi BIGINT;
+  DECLARE v_max_thr, v_max_hist, v_max_wait BIGINT;
+  DECLARE v_pause VARCHAR(255);
+  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -111,7 +121,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -119,6 +129,13 @@ BEGIN
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_analyze);
   CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
+  CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
+  CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
+  CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL);
+  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
+    CALL _fail('option max_wait needs option max_threads_running or max_history_length');
+  END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -359,6 +376,12 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
       END IF;
+      IF v_throttle THEN
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE interval_batches;
+        END IF;
+      END IF;
       SET v_pname = NULL, v_ilo = NULL, v_ihi = NULL;
       IF v_ptype = 'time' THEN
         SET v_vt = CAST(LEFT(v_icur, 19) AS DATETIME);
@@ -422,6 +445,12 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE copy;
       END IF;
+      IF v_throttle THEN
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE copy;
+        END IF;
+      END IF;
       -- the partitions for the batch, before its transaction: DDL commits
       IF v_cmax IS NOT NULL THEN
         IF v_ptype = 'time' THEN
@@ -477,6 +506,12 @@ BEGIN
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
         END IF;
+        IF v_throttle THEN
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          IF v_pause IS NOT NULL THEN
+            LEAVE staging;
+          END IF;
+        END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;
         CALL _batch_copy(v_pmax_from, v_stage_fq, v_cols, v_pk, v_where, TRUE, v_rows);
@@ -505,6 +540,12 @@ BEGIN
         END IF;
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
+        END IF;
+        IF v_throttle THEN
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          IF v_pause IS NOT NULL THEN
+            LEAVE staging;
+          END IF;
         END IF;
         -- the partitions for the batch, before its transaction: DDL commits
         IF v_cmax IS NOT NULL THEN
@@ -557,6 +598,12 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE drain;
       END IF;
+      IF v_throttle THEN
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE drain;
+        END IF;
+      END IF;
       SET v_cmax = CAST(@partman_cmax AS CHAR);
       IF v_prev IS NOT NULL AND v_cmax = v_prev THEN
         CALL _fail('pmax did not shrink after a slice; stopped');
@@ -592,6 +639,9 @@ BEGIN
     IF v_analyze THEN
       CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', v_fq), FALSE, v_ok, v_msg);
     END IF;
+  ELSEIF v_pause IS NOT NULL THEN
+    CALL _log(v_id, 'partition_data', 'ok', NULL,
+              CONCAT('paused: ', v_pause, ', run stopped'));
   ELSE
     CALL _log(v_id, 'partition_data', 'ok', NULL,
               CONCAT('stopped after ', v_batches, ' batches (option batches); run again to resume'));

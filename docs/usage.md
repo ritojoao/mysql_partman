@@ -306,6 +306,9 @@ CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 50000}');
 -- the same without a blocking REORGANIZE: rows go out through a staging table and come back (0.8.0)
 CALL partman.partition_data_proc('app.events', NULL, '{"method": "stage", "batch_size": 5000}');
 
+-- pause while the server is busy: wait while Threads_running is above 40, give up after 120 seconds (0.9.0)
+CALL partman.partition_data_proc('app.events_new', 'app.events', '{"max_threads_running": 40, "max_wait": 120}');
+
 -- the way back
 CALL partman.undo_partition('app.events', 0);                                    -- one blocking copy
 CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size": 5000}');
