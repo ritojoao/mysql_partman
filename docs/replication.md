@@ -3,10 +3,12 @@
 How mysql_partman behaves with replicas, Group Replication, InnoDB Cluster, Galera and online schema change
 tools.
 
-> **Status.** The test suite runs on a single server. Statements marked *(code)* are read from the SQL in
-> `sql/`. Statements marked *(MySQL)* follow from how MySQL replication works. Nothing on this page about
-> Group Replication, Galera, Percona XtraDB Cluster or an online schema change tool has been run with
-> mysql_partman; where a step is a recommendation, it says so. The managed-service variants are in
+> **Status.** The SQL test suite runs on a single server. One test runs a source and an asynchronous GTID replica,
+> [`tests/replication/run.sh`](../tests/replication/run.sh) ([testing.md](testing.md#source-and-replica-test)); claims
+> it proves are marked *(tested)*. Statements marked *(code)* are read from the SQL in `sql/`. Statements marked
+> *(MySQL)* follow from how MySQL replication works. Nothing on this page about Group Replication, Galera, Percona
+> XtraDB Cluster or an online schema change tool has been run with mysql_partman (untested); where a step is a
+> recommendation, it says so. The managed-service variants are in
 > [managed_services.md](managed_services.md).
 
 - [How partition DDL replicates](#how-partition-ddl-replicates)
@@ -30,6 +32,10 @@ text, whatever `binlog_format` is. The statements *(code)*:
 | retention, drop | ``ALTER TABLE `s`.`t` DROP PARTITION `p`, ...`` |
 | retention, keep | `CREATE TABLE a LIKE t`, `ALTER TABLE a REMOVE PARTITIONING`, ``ALTER TABLE t EXCHANGE PARTITION `p` WITH TABLE a``, ``ALTER TABLE t DROP PARTITION `p` `` |
 
+*(tested)* With `binlog_format` `ROW`, `STATEMENT` and `MIXED`, `create_parent`, a premake run, a retention drop and
+`partition_data_proc` on the source leave the replica with the same partition names and bounds, the same rows per
+partition and the same `CHECKSUM TABLE`.
+
 A replica runs the same statements against its own copy of the table. That has three consequences:
 
 - The replica must have the same partitions as the source at that moment. If `pmax` does not exist there,
@@ -43,16 +49,21 @@ The other writes of a run replicate like any table writes: `INSERT` into `partma
 `partman.part_config.maintenance_last_run`, and the purge of old `part_log` rows. The purge is
 `DELETE ... ORDER BY logged_at LIMIT 10000`; with `binlog_format = STATEMENT` MySQL flags a `LIMIT` that is
 not ordered by a unique key as unsafe and writes a warning to the error log *(MySQL)*. `ROW` (the default) and
-`MIXED` log it without that warning.
+`MIXED` log it without that warning. *(tested)* The `INSERT` into `part_log` and the `UPDATE` of
+`maintenance_last_run` arrive: the row counts of `part_config` and `part_log` and `maintenance_last_run` are equal on
+both servers after each step. The warning itself is not asserted (the test prints the count of such lines in the
+source log under `STATEMENT`).
 
 The install file and the update scripts are DDL and DML too. Run them on the primary only; the replicas
-receive the routines, views and tables through replication.
+receive the routines, views and tables through replication. *(tested)* Installed on the source only, the schema
+`partman` with all its tables and routines and the event reach the replica.
 
 ### The event on replicas
 
 The event `partman.run_maintenance_event` reaches a replica through replication. A replica stores events it
 receives as disabled: `STATUS` is `SLAVESIDE_DISABLED`, called `REPLICA_SIDE_DISABLED` since MySQL 8.2.
-That is expected; the DDL arrives through the binary log instead. Look at it:
+That is expected; the DDL arrives through the binary log instead. *(tested)* With the event scheduler `ON` on the
+replica, the event there is in one of those two states and has no `LAST_EXECUTED`. Look at it:
 
 ```sql
 SELECT EVENT_NAME, STATUS, LAST_EXECUTED
@@ -75,7 +86,10 @@ status when the install file is applied again.
 - `run_maintenance()` returns at once, logging a `skipped` row, while `@@GLOBAL.read_only` or
   `@@GLOBAL.super_read_only` is 1 and the setting `skip_read_only` is `on` *(code)*. A cron job that points at
   every node is therefore safe if every replica is read-only. A replica that is not read-only is not
-  protected.
+  protected. Under `super_read_only` (MySQL) not even the `skipped` row can be written, so the call returns with no
+  row at all; on MariaDB, where `read_only` does not stop an account with `SUPER`, the row is written on the replica
+  itself (and not replicated back). *(tested)* `run_maintenance()` on a read-only replica does not raise and changes
+  nothing in the data, the layout or `part_config`, and logs or does not log the `skipped` row as just described.
 - Do not set `skip_read_only` to `off` on a replica. The run would try DDL that the source also runs, and the
   two would collide.
 - The lock `GET_LOCK('partman.maintenance')` is local to one server *(code)*. It stops two runs on one server.

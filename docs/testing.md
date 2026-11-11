@@ -147,6 +147,47 @@ Matrix:
 CI (GitHub Actions) runs the same script with one job per image. A failure on any image, MySQL or
 MariaDB, fails the build.
 
+## Source and replica test
+
+`tests/replication/run.sh <image>` is the only test that runs two servers. It starts a source and a replica of the
+same image on a private network, joins them with GTID replication (MySQL: `SOURCE_AUTO_POSITION = 1`; MariaDB:
+`MASTER_USE_GTID = slave_pos`), makes the replica read-only (`super_read_only` on MySQL, `read_only` on MariaDB) and
+installs `dist/` on the source only. It prints TAP (48 assertions) and exits non-zero on any failure or plan
+mismatch. It proves, for every claim marked "tested" in [replication.md](replication.md):
+
+- the `partman` tables, routines and event reach the replica, and the event there is `SLAVESIDE_DISABLED` /
+  `REPLICA_SIDE_DISABLED` and never runs;
+- `create_parent`, `run_maintenance` (premake), retention by `DROP PARTITION` and `partition_data_proc` on the source
+  leave the replica with the same partitions (name and bound), the same rows per partition, the same
+  `CHECKSUM TABLE`, and the same `part_config` and `part_log` row counts;
+- `run_maintenance()` on the read-only replica does not raise and changes nothing in the data, the layout or the
+  configuration;
+- at the end the replica SQL and IO threads run, `Last_SQL_Errno` and `Last_IO_Errno` are 0 and the GTID sets are equal.
+
+```bash
+tests/replication/run.sh mysql:8.4                                  # one image at a time, ROW
+BINLOG_FORMAT=STATEMENT tests/replication/run.sh mariadb:11.4       # ROW (default), STATEMENT or MIXED
+MPM_REPLICATION_IMAGE=mysql:8.4 tests/run-local.sh -h 127.0.0.1 -u root   # opt-in addition to a local run
+```
+
+The default `tests/run.sh` and `tests/run-local.sh` never start it. CI runs it as the job `replication`, one job per
+image and `binlog_format` (the same five images; `ROW`, `STATEMENT`, `MIXED`).
+
+Resources: two servers at once, each limited to 900 MB, swap included (`MPM_REPL_MEMORY` changes it; the image must be present, `MPM_REPL_PULL=1` pulls it) with
+`innodb_buffer_pool_size = 128M`, so plan for about 2 GB free. Run one image at a time on a small machine.
+`MPM_REPL_TAG=<tag>` appends the tag to the names, so two copies can run side by side.
+
+Cleanup: the script creates the containers `mpm-repl-src` and `mpm-repl-rep` (`--rm`, data in the image's anonymous
+volume) and the network `mpm-repl-net`, and nothing else. An `EXIT` trap removes exactly those: `docker rm -fv` for
+the containers (which removes their anonymous volumes) and `docker network rm`, also after a failure. It never runs a
+prune. If a container or network with these names already exists when it starts (a killed earlier run), it stops and
+says how to remove it by hand instead of touching it.
+
+With `STATEMENT`, the purge of `part_log` (`DELETE ... ORDER BY ... LIMIT`) is flagged unsafe by the server; the test
+prints the number of such lines in the source log as information and relies on the `CHECKSUM TABLE` and row-count
+assertions to show that the replica did not diverge. Group Replication, InnoDB Cluster, Galera and the online schema
+change tools are not covered.
+
 ## Test inventory and the mapping to pg_partman
 
 The tables map each group of pg_partman's pgTAP suite to its counterpart here.

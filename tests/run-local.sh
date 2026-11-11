@@ -2,6 +2,7 @@
 # Run the test suite against a server that is already running (needs the mysql client).
 #   tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]
 #   MPM_TESTS="tests/test-time-*.sql" tests/run-local.sh -h 127.0.0.1 -u root -p secret
+#   MPM_REPLICATION_IMAGE=mysql:8.4 tests/run-local.sh ...   # also run the source + replica test (opt-in, see docs/testing.md)
 # WARNING: drops schemas t, t_archive and tap, and truncates the partman tables. Use a scratch server.
 set -uo pipefail
 
@@ -55,5 +56,13 @@ done
 
 echo
 echo "$MPM_HOST:$MPM_PORT: $FILES files, $PASS passed, $FAIL failed"
+
+# Opt-in, never in the default run (two containers at once): MPM_REPLICATION_IMAGE=mysql:8.4 starts a source and a
+# replica of that image with Docker (not the server above) and runs tests/replication/run.sh; BINLOG_FORMAT is passed on.
+if [[ -n "${MPM_REPLICATION_IMAGE:-}" ]]; then
+  echo "== replication test on $MPM_REPLICATION_IMAGE"
+  env -u MPM_HOST -u MPM_PORT -u MPM_USER -u MPM_CLIENT -u MYSQLDUMP -u PW \
+    bash "$ROOT/tests/replication/run.sh" "$MPM_REPLICATION_IMAGE" || FAIL=$((FAIL + 1))
+fi
 (( FAIL == 0 )) && exit 0
 exit 1
