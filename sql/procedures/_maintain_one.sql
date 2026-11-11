@@ -21,6 +21,12 @@ BEGIN
     RESIGNAL;
   END;
 
+  -- A row that vanished since the caller listed it (config_cleanup, undo_partition) is an error of this table.
+  -- Without this test the SELECT ... INTO below raises NOT FOUND, which the cursor handler of _run_maintenance
+  -- reads as the end of its loop: the tables after this one would not run.
+  IF NOT EXISTS (SELECT 1 FROM part_config WHERE id = p_id) THEN
+    CALL _fail(CONCAT('not managed: configuration id ', COALESCE(p_id, 'NULL')));
+  END IF;
   SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = p_id;
   IF v_pd OR v_undo THEN
     CALL _log(p_id, 'maintenance', 'skipped', NULL,
