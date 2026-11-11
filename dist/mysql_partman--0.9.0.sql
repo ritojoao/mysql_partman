@@ -2079,6 +2079,83 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS _load_check;
+
+DELIMITER $$
+
+-- Read the server load once. p_reason is NULL when every limit given is respected (a NULL limit is not checked),
+-- else a short text such as 'Threads_running 12 > 5' or 'history list length 900 > 500'. A value that cannot be
+-- read (no row, no privilege, performance_schema off) counts as not exceeded. Threads_running comes from
+-- performance_schema.global_status on MySQL and from information_schema.GLOBAL_STATUS on MariaDB, where
+-- performance_schema is off by default; the table name is chosen at run time, so the routine compiles on both.
+-- The history list length is the InnoDB metric trx_rseg_history_len.
+-- Test hooks: when the session variable @partman_test_threads_running or @partman_test_history_length is not NULL,
+-- it replaces the value read from the server.
+CREATE PROCEDURE _load_check(IN p_max_threads INT, IN p_max_history BIGINT, OUT p_reason VARCHAR(255))
+BEGIN
+  DECLARE v_threads, v_hist BIGINT;
+  -- an unreadable value stays NULL: not exceeded
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION DO 0;
+
+  SET p_reason = NULL;
+  IF p_max_threads IS NOT NULL THEN
+    IF @partman_test_threads_running IS NOT NULL THEN
+      SET v_threads = @partman_test_threads_running;
+    ELSE
+      SET @partman_lc = NULL;
+      SET @partman_lq = CONCAT('SELECT CAST(VARIABLE_VALUE AS SIGNED) INTO @partman_lc FROM ',
+                               IF(_server_flavor() = 'mariadb', 'information_schema.GLOBAL_STATUS', 'performance_schema.global_status'),
+                               ' WHERE VARIABLE_NAME = ''Threads_running''');
+      PREPARE partman_lq FROM @partman_lq;
+      EXECUTE partman_lq;
+      DEALLOCATE PREPARE partman_lq;
+      SET v_threads = @partman_lc;
+    END IF;
+    IF v_threads IS NOT NULL AND v_threads > p_max_threads THEN
+      SET p_reason = CONCAT('Threads_running ', v_threads, ' > ', p_max_threads);
+    END IF;
+  END IF;
+  IF p_reason IS NULL AND p_max_history IS NOT NULL THEN
+    IF @partman_test_history_length IS NOT NULL THEN
+      SET v_hist = @partman_test_history_length;
+    ELSE
+      SELECT `COUNT` INTO v_hist FROM information_schema.INNODB_METRICS WHERE `NAME` = 'trx_rseg_history_len';
+    END IF;
+    IF v_hist IS NOT NULL AND v_hist > p_max_history THEN
+      SET p_reason = CONCAT('history list length ', v_hist, ' > ', p_max_history);
+    END IF;
+  END IF;
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS _load_wait;
+
+DELIMITER $$
+
+-- Pause while the load is over a limit (see _load_check): re-check every second. p_reason is NULL when the load is
+-- fine, or became fine within p_max_wait seconds; otherwise the load is still over a limit after p_max_wait seconds
+-- of pausing and p_reason is e.g. 'Threads_running 12 > 5 for 60 s'. p_max_wait 0 never sleeps.
+CREATE PROCEDURE _load_wait(IN p_max_threads INT, IN p_max_history BIGINT, IN p_max_wait INT, OUT p_reason VARCHAR(255))
+BEGIN
+  DECLARE v_reason VARCHAR(255);
+  DECLARE v_waited INT DEFAULT 0;
+
+  SET p_reason = NULL;
+  pause: LOOP
+    CALL _load_check(p_max_threads, p_max_history, v_reason);
+    IF v_reason IS NULL THEN
+      LEAVE pause;
+    END IF;
+    IF v_waited >= p_max_wait THEN
+      SET p_reason = CONCAT(v_reason, ' for ', v_waited, ' s');
+      LEAVE pause;
+    END IF;
+    DO SLEEP(1);
+    SET v_waited = v_waited + 1;
+  END LOOP;
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS _log;
 
 DELIMITER $$
@@ -3562,6 +3639,13 @@ DELIMITER $$
 --                   non-empty intervals. The control column must be DATE, DATETIME or TIMESTAMP, or the table must be
 --                   partitioned by id. Rows whose control value is NULL are not moved. The position records the next
 --                   interval, so a run resumes only with the same option)
+--                   max_threads_running (NULL = off; a positive integer: before each batch the server status Threads_running is
+--                   read, and while it is greater than the value the run sleeps 1 second and reads it again),
+--                   max_history_length (NULL = off; the same on the InnoDB history list length, metric trx_rseg_history_len;
+--                   a value that cannot be read counts as not exceeded),
+--                   max_wait (60 seconds; 0 or more; needs one of the two limits: the longest one pause may last. When the
+--                   load is still over a limit after that long, the run stops before moving the batch, as when batches is
+--                   reached, and logs 'paused: <status> <value> > <limit> for <n> s, run stopped'; run it again to resume)
 -- The position is stored in part_config.partition_data_position and partition_data_in_progress stays 1 until
 -- the run finishes, also after an error or a stop by batches: run it again with the same arguments (the same
 -- order, method and batch_interval too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
@@ -3609,6 +3693,9 @@ BEGIN
   DECLARE v_nlit TEXT;
   DECLARE v_vt DATETIME;
   DECLARE v_vi BIGINT;
+  DECLARE v_max_thr, v_max_hist, v_max_wait BIGINT;
+  DECLARE v_pause VARCHAR(255);
+  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -3635,7 +3722,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -3643,6 +3730,13 @@ BEGIN
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_analyze);
   CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
+  CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
+  CALL _option_int(p_options, 'max_history_length', NULL, 1, 9223372036854775807, TRUE, v_max_hist);
+  CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  SET v_throttle = (v_max_thr IS NOT NULL OR v_max_hist IS NOT NULL);
+  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
+    CALL _fail('option max_wait needs option max_threads_running or max_history_length');
+  END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -3883,6 +3977,12 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
       END IF;
+      IF v_throttle THEN
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE interval_batches;
+        END IF;
+      END IF;
       SET v_pname = NULL, v_ilo = NULL, v_ihi = NULL;
       IF v_ptype = 'time' THEN
         SET v_vt = CAST(LEFT(v_icur, 19) AS DATETIME);
@@ -3946,6 +4046,12 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE copy;
       END IF;
+      IF v_throttle THEN
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE copy;
+        END IF;
+      END IF;
       -- the partitions for the batch, before its transaction: DDL commits
       IF v_cmax IS NOT NULL THEN
         IF v_ptype = 'time' THEN
@@ -4001,6 +4107,12 @@ BEGIN
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
         END IF;
+        IF v_throttle THEN
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          IF v_pause IS NOT NULL THEN
+            LEAVE staging;
+          END IF;
+        END IF;
         SET v_in_txn = TRUE;
         START TRANSACTION;
         CALL _batch_copy(v_pmax_from, v_stage_fq, v_cols, v_pk, v_where, TRUE, v_rows);
@@ -4029,6 +4141,12 @@ BEGIN
         END IF;
         IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
           LEAVE staging;
+        END IF;
+        IF v_throttle THEN
+          CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+          IF v_pause IS NOT NULL THEN
+            LEAVE staging;
+          END IF;
         END IF;
         -- the partitions for the batch, before its transaction: DDL commits
         IF v_cmax IS NOT NULL THEN
@@ -4081,6 +4199,12 @@ BEGIN
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE drain;
       END IF;
+      IF v_throttle THEN
+        CALL _load_wait(v_max_thr, v_max_hist, v_max_wait, v_pause);
+        IF v_pause IS NOT NULL THEN
+          LEAVE drain;
+        END IF;
+      END IF;
       SET v_cmax = CAST(@partman_cmax AS CHAR);
       IF v_prev IS NOT NULL AND v_cmax = v_prev THEN
         CALL _fail('pmax did not shrink after a slice; stopped');
@@ -4116,6 +4240,9 @@ BEGIN
     IF v_analyze THEN
       CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', v_fq), FALSE, v_ok, v_msg);
     END IF;
+  ELSEIF v_pause IS NOT NULL THEN
+    CALL _log(v_id, 'partition_data', 'ok', NULL,
+              CONCAT('paused: ', v_pause, ', run stopped'));
   ELSE
     CALL _log(v_id, 'partition_data', 'ok', NULL,
               CONCAT('stopped after ', v_batches, ' batches (option batches); run again to resume'));

@@ -45,7 +45,7 @@ A cell with "yes" in the status columns means the action can be written with tha
 | `check_pmax` | | | | | yes | | | `_maintain_core` | rows found in the catch-all partition `pmax` |
 | `analyze` | yes | yes | yes | yes | | | | `_maintain_core` (option analyze of a run), `run_analyze`, `partition_data_proc` (option `analyze`) | `ANALYZE PARTITION` after a run, or `ANALYZE TABLE` from `run_analyze` or at the end of a finished `partition_data_proc` (via `_exec`; a failure there is an `error` row and does not fail the move); `error` without a statement when the table to analyze does not exist |
 | `gap_fill` | yes | yes | yes | yes | yes | | | `partition_gap_fill` | a `REORGANIZE PARTITION` that splits a wide partition into pieces (via `_exec`); `alert` when a gap is refused |
-| `partition_data` | | yes | yes | yes | | | | `partition_data_proc` | progress of a pmax drain or a copy from a source table: slices, resume and end of run (`ok`); the staging statements (via `_exec`); `error` for a batch that failed and was rolled back |
+| `partition_data` | | yes | yes | yes | | | | `partition_data_proc` | progress of a pmax drain or a copy from a source table: slices, resume and end of run (`ok`; a run stopped by the load options ends with `paused: <status> <value> > <limit> for <n> s, run stopped`); the staging statements (via `_exec`); `error` for a batch that failed and was rolled back |
 | `undo` | | yes | yes | yes | | | | `undo_partition`, `undo_partition_proc` | `REMOVE PARTITIONING` or `DROP PARTITION` while undoing (via `_exec`); `ok` rows without a statement for progress, resume and end of run; `error` for a batch that failed and was rolled back |
 | `config_cleanup` | | yes | | | | | | `config_cleanup` | the `part_config` row was removed; table and partitions are untouched. Written before the row goes |
 | `maintenance` | | | | yes | | yes | yes | `_run_maintenance`, `_maintain_one`, `_maintain_core` | the run or the table as a whole, not one statement; see below |
@@ -280,6 +280,10 @@ can still stop one table with `partition boundary is past the supported DATETIME
 | `option stage_table must be a table name of 1 to 64 characters` | the value is not a string of 1 to 64 characters | pass a valid table name |
 | `option stage_table needs a pmax drain with option method stage` | `stage_table` given without `method: stage`, or with a source table | add `method: stage`, or drop the option |
 | `option analyze must be true, false, 1 or 0` | option `analyze` has another value | pass `true`, `false`, `1` or `0` |
+| `option max_threads_running must be an integer from 1 to 2147483647 or null` | option `max_threads_running` is zero, negative, or not an integer | pass a positive integer, or null |
+| `option max_history_length must be an integer from 1 to 9223372036854775807 or null` | option `max_history_length` is zero, negative, or not an integer | pass a positive integer, or null |
+| `option max_wait must be an integer from 0 to 86400` | option `max_wait` is negative, above a day, or not an integer | pass seconds from 0 to 86400 |
+| `option max_wait needs option max_threads_running or max_history_length` | `max_wait` given without a load limit | add a limit, or drop `max_wait` |
 | `option batch_interval needs a source table` | `batch_interval` given for a pmax drain | give a source table, or drop the option |
 | `option batch_interval does not apply to method stage` | `batch_interval` given with `method` `stage` | drop one of them |
 | `option batch_size cannot be combined with option batch_interval: a batch is one partition interval` | both options given | drop `batch_size`, or `batch_interval` |

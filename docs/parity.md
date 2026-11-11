@@ -131,7 +131,7 @@ re-counted for this version.
 | item | status | note |
 |---|---|---|
 | `dry_run` option for `create_partition`, with gh-ost and pt-online-schema-change command lines | partial | the option is tested (`test-create-partition-dry-run.sql`); the shell quoting of the gh-ost and pt-osc command lines is tested (`test-dry-run-commands`); the tools themselves are not run by CI |
-| `spirit` command line, `max_lag` pause | open | `sleep` between batches is the substitute (scope.md) |
+| `spirit` command line, `max_lag` pause | open | `sleep` between batches is the substitute (scope.md); `max_threads_running` / `max_history_length` pause on source-side load (0.9.0), but replica lag itself is not visible from the source in SQL |
 | Group Replication live test | open | no live test; scope.md lists the primary check as left for M7 |
 | MariaDB | partial | 10.11 and 11.4 run the whole suite in CI (experimental until 1.0.0); a few assertions are skipped and a few differences remain, see [mariadb.md](mariadb.md) |
 | managed-services checklist on real RDS and Aurora | open | |

@@ -785,6 +785,9 @@ it.
 | `allow_triggers` | false | `method` `stage` refuses a table with triggers, because they would fire for every row moved out and back; `true` accepts that |
 | `analyze` | false | `true` runs `ANALYZE TABLE` on the managed table once, when the run has finished (*since 0.9.0*). It is not run when the run stopped by `batches` or failed; a later run that finishes does it. A failed `ANALYZE` is logged (`analyze`, `error`) and does not fail the move. Accepts `true`, `false`, `1` and `0`; anything else is refused. pg_partman's `p_analyze` defaults to true; here the default is false, so calls that do not pass the key behave as before |
 | `batch_interval` | false | source table only (*since 0.9.0*; pg_partman's `p_batch_interval`). `true` makes one batch of all the source rows whose control value falls into one partition of the managed table (one time interval, or one id step), instead of `batch_size` rows. The oldest interval that still has rows goes first, or with `order` `'DESC'` the newest; an interval without rows is skipped and is not a batch, so `batches` counts intervals with rows (with it, pg_partman's `p_batch_count`). The partitions an interval needs are created first. `batch_size` is not used: passing it together with `batch_interval` is refused. Refused without a source table, with `method` `stage`, and on a time table whose control column is not `DATE`, `DATETIME` or `TIMESTAMP` (epoch, text and uuid columns). Rows whose control value is `NULL` are not moved. Accepts `true`, `false`, `1` and `0`. The position records the start of the next interval, not a key, so a run resumes only with the same option: the other mode is refused |
+| `max_threads_running` | NULL (off) | positive integer (*since 0.9.0*). Before each batch the server status `Threads_running` is read (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB); while it is greater than the value the run sleeps 1 second and reads it again. A value that cannot be read counts as not exceeded |
+| `max_history_length` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the InnoDB history list length (`information_schema.INNODB_METRICS`, `trx_rseg_history_len`). A value that cannot be read (no row) counts as not exceeded |
+| `max_wait` | 60 | seconds, 0 to 86400 (*since 0.9.0*): the longest one pause may last. When the load is still over a limit after that long, the run stops before it moves the batch, keeps its position and logs `paused: <status> <value> > <limit> for <n> s, run stopped` (`partition_data`, `ok`), for example `paused: Threads_running 12 > 5 for 60 s, run stopped` or `paused: history list length 900 > 500 for 60 s, run stopped`; call again to resume. `0` stops at once, without sleeping. Needs `max_threads_running` or `max_history_length`: alone it is refused |
 
 The stage method (*since 0.8.0*, opt-in) has two phases. In phase `out` each batch
 is moved from `pmax` into the staging table (`CREATE TABLE ... LIKE`, then `REMOVE
@@ -807,7 +810,8 @@ Newest first is a property of the primary key, so it holds when the key grows wi
 time (an auto-increment id or a key that starts with the control column).
 
 An unknown option is refused (`partman: unknown option ...`). Replica lag is not
-checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
+visible from the source in SQL, so it is not checked: use `sleep` and a small `batch_size`, and watch the lag yourself.
+`max_threads_running` and `max_history_length` pause on the load of the source server only.
 
 While a run is not finished, `part_config.partition_data_in_progress` is 1 and
 `partition_data_position` holds the last key, the order and the rows copied. The marker stays
@@ -819,7 +823,7 @@ finished. Scheduled maintenance skips the table meanwhile (log action
 refused. Only one run per table at a time (`GET_LOCK`).
 
 Log action `partition_data`: `started`, one row per batch or slice, `resumed after
-N rows`, `stopped after N batches`, `done: N rows` or `done: pmax is empty` (with
+N rows`, `stopped after N batches`, `paused: ..., run stopped` (see `max_wait`), `done: N rows` or `done: pmax is empty` (with
 `method` `stage`: `phase out done`, batches `staged` and `copied back`, and `done: pmax is
 empty, N rows moved through <staging table>`), and an `error` row. With `analyze` true, the `ANALYZE TABLE`
 statement is logged as action `analyze` after the `done` row.
