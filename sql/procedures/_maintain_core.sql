@@ -184,9 +184,13 @@ proc: BEGIN
       IF v_t_hi IS NULL THEN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
-                          _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                          _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+      -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
+      -- in a TIMESTAMP zone): no partition is made for it
+      IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
+                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+      END IF;
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
@@ -226,7 +230,7 @@ proc: BEGIN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, IF(v_sn IS NULL, '', CONCAT(', ', v_sn, ' subpartitions each')),
                      '); nothing created'));
-  ELSEIF v_k > 0 THEN
+  ELSEIF v_k > 0 AND v_list <> '' THEN
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
                          'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');

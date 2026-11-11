@@ -1413,9 +1413,13 @@ main: BEGIN
         IF v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
-                            ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
+        -- in a TIMESTAMP zone): no partition is made for it
+        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+          SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
+                              ' VALUES LESS THAN (', _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        END IF;
         SET v_k = v_k + 1, v_t_lo = v_t_hi;
       END WHILE;
     ELSE
@@ -1802,9 +1806,13 @@ proc: BEGIN
         IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
           CALL _fail('partition boundary is past the supported DATETIME range; nothing created');
         END IF;
-        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
-                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
+        -- in a TIMESTAMP zone): no partition is made for it
+        IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+          SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
+                              _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                              _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+        END IF;
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(CONCAT('p', v_i_lo)),
@@ -1816,6 +1824,10 @@ proc: BEGIN
     END WHILE;
     SET v_done = v_j;
 
+    -- every step of this batch was zero-width: nothing to execute
+    IF v_list = '' THEN
+      ITERATE chunk;
+    END IF;
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
                          'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');
@@ -2265,9 +2277,13 @@ proc: BEGIN
       IF v_t_hi IS NULL THEN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
-      SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
-                          _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
-                          _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+      -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
+      -- in a TIMESTAMP zone): no partition is made for it
+      IF _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
+        SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
+                            _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype), ')',
+                            _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+      END IF;
       SET v_k = v_k + 1;
     END LOOP;
   ELSE
@@ -2307,7 +2323,7 @@ proc: BEGIN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, IF(v_sn IS NULL, '', CONCAT(', ', v_sn, ' subpartitions each')),
                      '); nothing created'));
-  ELSEIF v_k > 0 THEN
+  ELSEIF v_k > 0 AND v_list <> '' THEN
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
                          'PARTITION pmax VALUES LESS THAN (MAXVALUE)', _part_place('pmax', v_sn, v_dd), ')');
@@ -3990,7 +4006,7 @@ BEGIN
   DECLARE v_interval VARCHAR(32);
   DECLARE v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_limit BIGINT UNSIGNED;
-  DECLARE v_n, v_k, v_j, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
+  DECLARE v_n, v_k, v_j, v_np, v_total, v_i_lo, v_i_hi, v_pos, v_max_pos BIGINT;
   DECLARE v_fq, v_msg TEXT;
   DECLARE v_list, v_sql LONGTEXT;
   DECLARE v_ok, v_found BOOL;
@@ -4056,7 +4072,10 @@ BEGIN
     END IF;
 
     IF v_ptype = 'time' THEN
-      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi THEN
+      -- Nothing to split when one interval reaches the upper bound, or when the first piece ends at the
+      -- same bound as the partition (the rest would be zero-width: the hour skipped in spring)
+      IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi
+         OR _time_to_bound(_time_add(v_t_lo, v_n, v_unit), v_pm, v_epoch, v_ctype) = _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) THEN
         ITERATE pos_loop;
       END IF;
       -- pieces: lower + j*n for j = 0.. while below the old upper bound
@@ -4088,19 +4107,24 @@ BEGIN
     END IF;
 
     IF v_msg IS NULL THEN
-      SET v_j = 0, v_list = '';
+      SET v_j = 0, v_list = '', v_np = 0;
       WHILE v_j < v_k DO
         IF v_ptype = 'time' THEN
           SET v_t_next = LEAST(_time_add(v_t_lo, (v_j + 1) * v_n, v_unit), v_t_hi);
-          SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
-                              _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
-                              ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
-                              _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts), v_sn, v_dd));
+          -- a zero-width piece (both ends give the same bound) is left out
+          IF _time_to_bound(_time_add(v_t_lo, v_j * v_n, v_unit), v_pm, v_epoch, v_ctype) <> _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype) THEN
+            SET v_list = CONCAT(v_list, IF(v_list = '', '', ', '), 'PARTITION ',
+                                _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
+                                ' VALUES LESS THAN (', _time_to_bound(v_t_next, v_pm, v_epoch, v_ctype), ')',
+                                _part_place(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts), v_sn, v_dd));
+            SET v_np = v_np + 1;
+          END IF;
         ELSE
           SET v_list = CONCAT(v_list, IF(v_j = 0, '', ', '), 'PARTITION ',
                               _qi(CONCAT('p', v_i_lo + v_j * v_n)), ' VALUES LESS THAN (',
                               LEAST(v_i_lo + (v_j + 1) * v_n, v_i_hi), ')',
                               _part_place(CONCAT('p', v_i_lo + v_j * v_n), v_sn, v_dd));
+          SET v_np = v_np + 1;
         END IF;
         SET v_j = v_j + 1;
       END WHILE;
@@ -4125,7 +4149,7 @@ BEGIN
       CALL _fail(v_msg);
     END IF;
     INSERT INTO partman_result VALUES ('gap_fill', v_sql, NULL);
-    SET v_total = v_total + v_k - 1;
+    SET v_total = v_total + v_np - 1;
   END WHILE;
 
   CALL _tz_leave(v_old_tz);
@@ -4296,7 +4320,8 @@ BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_ptype, v_unit VARCHAR(8);
   DECLARE v_interval VARCHAR(32);
-  DECLARE v_ctype VARCHAR(16);
+  DECLARE v_ctype, v_epoch VARCHAR(16);
+  DECLARE v_pm VARCHAR(32);
   DECLARE v_name VARCHAR(64);
   DECLARE v_lo, v_hi VARCHAR(40);
   DECLARE v_exists TINYINT DEFAULT 0;
@@ -4313,7 +4338,8 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  SELECT partition_type, partition_interval, control_type, datetime_string INTO v_ptype, v_interval, v_ctype, v_dts
+  SELECT partition_type, partition_interval, control_type, datetime_string, partition_method, epoch
+    INTO v_ptype, v_interval, v_ctype, v_dts, v_pm, v_epoch
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fmt = IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s');
@@ -4357,6 +4383,19 @@ BEGIN
       IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
+      -- A step with the same bound at both ends (the hour skipped in spring) is never created: the value
+      -- belongs to the next step that has a width
+      WHILE _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) = _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) DO
+        SET v_k = v_k + 1,
+            v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit),
+            v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit);
+        IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
+          CALL _fail('partition boundary is past the supported DATETIME range');
+        END IF;
+      END WHILE;
+      SET v_name = _time_name(v_t_lo, v_unit, v_dts),
+          v_lo = DATE_FORMAT(v_t_lo, v_fmt),
+          v_hi = DATE_FORMAT(v_t_hi, v_fmt);
     END IF;
   ELSE
     SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi

@@ -361,7 +361,9 @@ column is a `DECIMAL`, which partitioning refuses). `partition_method` is `range
   `maintenance_last_run` stay in the caller's zone.
 - Partition names are the dates of that zone (`p20261110`). Daily bounds are local midnights: with
   `'-03:00'` the bound of `p20261110` is `2026-11-11 03:00:00` UTC (1794366000). Around a DST change a day
-  is 23 or 25 hours long, as it is for the clock on the wall.
+  is 23 or 25 hours long, as it is for the clock on the wall. With an interval shorter than a day, the hour
+  skipped in spring gets no partition (`p20260329_020000` in `Europe/Berlin`): the partition before it ends at
+  the end of the gap, and the next one is named after the first local time that exists.
 - A manual `p_until` is a local time in the zone of the table.
 - `show_partitions` and the `partitions` view show the bounds as date-times in the zone of the table,
   not as integers. The view converts them from the session zone with `CONVERT_TZ`, so a named zone needs

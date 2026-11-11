@@ -14,7 +14,8 @@ BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_ptype, v_unit VARCHAR(8);
   DECLARE v_interval VARCHAR(32);
-  DECLARE v_ctype VARCHAR(16);
+  DECLARE v_ctype, v_epoch VARCHAR(16);
+  DECLARE v_pm VARCHAR(32);
   DECLARE v_name VARCHAR(64);
   DECLARE v_lo, v_hi VARCHAR(40);
   DECLARE v_exists TINYINT DEFAULT 0;
@@ -31,7 +32,8 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  SELECT partition_type, partition_interval, control_type, datetime_string INTO v_ptype, v_interval, v_ctype, v_dts
+  SELECT partition_type, partition_interval, control_type, datetime_string, partition_method, epoch
+    INTO v_ptype, v_interval, v_ctype, v_dts, v_pm, v_epoch
     FROM part_config WHERE id = v_id;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fmt = IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s');
@@ -75,6 +77,19 @@ BEGIN
       IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
         CALL _fail('partition boundary is past the supported DATETIME range');
       END IF;
+      -- A step with the same bound at both ends (the hour skipped in spring) is never created: the value
+      -- belongs to the next step that has a width
+      WHILE _time_to_bound(v_t_lo, v_pm, v_epoch, v_ctype) = _time_to_bound(v_t_hi, v_pm, v_epoch, v_ctype) DO
+        SET v_k = v_k + 1,
+            v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit),
+            v_t_hi = _time_add(v_t_last, (v_k + 1) * v_n, v_unit);
+        IF v_t_lo IS NULL OR v_t_hi IS NULL THEN
+          CALL _fail('partition boundary is past the supported DATETIME range');
+        END IF;
+      END WHILE;
+      SET v_name = _time_name(v_t_lo, v_unit, v_dts),
+          v_lo = DATE_FORMAT(v_t_lo, v_fmt),
+          v_hi = DATE_FORMAT(v_t_hi, v_fmt);
     END IF;
   ELSE
     SELECT name, lower_text, upper_text INTO v_name, v_lo, v_hi
