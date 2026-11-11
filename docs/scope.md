@@ -225,7 +225,7 @@ of legacy `RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(col))` layouts;
 Done. `partition_data_proc` (source table and pmax drain), offline partitioning
 (`allow_copy`), the online recipe (howto and `docs/migrate_to_partman.md`),
 `undo_partition`, `undo_partition_proc`. Generated gh-ost / pt-osc / spirit command lines are done
-(`dry_run`). Not done: `max_lag` (replica lag pause; `sleep` is the substitute).
+(`dry_run`). The `max_lag` pause is done in 0.9.0 as an external throttle flag set by a replica watcher (`throttle_set`, `bin/throttle_on_replica_lag.sh`).
 
 ### M6 — 0.7.0 Sub-partitioning and partition options
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upgrades: 0.2.0 -> 0.3.0 (guard, data kept, layout), 0.3.0 -> 0.4.0 (no table change), 0.4.0 -> 0.5.0
 # (partition_method, epoch, has_pmax, time_zone), 0.5.0 -> 0.6.0 (undo and partition_data markers), 0.6.0 -> 0.7.0
-# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), 0.8.0 -> 0.9.0 (a column comment), and the chain 0.2.0 -> 0.9.0.
+# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), 0.8.0 -> 0.9.0 (a column comment, an index and the new table part_throttle), and the chain 0.2.0 -> 0.9.0.
 # The upgraded layout must equal a fresh install of the same version.
 # Drops and reinstalls schema partman; leaves a fresh install of the current version.
 # Usage: test-upgrade.sh <container>   (PW in the environment)
@@ -59,11 +59,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 141
+tap_plan 143
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 141; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 143; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -230,12 +230,14 @@ out=$(sql < "$UPD78" 2>&1) && pass "update 0.7.0--0.8.0 twice is harmless" || fa
 snapshot cols_chain_080
 same_layout "0.8.0 layout equals the 0.7.0 layout" cols_chain_070 cols_chain_080
 
-# 0.8.0 -> 0.9.0 (comment of part_log.action only), still on the chain database
+# 0.8.0 -> 0.9.0 (comment of part_log.action, index ix_config_run, new table part_throttle), still on the chain database
 cfg080=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
 log080=$(q "SELECT COUNT(*) FROM partman.part_log")
 parts_before=$(parts t up)
 out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 applies" || fail "update 0.8.0--0.9.0 applies" "$out"
-eq "update 0.8.0--0.9.0 changed no table" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log080"
+eq "update 0.8.0--0.9.0 kept the part_log rows" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log080"
+eq "update 0.8.0--0.9.0 created part_throttle with 5 columns" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_throttle'")" "5"
+eq "update 0.8.0--0.9.0 created the check constraint ck_part_throttle_id" "$(q "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = 'partman' AND TABLE_NAME = 'part_throttle' AND CONSTRAINT_NAME = 'ck_part_throttle_id' AND CONSTRAINT_TYPE = 'CHECK'")" "1"
 out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.8.0" || fail "$VERSION installs over 0.8.0" "$out"
 eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
 eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg080"
@@ -243,10 +245,12 @@ eq "status view works on $VERSION" "$(q "SELECT CONCAT(table_name, ' ', partitio
 do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"
 eq "no errors logged on $VERSION" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_before"
-out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 twice is harmless" || fail "update 0.8.0--0.9.0 twice is harmless" "$out"
+out=$(sql < "$UPD89" 2>&1); rc=$?
+if (( rc != 0 )); then has "update 0.8.0--0.9.0 twice is refused" "$out" "partman: update 0.8.0--0.9.0 already applied"
+else fail "update 0.8.0--0.9.0 twice is refused" "$out"; fi
 snapshot cols_chain_090
-eq "$VERSION layout differs from 0.8.0 only in the comment of part_log.action" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
-   UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name = 'action')")" "0"
+eq "$VERSION layout differs from 0.8.0 only in the comment of part_log.action and the index ix_config_run" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
+   UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name IN ('action', 'ix_config_run'))")" "0"
 
 q "DROP DATABASE partman"
 out=$(sql < "$FIX5" 2>&1) && pass "fresh 0.5.0 install" || fail "fresh 0.5.0 install" "$out"

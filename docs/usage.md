@@ -14,7 +14,9 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-Upgrading from 0.8.0: apply `updates/mysql_partman--0.8.0--0.9.0.sql` (one new table, `part_async_queue`, and a column comment), then install the file over the old one.
+The install file is `dist/mysql_partman--X.Y.Z.sql` in a clone, or attached to each GitHub release on its own; the release also carries `mysql_partman-X.Y.Z.tar.gz` (dist file, `updates/`, `bin/`, `docs/`) and `SHA256SUMS` to verify them with `sha256sum -c SHA256SUMS` (see [upgrading.md](upgrading.md)).
+
+Upgrading from 0.8.0: apply `updates/mysql_partman--0.8.0--0.9.0.sql` (a column comment, the tables `part_async_queue` and `part_throttle`, the setting `test_hooks` and the index `ix_config_run` on `part_log`; it refuses to run twice), then install the file over the old one.
 
 Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
@@ -268,7 +270,7 @@ All per table, in `partman.part_config`:
 | `analyze_new_partition` | `NULL` | 1 or 0 overrides the `analyze` setting for this table |
 
 Global settings are in `partman.part_settings`: `maintenance_wait`, `analyze` (`off`),
-`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything) and `default_premake`.
+`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything), `default_premake` and `test_hooks` (`off`; tests only, see [testing.md](testing.md)).
 
 ### Monitoring
 
@@ -347,6 +349,38 @@ CALL partman.partition_data_async_cancel(1);              -- stop a job
 ```
 
    A job is `pending` until pmax is empty, then `done`. Without the scheduler, `CALL partman.partition_data_async_run()` does one tick by hand.
+
+#### Pausing when replicas lag
+
+A source cannot read the lag of its asynchronous replicas in SQL, so the pause is an external flag on the source
+(0.9.0), as in gh-ost and freno. Something that watches the replicas sets it with `partman.throttle_set(reason, seconds)`
+and clears it with `partman.throttle_clear()`; `partition_data_proc` and `undo_partition_proc` read it before every batch,
+whatever limit options they were given, and wait while it is on. `bin/throttle_on_replica_lag.sh` is a ready cron example:
+
+```
+* * * * *  /opt/mysql_partman/bin/throttle_on_replica_lag.sh --defaults-extra-file=/etc/partman/throttle.cnf --host src.example.com --user partman_watch --max-lag 30 --expiry 120 replica1.example.com replica2.example.com
+```
+
+The credentials are in `/etc/partman/throttle.cnf` (`[client]`, `password=...`, mode 600), not in the crontab or on the
+command line. The script reads `SHOW REPLICA STATUS` on each replica (`SHOW SLAVE STATUS` on MariaDB before 10.5.1 and old
+MySQL). It sets the flag when the worst lag is over `--max-lag` (30 here), or when any replica's SQL thread is stopped, its
+lag is NULL or not a whole number, it is not a replica (empty status) or it cannot be read (the client's error goes to
+stderr); with several replication channels on one replica the largest lag counts and a stopped or NULL channel counts as
+lagging. Otherwise it clears the flag. The watcher owns only a flag whose reason starts with `replica ` (all its reasons
+do): it clears the flag only when the reason starts with that prefix, and it sets the flag only when there is no row, the
+row is its own or the row has expired, each in one statement. A flag you set by hand (below) is never cleared or
+overwritten by it, so do not start a manual reason with `replica `. Because it writes `partman.part_throttle`
+directly, its account needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on that table, not only `EXECUTE`. The flag
+expires after `--expiry` seconds, so if the cron job dies the moves resume instead of waiting for ever. A run waits up
+to `max_wait` seconds (default 60) and then stops with the position kept and `paused: throttled: replica db2 lag 45 s > 30
+for 60 s, run stopped` in `part_log`; run it again to resume.
+
+```sql
+CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "max_wait": 600}');
+SELECT partman.throttle_status();        -- off, or on: <reason>, until <time> UTC
+CALL partman.throttle_set('maintenance window', NULL);   -- by hand, until throttle_clear
+CALL partman.throttle_clear();
+```
 
 ### Inspect and operate by hand
 

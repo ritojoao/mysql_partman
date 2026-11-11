@@ -30,7 +30,7 @@ plugin and no daemon. The only things that must exist outside are a scheduler
 
 ```
 sql/
-  tables/      part_config.sql, part_log.sql, part_settings.sql, part_async_queue.sql
+  tables/      part_config.sql, part_log.sql, part_settings.sql, part_async_queue.sql, part_throttle.sql
   functions/   one file per stored function (pure, no dynamic SQL)
   procedures/  one file per stored procedure
   views/       partitions.sql, status.sql
@@ -40,7 +40,7 @@ build.sh       concatenates the above into dist/mysql_partman--<version>.sql
 dist/          generated install files (committed for each release)
 updates/       mysql_partman--<from>--<to>.sql upgrade scripts
 tests/         TAP suite, see testing.md
-bin/           create_definer.sql (least-privilege definer), dump_partition.sh (archive export)
+bin/           create_definer.sql (least-privilege definer), dump_partition.sh (archive export), throttle_on_replica_lag.sh (replica lag watcher for the throttle flag)
 docs/
 VERSION        single source of the version string
 ```
@@ -110,8 +110,15 @@ Global key/value defaults, the counterpart of the `pg_partman_bgw.*` GUCs.
 | `skip_read_only` | `on` | do nothing when the server is read-only |
 | `log_retention_days` | `90` | `part_log` rows older than this are purged by maintenance |
 | `default_premake` | `4` | used when `premake` is NULL at creation |
+| `test_hooks` | `off` | `on` = `_load_check` honours the `@partman_test_*` session variables (tests only); read by `_test_hooks_on()` |
 
 The event interval is changed with `ALTER EVENT partman.run_maintenance_event ON SCHEDULE ...`.
+
+### part_throttle
+
+The external throttle flag (0.9.0): at most one row, `id` 1, with `reason`, `set_at`, `expires_at` (UTC; NULL = no
+expiry) and `set_by`. `throttle_set` writes it, `throttle_clear` deletes it, and `_load_check` reads it through
+`_throttle_reason()` before every batch of `partition_data_proc` and `undo_partition_proc`. An expired row counts as off.
 
 ### part_log
 

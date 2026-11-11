@@ -2,12 +2,12 @@
 -- modes (no data types: they print differently on MariaDB) and column names. A change of any of them fails here.
 -- An intended change updates this file in the same commit; see docs/api_stability.md. Internal routines (names
 -- starting with an underscore) are not checked.
-CALL tap.plan(36);
+CALL tap.plan(40);
 SET SESSION group_concat_max_len = 1000000;
 
 -- routines
 CALL tap.query_is('SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY BINARY ROUTINE_NAME SEPARATOR '','') FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ''partman'' AND LEFT(ROUTINE_NAME, 1) <> ''_''',
-                  'check_default,check_unique,config_cleanup,create_parent,create_partition,create_partition_id,create_partition_time,drop_partition,drop_partition_id,drop_partition_time,dump_partitioned_table_definition,maintenance_event_definition,partition_data_async,partition_data_async_cancel,partition_data_async_run,partition_data_proc,partition_gap_fill,run_analyze,run_maintenance,run_maintenance_proc,run_maintenance_schema,run_maintenance_table,show_partition_info,show_partition_name,show_partitions,undo_partition,undo_partition_proc,version', 'public routines');
+                  'check_default,check_unique,config_cleanup,create_parent,create_partition,create_partition_id,create_partition_time,drop_partition,drop_partition_id,drop_partition_time,dump_partitioned_table_definition,maintenance_event_definition,partition_data_async,partition_data_async_cancel,partition_data_async_run,partition_data_proc,partition_gap_fill,run_analyze,run_maintenance,run_maintenance_proc,run_maintenance_schema,run_maintenance_table,show_partition_info,show_partition_name,show_partitions,throttle_clear,throttle_set,throttle_status,undo_partition,undo_partition_proc,version', 'public routines');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''check_default'' AND ORDINAL_POSITION > 0',
                   'IN p_exact_count', 'parameters of check_default');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''check_unique'' AND ORDINAL_POSITION > 0',
@@ -58,6 +58,12 @@ CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, 
                   'IN p_table, IN p_value', 'parameters of show_partition_name');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''show_partitions'' AND ORDINAL_POSITION > 0',
                   'IN p_table, IN p_order', 'parameters of show_partitions');
+CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''throttle_clear'' AND ORDINAL_POSITION > 0',
+                  '', 'parameters of throttle_clear');
+CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''throttle_set'' AND ORDINAL_POSITION > 0',
+                  'IN p_reason, IN p_seconds', 'parameters of throttle_set');
+CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''throttle_status'' AND ORDINAL_POSITION > 0',
+                  '', 'parameters of throttle_status');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''undo_partition'' AND ORDINAL_POSITION > 0',
                   'IN p_table, IN p_keep_config', 'parameters of undo_partition');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''undo_partition_proc'' AND ORDINAL_POSITION > 0',
@@ -82,5 +88,7 @@ CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEP
                   'name,value,description', 'columns of part_settings');
 CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR '','') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ''partman'' AND TABLE_NAME = ''part_async_queue''',
                   'id,table_schema,table_name,options,status,requested_at,started_at,finished_at,runs,message', 'columns of part_async_queue');
+CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR '','') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ''partman'' AND TABLE_NAME = ''part_throttle''',
+                  'id,reason,set_at,expires_at,set_by', 'columns of part_throttle');
 
 CALL tap.finish();

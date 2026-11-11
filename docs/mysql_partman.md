@@ -853,7 +853,7 @@ it.
 | `max_threads_running` | NULL (off) | positive integer (*since 0.9.0*). Before each batch the server status `Threads_running` is read (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB); while it is greater than the value the run sleeps 1 second and reads it again. A value that cannot be read counts as not exceeded |
 | `max_history_length` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the InnoDB history list length (`information_schema.INNODB_METRICS`, `trx_rseg_history_len`). A value that cannot be read (no row) counts as not exceeded |
 | `max_applier_queue` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the Group Replication applier queue: the largest `COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE` in `performance_schema.replication_group_member_stats`, visible from the primary. MySQL only: on MariaDB the value is not read, and on a MySQL server without Group Replication the table is empty; both count as not exceeded |
-| `max_wait` | 60 | seconds, 0 to 86400 (*since 0.9.0*): the longest one pause may last. When the load is still over a limit after that long, the run stops before it moves the batch, keeps its position and logs `paused: <status> <value> > <limit> for <n> s, run stopped` (`partition_data`, `ok`), for example `paused: Threads_running 12 > 5 for 60 s, run stopped` `paused: history list length 900 > 500 for 60 s, run stopped` or `paused: applier queue 900 > 500 for 60 s, run stopped`; call again to resume. `0` stops at once, without sleeping. Needs one of the three limits: alone it is refused |
+| `max_wait` | 60 | seconds, 0 to 86400 (*since 0.9.0*): the longest one pause may last. When the load is still over a limit after that long, the run stops before it moves the batch, keeps its position and logs `paused: <status> <value> > <limit> for <n> s, run stopped` (`partition_data`, `ok`), for example `paused: Threads_running 12 > 5 for 60 s, run stopped` `paused: history list length 900 > 500 for 60 s, run stopped` or `paused: applier queue 900 > 500 for 60 s, run stopped`; call again to resume. `0` stops at once, without sleeping. The external throttle flag (see `throttle_set`) is read before every batch whatever limits are given and pauses the run the same way, logging `paused: throttled: <reason> for <n> s, run stopped`, so `max_wait` is valid without a limit, and without it the 60 seconds apply to the flag too |
 
 The stage method (*since 0.8.0*, opt-in) has two phases. In phase `out` each batch
 is moved from `pmax` into the staging table (`CREATE TABLE ... LIKE`, then `REMOVE
@@ -957,6 +957,25 @@ a job that is already `done`, `failed` or `cancelled`, is refused.
 `partition_data_async_run` runs `_async_worker` once, as described under [partition_data_async](#partition_data_async).
 It returns nothing, and it is a no-op when the queue is empty or another worker holds the lock.
 
+### throttle_set, throttle_clear, throttle_status
+
+*Since 0.9.0.* The external throttle flag pauses `partition_data_proc` and `undo_partition_proc` while the asynchronous replicas lag. A source cannot read the lag of its async replicas in SQL, so the flag is kept on the source and set by whatever watches the replicas (a cron script, an orchestrator hook), as gh-ost's throttle flag and freno do. `bin/throttle_on_replica_lag.sh` is an example. The flag is one row of `part_throttle`.
+
+```sql
+CALL partman.throttle_set('replica db2 lag 45 s > 30', 120);   -- on, for 120 seconds
+CALL partman.throttle_set('maintenance window', NULL);         -- on, until throttle_clear
+CALL partman.throttle_clear();                                 -- off
+SELECT partman.throttle_status();                              -- 'off', 'on: <reason>, until <time> UTC'
+```
+
+| routine | meaning |
+|---|---|
+| `throttle_set(p_reason, p_seconds)` | turns the flag on, or replaces its reason and expiry. `p_reason` must not be empty or NULL. `p_seconds` is 1 to 31536000: the flag expires that many seconds from now, so a watcher that dies cannot block moves for ever; NULL = until `throttle_clear`. Errors: `throttle_set needs a reason`, `throttle_set seconds must be from 1 to 31536000 or NULL` |
+| `throttle_clear()` | turns the flag off (deletes the row); nothing happens when it is off |
+| `throttle_status()` | a function returning one line: `off`, `off (expired: <reason>)`, `on: <reason>` or `on: <reason>, until <time> UTC` |
+
+Before each batch `partition_data_proc` and `undo_partition_proc` read the flag, whatever limit options are given, and before any load limit. While it is on they sleep 1 second and read it again, for up to `max_wait` seconds (default 60, the same rule as for `max_threads_running`; `max_wait` needs no limit option). When the flag is still on after that, the run stops before the batch, keeps its position and logs `paused: throttled: <reason> for <n> s, run stopped`; call again to resume. A flag that is off, or expired (`expires_at` not after now), never pauses. The flag fails closed: when `_load_check` cannot read it (an error, for example `part_throttle` missing after a partial upgrade or a lost privilege) it reports `throttled: the throttle flag cannot be read` and the run pauses, instead of treating the flag as off; the other limits keep their rule that an unreadable value counts as not exceeded. Reasons longer than 200 characters are cut in that message. `throttle_set` and `throttle_clear` are operator routines: any account with `EXECUTE` on `partman.*` can call them, so when that matters grant application accounts `EXECUTE` on the routines they need one by one instead of on the schema. `bin/throttle_on_replica_lag.sh` only changes the flag it owns (reason starting with `replica `), see its section. Scheduled maintenance (`run_maintenance`) does not read the flag: it creates and drops partitions, it does not move rows in batches.
+
 ### Partitioning an existing table
 
 Three supported paths, all in [migrate_to_partman.md](migrate_to_partman.md):
@@ -1007,7 +1026,7 @@ partitioning.
 | `batch_size`, `batches`, `sleep`, `lock_wait_timeout` | as in `partition_data_proc` | |
 | `delete_source` | true | the only accepted value: undo moves the rows out |
 | `keep_partitions` | false | true: do not drop the emptied partitions or remove the partitioning; the table stays partitioned and empty, only unmanaged |
-| `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait` | as in `partition_data_proc` | *since 0.9.0*. The load is read before each batch; a pause longer than `max_wait` stops the run before the batch, as `batches` does, keeps `undo_in_progress` and logs `paused: ...` (`undo`, `ok`); call again to resume. `max_wait` alone is refused |
+| `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait` | as in `partition_data_proc` | *since 0.9.0*. The load is read before each batch; a pause longer than `max_wait` stops the run before the batch, as `batches` does, keeps `undo_in_progress` and logs `paused: ...` (`undo`, `ok`); call again to resume. The external throttle flag (see `throttle_set`) also pauses the run; `max_wait` is valid without a limit |
 
 `undo_in_progress` stays 1 until the run finishes, also after an error or a stop by
 `batches`; run it again to resume. Maintenance skips the table meanwhile. Stop the
@@ -1143,6 +1162,11 @@ applies to partitions created from then on. Do not change `control_column`,
 | `skip_read_only` | `on` | do nothing on read-only servers and on Group Replication members that are not PRIMARY |
 | `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
 | `default_premake` | `4` | |
+| `test_hooks` | `off` | `on` makes `_load_check` honour the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` in place of the server load; for the test suite only (0.9.0). With `off` the variables are ignored, so a session that only has `EXECUTE` cannot fake a low load to get past a throttle limit. Only an account that can write `part_settings` can turn it on; leave it `off` in production |
+
+### part_throttle
+
+*Since 0.9.0.* The external throttle flag, see `throttle_set`. One row at most: `id` (`TINYINT UNSIGNED`, primary key, always 1, enforced by a `CHECK` where the server enforces them), `reason` (`VARCHAR(255)`), `set_at` and `expires_at` (`DATETIME`, UTC; `expires_at` NULL = until `throttle_clear`) and `set_by` (`VARCHAR(128)`, the account that called `throttle_set`). A row is on while `expires_at` is NULL or in the future; no row, or an expired row, is off.
 
 ### part_log
 
@@ -1303,3 +1327,22 @@ is re-read, the dump must decompress, end with the mysqldump completion line and
 the row count is checked again right before `DROP TABLE`. Any failed check keeps the table and the
 files and exits 1 (2 for a usage error). The account needs `SELECT` and `LOCK TABLES` on the table,
 and `DROP` with `--drop`. Counterpart of `dump_partition.py`.
+
+### bin/throttle_on_replica_lag.sh
+
+An example watcher for cron: it reads the lag of the async replicas and sets or clears the external throttle flag on the source.
+
+```bash
+bin/throttle_on_replica_lag.sh [options] --max-lag SECONDS REPLICA_HOST...
+```
+
+| option | meaning |
+|---|---|
+| `--max-lag SECONDS` | lag above which the flag is set (required) |
+| `--expiry SECONDS` | how long the flag lasts when set, default 120; use at least twice the cron interval |
+| `--host`, `--port`, `--user`, `--defaults-file FILE`, `--defaults-extra-file FILE` | connection, used for the source and for every replica. The password comes from an option file (mode 600), for example `--defaults-extra-file=/etc/partman/throttle.cnf`, never from the command line or the crontab |
+| `--dry-run` | print what would be done, change nothing |
+
+For each replica it runs `SHOW REPLICA STATUS` (`Seconds_Behind_Source`) and, when the server does not know it, `SHOW SLAVE STATUS` (`Seconds_Behind_Master`). With several replication channels on one replica the largest lag counts, and a channel with a stopped SQL thread or a NULL lag counts as lagging; a lag that is not a whole number is treated as unknown. When the worst lag is over `--max-lag`, or a replica's SQL thread is stopped, its lag is NULL or unknown, it is not a replica or it cannot be read (the client's error goes to stderr), it sets the flag on the source with a reason such as `replica <host> lag <n> s > <max>`, `replica <host> cannot be read` or `replica <host> SQL thread is not running`, and the expiry; otherwise it clears the flag.
+
+Ownership: the watcher owns only a flag whose reason starts with `replica ` (every reason it writes does). It clears the flag only when the current reason starts with that prefix, and it sets the flag only when there is no row, the row is its own or the row has expired, each in one SQL statement, so a flag set by hand with `throttle_set` (a reason not starting with `replica `) is never cleared or overwritten by the script; do not start a manual reason with `replica `. Because it writes `part_throttle` directly to do that, the account needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `partman.part_throttle` on the source (not only `EXECUTE`), and `REPLICATION CLIENT` (MySQL 8: `REPLICATION SLAVE ADMIN`) on the replicas.

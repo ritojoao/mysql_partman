@@ -35,6 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # mysql:latest is a floating tag: the server it pulls changes over time, so a run can start to fail with no commit here.
         image: [mysql:8.0.39, mysql:8.4, mysql:latest, mariadb:10.11, mariadb:11.4]
     steps:
       - uses: actions/checkout@v4

@@ -28,7 +28,7 @@ if [[ -z "${MYSQLDUMP:-}" && "$MPM_CLIENT" == mariadb* ]]; then export MYSQLDUMP
 command -v "$MPM_CLIENT" >/dev/null 2>&1 || { echo "$MPM_CLIENT client not found in PATH" >&2; exit 2; }
 
 echo "WARNING: this run DROPs schemas t, t_archive and tap and TRUNCATEs partman.part_config," >&2
-echo "         partman.part_log and partman.part_settings on $MPM_HOST:$MPM_PORT. Do not use a production server." >&2
+echo "         partman.part_log, partman.part_async_queue, partman.part_throttle and partman.part_settings on $MPM_HOST:$MPM_PORT. Do not use a production server." >&2
 
 DIST="$("$ROOT/build.sh")" || { echo "build failed"; exit 1; }
 

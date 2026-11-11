@@ -50,7 +50,7 @@ SET @partman_acct = CONCAT(QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner
 
 -- ---------------------------------------------------------------------------------------
 -- 1. The partman schema (its own tables, routines, views, event, temporary tables).
---    INSERT, UPDATE, DELETE, SELECT   part_config, part_log, part_settings, part_async_queue
+--    INSERT, UPDATE, DELETE, SELECT   part_config, part_log, part_settings, part_async_queue, part_throttle
 --    (SELECT, INSERT, DELETE, CREATE, ALTER, DROP, INDEX are also covered by section 2 while it
 --     grants *.*; they are repeated here so the per-schema variant keeps working.)
 --    CREATE, ALTER, DROP, INDEX       install and re-install (CREATE TABLE IF NOT EXISTS,
@@ -58,6 +58,9 @@ SET @partman_acct = CONCAT(QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner
 --    CREATE ROUTINE, ALTER ROUTINE    the routines; ALTER ROUTINE is also what DROP ROUTINE
 --                                     checks when the installer replaces them
 --    EXECUTE                          routines call each other as the definer
+--                                     (throttle_set and throttle_clear are operator routines: whoever has EXECUTE on
+--                                     partman.* can turn the throttle flag on or off, so grant application accounts
+--                                     EXECUTE per routine, not on the schema, when that matters)
 --    EVENT                            the hourly run_maintenance_event
 --    CREATE VIEW                      views partitions and status (SHOW VIEW was tried and is not needed)
 --    CREATE TEMPORARY TABLES          _bounds and _decode_bounds (retention, maintenance) build a temporary table per call

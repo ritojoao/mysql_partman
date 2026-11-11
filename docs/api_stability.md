@@ -10,8 +10,8 @@ which are internal, and how each may change. `tests/test-api-surface.sql` checks
 - The option keys accepted in the JSON `p_options` arguments (`create_partition`, `drop_partition`, `partition_data_proc`,
   `partition_data_async`, `undo_partition_proc`, `maintenance_event_definition`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
 - The views `partman.partitions` and `partman.status` and their columns, in order.
-- The columns of the tables `partman.part_config`, `partman.part_log`, `partman.part_settings` and
-  `partman.part_async_queue`, in order, and the setting names in `part_settings`.
+- The columns of the tables `partman.part_config`, `partman.part_log`, `partman.part_settings`, `partman.part_async_queue` and `partman.part_throttle`, in order, and
+  the setting names in `part_settings`.
 - The columns of the result sets and of `partman.partman_result` that the routines document.
 - The prefix `partman: ` of every error message raised by the routines.
 
@@ -77,5 +77,5 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 
 ## Public tables
 
-The column lists of `part_config`, `part_log`, `part_settings` and `part_async_queue` are in `tests/test-api-surface.sql` and in the
+The column lists of `part_config`, `part_log`, `part_settings`, `part_async_queue` and `part_throttle` are in `tests/test-api-surface.sql` and in the
 reference, [mysql_partman.md](mysql_partman.md).

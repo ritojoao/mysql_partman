@@ -4,8 +4,8 @@
 -- with the undo marker kept so that a later call continues, and logs 'paused: <status> <value> > <limit> for <n> s,
 -- run stopped' (action undo). A real load cannot be forced, so the tests replace the value read from the server with
 -- the session variables @partman_test_threads_running, @partman_test_history_length and @partman_test_applier_queue
--- (see _load_check). max_wait without a limit and invalid values are refused.
-CALL tap.plan(41);
+-- (see _load_check). Invalid values are refused. max_wait alone is valid: it bounds the pause on the external throttle flag (tests/test-throttle.sql).
+CALL tap.plan(39);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 SET @partman_test_threads_running = NULL;
@@ -81,7 +81,7 @@ CALL tap.lives_ok('CALL partman.undo_partition_proc(''t.u_a'', ''t.u_a_plain'', 
 CALL tap.query_is('SELECT COUNT(*) FROM t.u_a_plain', '6', 'applier: all rows moved after the resume');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name = ''u_a''', '0', 'applier: part_config row deleted');
 
--- invalid values and max_wait alone: refused before any row moves
+-- invalid values: refused before any row moves
 CREATE TABLE t.u_bad (id BIGINT NOT NULL, created_at DATETIME NOT NULL, v INT NULL, PRIMARY KEY (id, created_at));
 CALL partman.create_partition('t.u_bad', 'created_at', '1 day', '{"premake": 2}');
 INSERT INTO t.u_bad VALUES (1, '2026-11-10 01:00:00', 1), (2, '2026-11-10 02:00:00', 2), (3, '2026-11-11 01:00:00', 3),
@@ -96,8 +96,6 @@ CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.u_bad'', ''t.u_bad_plai
 CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.u_bad'', ''t.u_bad_plain'', ''{"max_applier_queue": -1}'')', '^partman: option max_applier_queue must be an integer from 1 to 2147483647 or null$', 'invalid: max_applier_queue negative');
 CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.u_bad'', ''t.u_bad_plain'', ''{"max_threads_running": 5, "max_wait": -1}'')', '^partman: option max_wait must be an integer from 0 to 86400$', 'invalid: max_wait negative');
 CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.u_bad'', ''t.u_bad_plain'', ''{"max_threads_running": 5, "max_wait": 1.5}'')', '^partman: option max_wait must be an integer from 0 to 86400$', 'invalid: max_wait fraction');
-CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.u_bad'', ''t.u_bad_plain'', ''{"max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running, max_history_length or max_applier_queue$', 'max_wait alone is refused');
-CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.u_bad'', ''t.u_bad_plain'', ''{"max_threads_running": null, "max_history_length": null, "max_applier_queue": null, "max_wait": 5}'')', '^partman: option max_wait needs option max_threads_running, max_history_length or max_applier_queue$', 'max_wait with all limits null is refused');
 CALL tap.query_is('SELECT COUNT(*) FROM t.u_bad', '6', 'invalid: rows untouched');
 CALL tap.query_is('SELECT undo_in_progress FROM partman.part_config WHERE table_name = ''u_bad''', '0', 'invalid: no undo marker');
 
