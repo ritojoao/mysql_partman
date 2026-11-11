@@ -299,6 +299,7 @@ File names mirror pg_partman where the case is the same.
 | `test-odd-identifiers.sql` (96) | hostile but legal identifiers (quote, backslash, `LIKE` wildcards, reserved words, 64 characters, digit and `$`, accents, space, dots, backticks, a colliding pair) through `create_partition`, `run_maintenance`, retention, the `status` view and `undo_partition` | 0.7.0 |
 | `test-handler-paths.sql` (9) | `lock_wait_timeout` of the caller restored when logging fails inside `run_analyze` (one table and all), `undo_partition` and `create_partition_time` (trigger on `part_log`) | 0.9.0 |
 | `test-split-name.sql` (50) | `_split_name`: plain, quoted and mixed forms, dots and doubled backticks inside quoted names, refusals, parameter lengths | 0.7.0 |
+| `test-subpart-key-text-uuid.sql` (24) | KEY subpartitions on the compact text, UUID v7 binary (two columns) and case-insensitive UUID v7 text layouts: creation, method, subpartition count per partition, premake, retention | 0.9.0 |
 | `test-subpart-text-uuid.sql` (28) | HASH subpartitions on the text, UUID v7 and v1 binary, and UUID v7 text layouts: creation, subpartition count per partition, premake, retention | 0.7.0 |
 | `shell/test-upgrade-functional.sh` (195) | managed tables still work after the update chain from fixtures 0.2.0 to 0.8.0: config rows, premake, retention, views, `part_log`, row counts | 0.7.0 |
 | `test-text-time.sql` (17) | `text_format`: bounds of the four formats, maintenance, retention, refusals, dump, adoption check | 0.7.0 |

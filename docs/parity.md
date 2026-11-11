@@ -113,7 +113,7 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 | seconds interval (`test_manual/test-time-30sec`) | `test-interval-second` | none |
 | id | `test-id-10`, `-1000000`, `-bigint`, `-offset`, `-gap-fill`, `-list`, `-retention` | none |
 | epoch | `test-time-epoch-seconds/milliseconds/microseconds/nanoseconds`, `test-adopt-epoch` | none |
-| uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-gap-fill-text-uuid`, `test-datetime-string`, `test-subpart-text-uuid` | only HASH subpartitions are covered on text and uuid columns |
+| uuid and text | `test-uuid7`, `test-uuid-variants`, `test-text-time`, `test-gap-fill-text-uuid`, `test-datetime-string`, `test-subpart-text-uuid`, `test-subpart-key-text-uuid` | none |
 | sub-partition | `test-subpart-hash`, `-key`, `-adopt`, `-id` | time-in-time and time-in-id: not planned |
 | undo | `test-undo-partition-time`, `test-undo-partition-id` | none |
 | procedures | `test-partition-data-source-time/id`, `-pmax`, `-resume`, `-order`, `-async`, `test-run-maintenance-proc` | none |
