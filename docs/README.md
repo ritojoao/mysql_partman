@@ -25,7 +25,7 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [concurrency.md](concurrency.md): locks, metadata locks, online schema change tools and backups.
 - [replication.md](replication.md): replicas, failover and Group Replication.
 - [managed_services.md](managed_services.md): RDS, Aurora, Cloud SQL and Azure.
-- [mariadb.md](mariadb.md): MariaDB compatibility survey and porting plan.
+- [mariadb.md](mariadb.md): MariaDB support: status, known differences, what the suite skips.
 
 ## Migration
 

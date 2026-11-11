@@ -132,9 +132,10 @@ Matrix:
 | `mysql:8.0.39` | oldest supported |
 | `mysql:8.4` | LTS |
 | `mysql:latest` | current release |
-| `mariadb:10.11`, `mariadb:11.4` | from M8 |
+| `mariadb:10.11`, `mariadb:11.4` | experimental MariaDB support; see [mariadb.md](mariadb.md) |
 
-CI (GitHub Actions) runs the same script with one job per image.
+CI (GitHub Actions) runs the same script with one job per image. The MariaDB jobs are allowed to fail
+(`continue-on-error`); the MySQL jobs are not.
 
 ## Test inventory and the mapping to pg_partman
 

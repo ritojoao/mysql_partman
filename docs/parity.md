@@ -133,7 +133,7 @@ re-counted for this version.
 | `dry_run` option for `create_partition`, with gh-ost and pt-online-schema-change command lines | partial | the option is tested (`test-create-partition-dry-run.sql`); the shell quoting of the gh-ost and pt-osc command lines is tested (`test-dry-run-commands`); the tools themselves are not run by CI |
 | `spirit` command line, `max_lag` pause | open | `sleep` between batches is the substitute (scope.md) |
 | Group Replication live test | open | no live test; scope.md lists the primary check as left for M7 |
-| MariaDB | open | groundwork only: harness, `_server_flavor`, `_server_version`, dynamic reads of MySQL-only variables; expected failures are listed in [mariadb.md](mariadb.md). Not supported yet |
+| MariaDB | partial | 10.11 and 11.4 run the whole suite in CI (experimental until 1.0.0); a few assertions are skipped and a few differences remain, see [mariadb.md](mariadb.md) |
 | managed-services checklist on real RDS and Aurora | open | |
 | 1.0.0 API freeze | open | includes the names of the 0.7.0 options (`datetime_string`, `text_format`, `uuid` values) and whether UUID methods stay experimental |
 | license | open | no `LICENSE` file |

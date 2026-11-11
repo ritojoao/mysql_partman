@@ -322,9 +322,10 @@ cannot call any routine (`tests/shell/test-view-privileges.sh`).
 ## Compatibility
 
 - MySQL 8.0.19+ (8.0.39 is the oldest tested), 8.4 LTS, current innovation/LTS.
-- There is no version helper: the code uses features that exist on all supported
-  releases, and the instant-column check only runs on 8.0.29 and later.
-- MariaDB is a milestone of its own (M8).
+- `_server_flavor()` tells MariaDB from MySQL and `_server_version()` returns the version as an integer. The code
+  otherwise uses features that exist on all supported releases, and the instant-column check only runs on 8.0.29 and
+  later.
+- MariaDB 10.11 and 11.4 are supported experimentally with the same install file; see [mariadb.md](mariadb.md).
 
 ## Error handling conventions
 

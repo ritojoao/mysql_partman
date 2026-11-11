@@ -415,7 +415,9 @@ Reference: [README](../README.md#install), [architecture.md](architecture.md#ins
 
 ### Does it work on MariaDB?
 
-Not yet. The target is MySQL 8.0.19 and later (8.0.39 is the oldest tested), 8.4 and current releases. MariaDB is a
-later milestone.
+Yes, on MariaDB 10.11 and 11.4, as an experimental target until 1.0.0. The same install file is used and CI runs the
+whole test suite on both versions. A few things differ (views and privileges, the long-transaction pre-check, generated
+control columns); they are listed in [mariadb.md](mariadb.md). The main target remains MySQL 8.0.19 and later (8.0.39
+is the oldest tested), 8.4 and current releases.
 
-Reference: [Compatibility](architecture.md#compatibility), [scope.md](scope.md#milestones).
+Reference: [mariadb.md](mariadb.md), [Compatibility](architecture.md#compatibility).
