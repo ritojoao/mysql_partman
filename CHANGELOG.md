@@ -21,6 +21,7 @@ installs straight over 0.7.0. The routine count stays 69.
 - Docs: "Rows in pmax" runbook in `docs/usage.md`; the parity and scope matrices name the stage method.
 - Tests: `test-partition-data-stage`; `tests/shell/test-upgrade.sh` and `test-upgrade-functional.sh` cover
   0.7.0 to 0.8.0, with the fixture of 0.7.0.
+- Tests: `shell/test-stage-concurrent.sh` (8) drains `pmax` with the stage method while a second session keeps inserting: no row lost or duplicated, staging table dropped, no error logged.
 
 ## 0.7.0
 
