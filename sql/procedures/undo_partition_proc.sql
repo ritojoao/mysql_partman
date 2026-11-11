@@ -89,6 +89,11 @@ BEGIN
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
+  -- read the flags again under the lock: another run may have changed them since the first read
+  SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
+  IF v_pd THEN
+    CALL _fail('partition_data_proc has not finished on this table');
+  END IF;
 
   SET @partman_rows = NULL;
   SET @partman_q = CONCAT('SELECT NOT EXISTS (SELECT 1 FROM ', v_fq, ' LIMIT 1) INTO @partman_rows');

@@ -113,7 +113,7 @@ BEGIN
       END IF;
 
       CALL _decode_value_by('range_columns_custom', 'none', p_decoder, v_raw, v_back);
-      IF v_back <> v_t THEN
+      IF v_back IS NULL OR v_back <> v_t THEN
         CALL _fail(CONCAT('round trip failed at ', v_t));
       END IF;
 

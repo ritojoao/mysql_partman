@@ -5,6 +5,7 @@ DELIMITER $$
 -- Return the CREATE EVENT statement for a maintenance event, to be run by hand: CREATE EVENT cannot be executed
 -- from a stored procedure, so this one only builds the text (one row, column event_sql). One event per schema
 -- gives each application schema its own schedule and DEFINER, the counterpart of pg_partman_bgw.dbname and .role.
+-- The text quotes names with QUOTE(): run it in a session without NO_BACKSLASH_ESCAPES in sql_mode.
 -- Options (JSON object, NULL = all defaults; a JSON null counts as not given):
 --   schema   string      NULL = all managed tables, body CALL partman.run_maintenance(); a schema: body
 --                        CALL partman.run_maintenance_schema('<schema>')

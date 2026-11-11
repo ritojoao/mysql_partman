@@ -752,7 +752,7 @@ DROP PROCEDURE IF EXISTS _async_worker;
 DELIMITER $$
 
 -- One tick of the async queue (part_async_queue): takes GET_LOCK('partman.async_worker', 0) and returns at once
--- when another worker holds it. Picks the oldest pending job, or a running one left by a worker that died (the
+-- when another worker holds it. Picks the pending job with the fewest runs (then the oldest), or a running one left by a worker that died (the
 -- lock is held, so no live worker owns it), marks it running, adds 1 to runs and calls partition_data_proc on the
 -- table with the stored options. partition_data_proc keeps part_config.partition_data_in_progress at 1 when a run
 -- stops early (batches, max_wait) and sets it to 0 when pmax is empty: 1 leaves the job pending for the next
@@ -775,10 +775,10 @@ proc: BEGIN
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
-    IF v_locked THEN
-      DO RELEASE_LOCK('partman.async_worker');
-    END IF;
     IF v_job IS NULL THEN
+      IF v_locked THEN
+        DO RELEASE_LOCK('partman.async_worker');
+      END IF;
       RESIGNAL;
     END IF;
     BEGIN
@@ -797,6 +797,10 @@ proc: BEGIN
         CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: ', LEFT(v_errmsg, 500)));
       END IF;
     END;
+    -- released after the failure is recorded, so no other worker picks the job in between
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.async_worker');
+    END IF;
   END;
 
   IF COALESCE(GET_LOCK('partman.async_worker', 0), 0) <> 1 THEN
@@ -804,7 +808,7 @@ proc: BEGIN
   END IF;
   SET v_locked = TRUE;
 
-  SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY id LIMIT 1);
+  SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY runs, id LIMIT 1);
   IF v_job IS NOT NULL THEN
     UPDATE part_async_queue
        SET status = 'running', started_at = COALESCE(started_at, NOW()), runs = runs + 1, message = NULL
@@ -1098,7 +1102,7 @@ BEGIN
     SET v_pos = v_next;
     SELECT bound_desc, upper_t INTO v_desc, v_t FROM _partition_decoded WHERE pos = v_pos;
     CALL _encode_time(p_id, v_t, v_txt);
-    IF v_txt IS NULL OR v_txt <> v_desc THEN
+    IF v_txt IS NULL OR CAST(v_txt AS BINARY) <> CAST(v_desc AS BINARY) THEN
       CALL _fail(CONCAT('bound of partition ', v_pos, ' does not match time_encoder'));
     END IF;
   END LOOP;
@@ -1220,7 +1224,7 @@ BEGIN
       END IF;
 
       CALL _decode_value_by('range_columns_custom', 'none', p_decoder, v_raw, v_back);
-      IF v_back <> v_t THEN
+      IF v_back IS NULL OR v_back <> v_t THEN
         CALL _fail(CONCAT('round trip failed at ', v_t));
       END IF;
 
@@ -2099,7 +2103,7 @@ main: BEGIN
       DELETE FROM part_config WHERE id = v_id;
       SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
       SELECT CAST(NULL AS CHAR) AS alter_sql, CAST(NULL AS CHAR) AS partition_clause, CAST(NULL AS CHAR) AS gh_ost,
-             CAST(NULL AS CHAR) AS pt_osc, 'table would be adopted; no ALTER needed' AS note;
+             CAST(NULL AS CHAR) AS pt_osc, CAST(NULL AS CHAR) AS spirit, 'table would be adopted; no ALTER needed' AS note;
       LEAVE main;
     END IF;
     CALL _log(v_id, 'create_parent', 'ok', NULL, 'adopted existing partition layout');
@@ -2436,6 +2440,9 @@ BEGIN
         CALL _fail('time_decoder returned NULL');
       END IF;
       SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
+      IF p_t IS NULL THEN
+        CALL _fail('time_decoder returned an invalid datetime');
+      END IF;
     END IF;
   ELSE
     SET p_t = _value_to_time(p_val, p_method, p_epoch);
@@ -2636,6 +2643,10 @@ BEGIN
       -- p_txt holds 38 characters and two quotes; a longer value would be cut silently
       IF CHAR_LENGTH(CAST(@partman_cv AS CHAR)) > 38 THEN
         CALL _fail('time_encoder returned more than 38 characters');
+      END IF;
+      -- quoting can add escape characters
+      IF p_ctype IN ('char', 'varchar') AND CHAR_LENGTH(QUOTE(CAST(@partman_cv AS CHAR))) > 40 THEN
+        CALL _fail('time_encoder text does not fit 40 characters once quoted');
       END IF;
       SET p_txt = IF(p_ctype IN ('char', 'varchar'), QUOTE(CAST(@partman_cv AS CHAR)), CAST(@partman_cv AS CHAR));
     END IF;
@@ -3066,6 +3077,9 @@ proc: BEGIN
       -- in a TIMESTAMP zone): no partition is made for it
       CALL _encode_time(p_id, v_t_lo, v_b_lo);
       CALL _encode_time(p_id, v_t_hi, v_b_hi);
+      IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+        CALL _fail('time encoder returned NULL for a partition bound');
+      END IF;
       IF v_b_lo <> v_b_hi THEN
         SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                             v_b_hi, ')',
@@ -3661,7 +3675,9 @@ DELIMITER $$
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
--- returns no rows). The lock and the session values are released and restored also when a statement fails.
+-- returns no rows). A run for all schemas or one table does not wait for the lock; a run for one schema (the
+-- per-schema event) waits up to 60 s first, so one schema's event is not skipped because another one runs.
+-- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
@@ -3742,7 +3758,7 @@ proc: BEGIN
     LEAVE proc;
   END IF;
 
-  IF GET_LOCK('partman.maintenance', 0) <> 1 THEN
+  IF COALESCE(GET_LOCK('partman.maintenance', IF(p_schema IS NULL, 0, 60)), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
   ELSE
     SET v_locked = TRUE;
@@ -4399,6 +4415,7 @@ DELIMITER $$
 -- Return the CREATE EVENT statement for a maintenance event, to be run by hand: CREATE EVENT cannot be executed
 -- from a stored procedure, so this one only builds the text (one row, column event_sql). One event per schema
 -- gives each application schema its own schedule and DEFINER, the counterpart of pg_partman_bgw.dbname and .role.
+-- The text quotes names with QUOTE(): run it in a session without NO_BACKSLASH_ESCAPES in sql_mode.
 -- Options (JSON object, NULL = all defaults; a JSON null counts as not given):
 --   schema   string      NULL = all managed tables, body CALL partman.run_maintenance(); a schema: body
 --                        CALL partman.run_maintenance_schema('<schema>')
@@ -4901,6 +4918,12 @@ BEGIN
 
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+  END IF;
+  -- read the flags again under the lock: another run may have changed them since the first read
+  SELECT partition_data_in_progress, undo_in_progress, partition_data_position INTO v_pd, v_undo, v_pos
+    FROM part_config WHERE id = v_id;
+  IF v_undo THEN
+    CALL _fail('undo_partition_proc has not finished on this table');
   END IF;
 
   -- Resume an unfinished run, or start one.
@@ -5865,7 +5888,7 @@ DELIMITER $$
 -- Turn the external throttle flag off: delete its row. Nothing happens when it is already off.
 CREATE PROCEDURE throttle_clear()
 BEGIN
-  DELETE FROM part_throttle;
+  DELETE FROM part_throttle WHERE id = 1;
 END$$
 
 DELIMITER ;
@@ -6042,6 +6065,11 @@ BEGIN
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
+  -- read the flags again under the lock: another run may have changed them since the first read
+  SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
+  IF v_pd THEN
+    CALL _fail('partition_data_proc has not finished on this table');
+  END IF;
 
   SET @partman_rows = NULL;
   SET @partman_q = CONCAT('SELECT NOT EXISTS (SELECT 1 FROM ', v_fq, ' LIMIT 1) INTO @partman_rows');
@@ -6207,7 +6235,7 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
 --                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
---                           A custom encoder table (range_columns_custom) shows 0: a view cannot call time_decoder.
+--                           A custom encoder table (range_columns_custom) shows NULL: a view cannot call time_decoder.
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked

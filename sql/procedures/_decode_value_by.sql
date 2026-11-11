@@ -27,6 +27,9 @@ BEGIN
         CALL _fail('time_decoder returned NULL');
       END IF;
       SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
+      IF p_t IS NULL THEN
+        CALL _fail('time_decoder returned an invalid datetime');
+      END IF;
     END IF;
   ELSE
     SET p_t = _value_to_time(p_val, p_method, p_epoch);
