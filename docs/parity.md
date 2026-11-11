@@ -22,7 +22,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `create_partition` | `create_partition(table, control, interval, options)` | done |
 | `create_parent` | `create_parent(table, control, type, interval, premake)`, wrapper over `create_partition` | done |
 | `create_sub_partition` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | done (0.7.0), partial: HASH and KEY only, one level; RANGE or LIST subpartitions do not exist in MySQL |
-| `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval |
+| `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval; no `p_analyze` and no interval batching (see Still missing) |
 | `partition_data_async` | none | not planned: `partition_data_proc` never hides rows from the table while it copies. The pmax drain has two methods: blocking `REORGANIZE` slices of `batch_size` rows (default), and opt-in `"method": "stage"` (0.8.0), which moves rows through a staging table with row locks only; the rows are out of the table until their partitions exist |
 | `create_partition_time`, `create_partition_id` | same names | done |
 | `run_maintenance`, `run_maintenance_proc` | `run_maintenance()`, `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)` | done |
@@ -36,7 +36,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `stop_sub_partition` | none | not planned: the server creates subpartitions with each partition |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)`, `undo_partition_proc(table, target_table, options)` | done (0.6.0), the second is batched and resumable |
 | `config_cleanup` | same | done |
-| `drop_partition_time`, `drop_partition_id` | same | done |
+| `drop_partition_time`, `drop_partition_id` | same names, `(table, retention, keep_table, retention_schema, dry_run)` | partial: no `p_keep_index` argument (only the `retention_keep_index` column) and, for time, no `p_reference_timestamp` |
 
 ### 1.2 Other objects under `sql/functions` and `sql/procedures`
 
@@ -94,7 +94,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `undo_in_progress` | same | done |
 | `async_partitioning_in_progress` | `partition_data_in_progress`, `partition_data_position` | done |
 | `ignore_default_data` | none; rows in `pmax` are alerted and repaired (`pmax_repair_max_rows`) | done, differs |
-| `template_table`, `constraint_cols`, `optimize_constraint`, `constraint_valid`, `inherit_privileges`, `jobmon`, `sub_partition_set_full`, `retention_keep_publication`, `detach_before_drop`, `maintenance_role` | none | not planned: see scope.md |
+| `template_table`, `constraint_cols`, `optimize_constraint`, `constraint_valid`, `inherit_privileges`, `jobmon`, `sub_partition_set_full`, `retention_keep_publication`, `subscription_refresh`, `detach_before_drop`, `maintenance_role` | none | not planned: see scope.md. `subscription_refresh` and `retention_keep_publication` have no MySQL object to act on |
 
 `part_config_sub` (28 columns) has no counterpart table. The subpartition settings are the columns
 `sub_partition_method`, `sub_partition_expr` and `sub_partitions` of `part_config` (done, 0.7.0). The `sub_*`
@@ -155,3 +155,50 @@ re-counted for this version.
 - Built-in logging and views (`part_log` with purge, `status`, `partitions`, `part_settings`).
 - `bin/create_definer.sql`, `bin/dump_partition.sh`, `bin/upgrade.sh`, a vendored TAP library with simulated time
   (`tap.set_now`), a Docker image matrix and upgrade tests from every release fixture.
+
+## 6. Audit of 2026-11-11
+
+Audit of 2026-11-11 against the current pg_partman `doc/pg_partman.md`, `doc/pg_partman_howto.md`, `README.md` and the
+file names in `test/` (public files, read as data). Reviewed: 29 documented objects (functions, procedures, scripts),
+about 65 parameters, 26 `part_config` columns and 5 background-worker settings. Everything not in the table below
+exists here, in the same or a different form, and is covered by sections 1 to 5. `partition_data_async`,
+`config_cleanup` and `run_analyze` are not in the current `pg_partman.md`; they stay tracked in section 1.1.
+
+Rows are ordered by value for a MySQL user, most useful first.
+
+### Still missing
+
+| pg_partman item | what it does | makes sense in MySQL? | effort | pg_partman test as a model |
+|---|---|---|---|---|
+| `p_keep_index` of `drop_partition_time` and `drop_partition_id` | per-call override of whether archive tables keep their indexes | yes: the code path exists (`_retention_apply`), only the argument is missing | S | `test-time-daily.sql`, not confirmed |
+| `p_reference_timestamp` of `drop_partition_time` | decides "old" against a given time instead of now | yes: useful for dry runs and replays; `tap.set_now` exists for tests | S | `test-time-daily.sql`, not confirmed |
+| `p_analyze` of `partition_data_*` | runs ANALYZE when the data move ends | yes: `run_analyze` exists, so it is one call at the end | S | `test-time-daily.sql`, not confirmed |
+| `p_batch_interval`, `p_batch_count` of `partition_data_time` and `partition_data_id` | moves data one partition interval per batch | partly: batches are by rows here; an interval option gives one partition per commit | M | `test-time-daily.sql`, `test-id-10.sql` |
+| gap fill on text and uuid control columns | creates missing partitions in the middle of a set | partly: unsure that `partition_gap_fill` handles `text_format` and `uuid` tables; no test shows it | M | `test-text-gap-fill.sql`, `test-uuid-gap-fill.sql` |
+| `pg_partman_bgw.dbname`, `.role` | which databases and which role the worker uses | partly: the event runs where the tables are installed, as its DEFINER; no helper installs one event per schema | M | `test_bgw/` |
+| `p_time_encoder`, `p_time_decoder` | user functions that turn a text or uuid control value into a time | partly: stored functions cannot be passed by name; a fixed set exists | L | `test-text-time-daily.sql`, `test-uuid-time-subpart-text-time.sql` |
+| `partition_data_async` | moves data in a separate job | partly: `partition_data_proc` is resumable and shows all rows, `stage` is opt-in | M | `test_procedure/` |
+| time and id subpartitions (`create_sub_parent`, `part_config_sub`) | a second partition level by time or id | no: MySQL allows only HASH and KEY subpartitions | L | `test-id-time-subpart-custom-start.sql`, `test-time-epoch-id-subpart-native.sql` |
+| tablespace per partition | places each child in a tablespace | partly: only `DATA DIRECTORY`; MySQL refuses `TABLESPACE` on partitioned tables | - | `test_tablespace/` |
+| `stop_sub_partition`, `sub_partition_set_full` | stops creating child sets, speeds up maintenance | no: the server creates subpartitions with each partition | - | none |
+| `template_table`, `apply_privileges`, `inherit_privileges`, `reapply_privileges` | copies indexes, grants and options to each child | no: no template tables, partitions share the table definition and grants | - | none |
+| `constraint_cols`, `optimize_constraint`, `constraint_valid`, `apply_constraints`, `drop_constraints`, `reapply_constraints_proc` | extra check constraints on old children for pruning | no: MySQL prunes only on the partition key | - | none |
+| `inherit_replica_identity` | logical replication identity per child | no: no per-partition replica identity | - | `test-time-replica-identity-full.sql`, `test-time-replica-identity-using-index.sql` |
+| `retention_keep_publication`, `subscription_refresh` | logical replication publications and subscriptions | no: MySQL has no publications; replication copies DDL | - | `test_pg17plus/` |
+| `p_ignore_infinity` | skips infinity dates | no: MySQL has no `infinity` | - | `test-time-monthly-infinity.sql` |
+| `vacuum_maintenance.py` | VACUUM and freeze of cold children | no: no vacuum; `run_analyze` is enough | - | none |
+
+Test names came from one call to the public GitHub contents API for `test/`. Names marked "not confirmed" were chosen
+from the family (daily time set), not from reading the file.
+
+### Suggested next five
+
+1. `p_keep_index` on `drop_partition_time` and `drop_partition_id`: pass it to `_retention_apply` as `p_keep_index`;
+   NULL keeps the `retention_keep_index` column.
+2. `p_reference_timestamp` on `drop_partition_time`: use the value instead of the current time for the cut-off, in
+   the table time zone.
+3. `analyze` option for `partition_data_proc`: call `run_analyze` on the target table after the last batch.
+4. `batch_interval` option for `partition_data_proc`: each batch moves one partition interval of the source, so each
+   commit maps to one partition.
+5. Gap fill on text and uuid control columns: add a test first; if it fails, build the missing grid from the
+   `text_format` and `uuid` helpers.
