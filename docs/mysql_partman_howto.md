@@ -222,7 +222,7 @@ gh-ost --database=app --table=events \
 ```
 
 (`pt-online-schema-change --alter "..." D=app,t=events --execute` and
-`spirit --alter "..."` take the same clause.) When the tool finishes:
+`spirit --alter "..."` take the same clause. `dry_run` of `create_partition` prints all three lines ready to edit; the spirit line only on MySQL.) When the tool finishes:
 
 ```sql
 CALL partman.create_parent('app.events', 'created_at', 'time', '1 month', 4);  -- adopts

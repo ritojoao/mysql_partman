@@ -38,7 +38,7 @@ when it is not stated in the pg_partman documentation this page was written from
 | per-partition privileges and replica identity | not available | Partitions have neither |
 | per-partition tablespace | `partition_data_directory` option (`DATA DIRECTORY`) | `TABLESPACE` is not available: MySQL refuses shared tablespaces for partitioned tables |
 | `partition_data_async` | not available | `partition_data_proc` never hides rows from readers, so there is nothing to make async |
-| online partitioning of a live table | recipe in [migrate_to_partman.md](migrate_to_partman.md#b-new-table-partition_data_proc-swap); the `dry_run` option of `create_partition` prints the `ALTER` and gh-ost and pt-online-schema-change command lines (the command lines are not exercised by CI) | Scheduled maintenance never copies a table |
+| online partitioning of a live table | recipe in [migrate_to_partman.md](migrate_to_partman.md#b-new-table-partition_data_proc-swap); the `dry_run` option of `create_partition` prints the `ALTER` and gh-ost, pt-online-schema-change and spirit command lines (the command lines are not exercised by CI) | Scheduled maintenance never copies a table |
 
 Not verified: whether `datetime_string` and `p_jobmon` are still present in every pg_partman 5.x minor release.
 They are listed in the pg_partman 5.5.0 clone that [parity.md](parity.md) was built from.

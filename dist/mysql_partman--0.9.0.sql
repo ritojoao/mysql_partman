@@ -389,6 +389,20 @@ RETURN CASE
        END$$
 
 DELIMITER ;
+DROP FUNCTION IF EXISTS _spirit_cmd;
+
+DELIMITER $$
+
+-- The spirit command line printed by create_partition with dry_run (spirit needs MySQL 8.0+; the caller
+-- prints it on MySQL only). Host, user and password are placeholders in single quotes: replace them. Names
+-- and clause are single-quoted for a POSIX shell. Not run by CI: check the spirit docs for flags.
+-- Any NULL argument gives NULL.
+CREATE FUNCTION _spirit_cmd(p_schema VARCHAR(64), p_table VARCHAR(64), p_clause TEXT) RETURNS TEXT
+  DETERMINISTIC NO SQL
+RETURN CONCAT('spirit --host=''<host:port>'' --username=''<user>'' --password=''<password>'' --database=',
+              _shell_quote(p_schema), ' --table=', _shell_quote(p_table), ' --alter=', _shell_quote(p_clause))$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _text_format;
 
 DELIMITER $$
@@ -1480,6 +1494,7 @@ main: BEGIN
       SELECT v_sql AS alter_sql, v_clause AS partition_clause,
              _gh_ost_cmd(v_schema, v_table, v_clause) AS gh_ost,
              _pt_osc_cmd(v_schema, v_table, v_clause) AS pt_osc,
+             IF(_server_flavor() = 'mysql', _spirit_cmd(v_schema, v_table, v_clause), NULL) AS spirit,
              IF(LOCATE(',', v_schema) > 0 OR LOCATE(',', v_table) > 0,
                 'pt_osc is NULL: a comma in the schema or table name cannot be written in the DSN; write it by hand',
                 CAST(NULL AS CHAR)) AS note;

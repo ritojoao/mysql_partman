@@ -3,9 +3,10 @@
 ## 0.9.0 (unreleased)
 
 No table layout change: `updates/mysql_partman--0.8.0--0.9.0.sql` only changes a column comment (see below), and
-`dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The routine count stays 69.
+`dist/mysql_partman--0.9.0.sql` installs over 0.8.0. The new routine `_spirit_cmd` makes 70 routines.
 
 - `partition_data_proc` option `batch_interval` (the equivalent of pg_partman's `p_batch_interval`; with `batches` it covers `p_batch_count`): with a source table, one batch is every source row whose control value falls into one partition of the managed table, taken from the oldest interval up or, with `order` `desc`, from the newest down; intervals without rows are skipped and are no batch. A run resumes only in the mode it started in. Refused without a source table, with `method` `stage`, with `batch_size` and on epoch, text or uuid control columns. The default is false, so existing calls are unchanged. Test `test-partition-data-interval`.
+- `create_partition` option `dry_run` also returns a `spirit` column with a ready-to-edit spirit command line (`_spirit_cmd`; host, user and password are placeholders); it is NULL on MariaDB, because spirit needs MySQL 8.0+. Tests `test-dry-run-commands` (SQL and shell).
 - `partition_data_proc` option `analyze` (the equivalent of pg_partman's `p_analyze`): `true` runs `ANALYZE TABLE` on the managed table once, after the run has finished (logged as action `analyze`; not after a stop by `batches`; a failed `ANALYZE` is logged and does not fail the move). The default is false, unlike pg_partman, so existing calls are unchanged. Test `test-partition-data-analyze`.
 - The comment of `part_log.action` lists all eleven actions the code writes (it named five). Metadata only; the update script applies it to existing installs with `ALTER TABLE part_log MODIFY COLUMN action ...`, so upgraded and fresh schemas stay identical.
 

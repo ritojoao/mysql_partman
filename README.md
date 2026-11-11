@@ -33,7 +33,7 @@ every statement it runs.
   (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`). Rows that already wait in `pmax`
   can be drained with row locks only through a staging table (`"method": "stage"`, 0.8.0).
 - Dry run for maintenance and for `create_partition`: the plan is returned and written to `part_log`; the
-  `create_partition` dry run also prints the `ALTER` and ready-made gh-ost and pt-online-schema-change lines.
+  `create_partition` dry run also prints the `ALTER` and ready-made gh-ost, pt-online-schema-change and spirit lines.
 - Inspection procedures (`show_partitions`, `check_default`, `check_unique`, and others) and the views
   `partman.partitions` and `partman.status`.
 - Manual procedures for one-off work: backfill, gap fill, retention once, `dump_partitioned_table_definition`.

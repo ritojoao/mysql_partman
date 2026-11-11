@@ -212,20 +212,21 @@ no session setting left behind. It returns one result set with the columns
 | `partition_clause` | the same statement without `ALTER TABLE <table> `, the part an online schema change tool takes as its alter |
 | `gh_ost` | ``gh-ost --database='<schema>' --table='<table>' --alter='<partition_clause>' --execute`` |
 | `pt_osc` | ``pt-online-schema-change --alter '<partition_clause>' 'D=<schema>,t=<table>' --execute``; NULL when the schema or table name has a comma |
+| `spirit` | ``spirit --host='<host:port>' --username='<user>' --password='<password>' --database='<schema>' --table='<table>' --alter='<partition_clause>'``; NULL on MariaDB, because spirit needs MySQL 8.0+. The host, user and password are placeholders to replace |
 | `note` | `table would be adopted; no ALTER needed` when the table is already partitioned as expected; a message that `pt_osc` is NULL when a name has a comma; else NULL |
 
-One `part_log` row is written with action `create_parent`, status `dry_run` and the statement. In both
+One `part_log` row is written with action `create_parent`, status `dry_run` and the statement. In the
 lines the names and the clause are single-quoted for a POSIX shell (a single quote inside becomes ``'\''``); a name with
 a comma gives no `pt_osc` line (it cannot be written in the DSN) and a `note`. Review and edit the lines (add
 host, user, password options and the tool's own safety flags) before running them. The lines are not run by CI:
-check them against your tool version (see the gh-ost and pt-online-schema-change docs for flags). Nothing in
-mysql_partman runs gh-ost or pt-online-schema-change.
+check them against your tool version (see the gh-ost, pt-online-schema-change and spirit docs for flags). Nothing in
+mysql_partman runs gh-ost, pt-online-schema-change or spirit.
 
 ```sql
 CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4, "dry_run": true}');
 ```
 
-**The gh-ost and pt-online-schema-change lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
+**The gh-ost, pt-online-schema-change and spirit lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
 
 After the tool has finished, the same call without `dry_run` adopts the table. See
 [Online with gh-ost or pt-online-schema-change](migrate_to_partman.md#online-with-gh-ost-or-pt-online-schema-change).
