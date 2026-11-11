@@ -422,7 +422,7 @@ Rules:
   longer.
 - A `CHAR`/`VARCHAR` column without the option is refused (`column type varchar is not supported`).
 - pg_partman 5 takes a `time_encoder` and a `time_decoder` function for a text control column, so any format
-  works there. mysql_partman has the same for any control column since 0.9.0, see [Custom encoder](#custom-encoder);
+  works there. mysql_partman has the same for an integer or `CHAR`/`VARCHAR` control column since 0.9.0, see [Custom encoder](#custom-encoder);
   this fixed set of formats needs no function.
 
 ### Custom encoder
@@ -442,18 +442,19 @@ for an integer column). The names are stored in `part_config.time_encoder` and `
   a function`), is `DETERMINISTIC` (`must be DETERMINISTIC`) and takes one parameter (`must take one parameter`); the
   encoder returns an integer or, for text, 1 to 38 characters from `0-9 A-Z a-z _ . : -`; on five fixed instants from
   2000 to 2038 the bounds are strictly increasing (`not increasing`) and the decoder gives back the instant that was
-  encoded (`round trip failed`). The text order is compared byte by byte, so a column with a case-insensitive
-  collation must not rely on letter case.
+  encoded (`round trip failed`). Text must increase both byte by byte and with letter case folded, so the order
+  holds under a binary and under a case-insensitive collation. The check is a sample, not a proof: a function that
+  breaks the order between those instants passes and rows then land in the wrong partition. Whether the value fits
+  the column (length, integer range) is not checked here; a value that does not fit fails at the `ALTER TABLE`.
 - An already partitioned table is adopted only when every bound but `MAXVALUE` decodes and encodes back to the same
   text (`does not match time_encoder`), so the dump of the table can re-create it.
 - Maintenance, retention and `partition_data_proc` decode and encode through the functions (`_encode_time`,
   `_decode_value`, `_decode_bounds`). "Now" is UTC. `dump_partitioned_table_definition` writes both options.
 - The views cannot call a function by name: `partitions` shows the bounds as stored (without quotes) and
-  `status.premade` is 0.
+  `status.premade` is NULL.
 - Refused: adopting a table that has subpartitions (`cannot be adopted with options time_encoder and time_decoder`) and
   `partition_data_proc` with `"method": "stage"`.
-- Untested with this method: new tables with subpartition options, and the other procedures that still call the built-in conversion
-  functions directly. A function that reads tables or has side effects is the caller's risk (it is called once per
+- Untested with this method: new tables with subpartition options, `show_partition_name`, `check_default` and gap fill. A function that reads tables or has side effects is the caller's risk (it is called once per
   partition per maintenance run, through dynamic SQL).
 - The functions are called with the privileges of the routine owner; keep them in a schema the maintenance account
   can read (`EXECUTE`).
@@ -1186,7 +1187,7 @@ One row per managed table, made for monitoring and exporters:
 |---|---|
 | `table_schema`, `table_name` | |
 | `partitions` | count, `pmax` included |
-| `premade` | partitions after the current one, `pmax` not counted. Time: partitions whose lower bound is after `NOW()` (UTC for epoch tables). Id: partitions after the last one that holds rows (estimates) |
+| `premade` | partitions after the current one, `pmax` not counted (NULL for a custom encoder). Time: partitions whose lower bound is after `NOW()` (UTC for epoch tables). Id: partitions after the last one that holds rows (estimates) |
 | `premake` | configured value |
 | `pmax_rows_estimate` | from table statistics; use `check_default` for an exact answer |
 | `oldest_partition` | the first partition |

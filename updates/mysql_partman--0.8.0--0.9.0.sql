@@ -1,16 +1,13 @@
--- mysql_partman 0.8.0 -> 0.9.0: comment change only. Apply, then install dist/mysql_partman--0.9.0.sql.
+-- mysql_partman 0.8.0 -> 0.9.0: two new columns and two comment changes. Apply, then install
+-- dist/mysql_partman--0.9.0.sql.
 --   mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
--- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config and part_log keep their
--- layout; the only change is the comment of part_log.action, which now lists all eleven actions the code writes
--- (metadata only; no data is touched and no table is rebuilt).
--- The MODIFY repeats the full column definition, so it works on MySQL and MariaDB and running it twice is harmless:
--- there is nothing to guard and it never raises 'partman: update 0.8.0--0.9.0 already applied'
--- (bin/release-check.sh looks for that name).
-
--- It also adds part_config.time_encoder and part_config.time_decoder (custom time encoder, partition method
--- range_columns_custom), after datetime_string and before created_at like a fresh install. The columns are added only
--- when they are missing, so running the script twice is harmless: the second run changes nothing and the
--- 'partman: update 0.8.0--0.9.0 already applied' case is the no-op branch of _partman_update_090.
+-- part_config gains time_encoder and time_decoder (custom time encoder, partition method range_columns_custom),
+-- after datetime_string and before created_at like a fresh install; adding them rebuilds part_config, a small
+-- table. The comments of part_config.partition_method and part_log.action list the new method and all eleven
+-- actions (metadata only).
+-- Running the script twice is harmless: a column is added only when it is missing and each MODIFY repeats the full
+-- column definition. So there is nothing to refuse and the script does not raise
+-- 'partman: update 0.8.0--0.9.0 already applied' (tests/lint.sh and bin/release-check.sh look for that name).
 
 USE partman;
 

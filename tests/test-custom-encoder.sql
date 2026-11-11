@@ -110,8 +110,8 @@ CALL tap.hasnt_partition('tcus', 't_ret', 'p20261110', 'retention dropped the ol
 SET @tcus_have = (SELECT upper_bound FROM partman.partitions
                    WHERE table_schema = 'tcus' AND table_name = 't_snow' AND `position` = 1);
 CALL tap.is(@tcus_have, CAST(tcus.snow_enc('2026-11-11 00:00:00') AS CHAR), 'view partitions: the stored bound');
-CALL tap.query_is('SELECT premade FROM partman.status WHERE table_schema = ''tcus'' AND table_name = ''t_snow''',
-                  '0', 'view status: premade is 0 for a custom encoder');
+CALL tap.query_is('SELECT premade IS NULL FROM partman.status WHERE table_schema = ''tcus'' AND table_name = ''t_snow''',
+                  '1', 'view status: premade is NULL for a custom encoder');
 
 -- _decode_bounds decodes through the function
 SET @tcus_id = (SELECT id FROM partman.part_config WHERE table_schema = 'tcus' AND table_name = 't_snow');

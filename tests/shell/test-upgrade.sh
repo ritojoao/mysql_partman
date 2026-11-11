@@ -59,11 +59,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 141
+tap_plan 142
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 141; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 142; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi

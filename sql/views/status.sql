@@ -13,7 +13,8 @@
 CREATE OR REPLACE VIEW status AS
 SELECT c.table_schema, c.table_name,
        COALESCE(a.n_parts, 0) AS `partitions`,
-       CASE WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
+       CASE WHEN c.partition_method = 'range_columns_custom' THEN NULL
+            WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
             ELSE COALESCE(a.n_after_rows, 0) END AS premade,
        c.premake,
        a.pmax_rows AS pmax_rows_estimate,

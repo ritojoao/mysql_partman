@@ -89,8 +89,15 @@ BEGIN
       'partman: part_config has an older layout; apply updates/mysql_partman--0.6.0--0.7.0.sql first';
   END IF;
   -- 0.7.0--0.8.0 changes no table: there is no layout to check for it.
-  -- 0.8.0--0.9.0 adds columns to part_config only by that script, which skips what exists: there is no layout to
-  -- check for it (the installed routines name the new columns, so install the update script first).
+  -- 0.8.0--0.9.0 adds time_encoder and time_decoder: the routines name them, so the update comes first.
+  IF EXISTS (SELECT 1 FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config'
+                        AND COLUMN_NAME = 'time_decoder') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: part_config has an older layout; apply updates/mysql_partman--0.8.0--0.9.0.sql first';
+  END IF;
 END$$
 
 DELIMITER ;
@@ -938,14 +945,16 @@ DELIMITER $$
 --   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
 --   - on a fixed set of instants (UTC, whole seconds) the bounds must be strictly increasing, and the decoder must
---     give back the instant the encoder was given (round trip)
+--     give back the instant the encoder was given (round trip). A sample, not a proof: a function that breaks the
+--     order between the samples passes. Text must increase both byte by byte and with letter case folded, so the
+--     order holds under a binary and under a case-insensitive collation of the column
 -- Each user function is called through _encode_time_by and _decode_value_by (dynamic SQL).
 CREATE PROCEDURE _check_time_codec(IN p_encoder VARCHAR(140), IN p_decoder VARCHAR(140), IN p_ctype VARCHAR(16))
 BEGIN
   DECLARE v_i INT DEFAULT 0;
   DECLARE v_t, v_back DATETIME;
   DECLARE v_txt, v_prev VARCHAR(40);
-  DECLARE v_raw VARCHAR(40);
+  DECLARE v_raw VARCHAR(140);
   DECLARE v_is_text TINYINT;
 
   IF p_encoder IS NULL OR p_decoder IS NULL THEN
@@ -1002,7 +1011,8 @@ BEGIN
 
     IF v_prev IS NOT NULL THEN
       IF v_is_text THEN
-        IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY) THEN
+        IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY)
+           OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
           CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
         END IF;
       ELSEIF CAST(v_raw AS SIGNED) <= CAST(v_prev AS SIGNED) THEN
@@ -5766,7 +5776,8 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 CREATE OR REPLACE VIEW status AS
 SELECT c.table_schema, c.table_name,
        COALESCE(a.n_parts, 0) AS `partitions`,
-       CASE WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
+       CASE WHEN c.partition_method = 'range_columns_custom' THEN NULL
+            WHEN c.partition_type = 'time' THEN COALESCE(a.n_future_time, 0)
             ELSE COALESCE(a.n_after_rows, 0) END AS premade,
        c.premake,
        a.pmax_rows AS pmax_rows_estimate,

@@ -127,7 +127,7 @@ Steps 4 to 6 shipped in 0.9.0. What was decided while writing them, and where it
   fixed branches (`_time_to_bound` raises an error for `range_columns_custom`; `_bound_to_time` and `_value_to_time`
   return NULL for it, so a view never gives a wrong date).
 - **Views: raw bounds, no cache.** `partitions` shows the bound as stored, without quotes, for custom tables;
-  `status.premade` is 0 for them (the comparison with now gets a NULL). No layout change beyond the two columns.
+  `status.premade` is NULL for them (the view cannot call the decoder). No layout change beyond the two columns.
 - **`_decode_bounds` loops.** A set-based `INSERT ... SELECT` cannot call a function by name, so for custom tables it
   fills the table with NULL instants and then decodes one partition at a time, with an `UPDATE`.
 - **Validation lives in `_check_time_codec`** and runs once the control column type is known: both names, strict

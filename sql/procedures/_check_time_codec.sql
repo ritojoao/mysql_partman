@@ -9,14 +9,16 @@ DELIMITER $$
 --   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
 --   - on a fixed set of instants (UTC, whole seconds) the bounds must be strictly increasing, and the decoder must
---     give back the instant the encoder was given (round trip)
+--     give back the instant the encoder was given (round trip). A sample, not a proof: a function that breaks the
+--     order between the samples passes. Text must increase both byte by byte and with letter case folded, so the
+--     order holds under a binary and under a case-insensitive collation of the column
 -- Each user function is called through _encode_time_by and _decode_value_by (dynamic SQL).
 CREATE PROCEDURE _check_time_codec(IN p_encoder VARCHAR(140), IN p_decoder VARCHAR(140), IN p_ctype VARCHAR(16))
 BEGIN
   DECLARE v_i INT DEFAULT 0;
   DECLARE v_t, v_back DATETIME;
   DECLARE v_txt, v_prev VARCHAR(40);
-  DECLARE v_raw VARCHAR(40);
+  DECLARE v_raw VARCHAR(140);
   DECLARE v_is_text TINYINT;
 
   IF p_encoder IS NULL OR p_decoder IS NULL THEN
@@ -73,7 +75,8 @@ BEGIN
 
     IF v_prev IS NOT NULL THEN
       IF v_is_text THEN
-        IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY) THEN
+        IF CAST(v_raw AS BINARY) <= CAST(v_prev AS BINARY)
+           OR CAST(UPPER(v_raw) AS BINARY) <= CAST(UPPER(v_prev) AS BINARY) THEN
           CALL _fail(CONCAT('time_encoder is not increasing at ', v_t));
         END IF;
       ELSEIF CAST(v_raw AS SIGNED) <= CAST(v_prev AS SIGNED) THEN
