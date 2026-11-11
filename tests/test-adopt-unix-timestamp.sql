@@ -5,7 +5,7 @@ CALL tap.plan(39);
 SET SESSION time_zone = '-03:00';
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 -- local midnights of -03:00 are 03:00 UTC
 CREATE TABLE t.ev (id BIGINT NOT NULL AUTO_INCREMENT, created TIMESTAMP NOT NULL, payload VARCHAR(32),

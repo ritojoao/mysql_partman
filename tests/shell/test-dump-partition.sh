@@ -2,7 +2,8 @@
 # bin/dump_partition.sh on archive tables that retention leaves behind: dump, checksum, verify, drop only
 # after verification; a dry run changes nothing; a damaged dump, a tampered row count, a truncated dump
 # and a table that changed since the dump are all detected and keep the table.
-# The script runs inside the container (it needs the mysql and mysqldump clients, gzip, sha256sum);
+# The script runs inside the container (it needs the mysql and mysqldump clients, gzip, sha256sum; MariaDB images name
+# the dump tool mariadb-dump, the harness sets MYSQLDUMP for them);
 # with run-local.sh it runs on this machine against $MPM_HOST.
 # Usage: test-dump-partition.sh <container>   (PW in the environment)
 C="${1:?usage: test-dump-partition.sh <container>}"
@@ -12,16 +13,16 @@ ROOT="$(cd "$MPM_TESTS_DIR/.." && pwd)"
 if [[ -n "${MPM_HOST:-}" ]]; then
   DIR="$(mktemp -d)"
   cx() { bash -c "$1"; }
-  dp() { MYSQL_PWD="$PW" MYSQL="${MPM_CLIENT:-mysql}" bash "$ROOT/bin/dump_partition.sh" --host "$MPM_HOST" --port "${MPM_PORT:-3306}" --user "${MPM_USER:-root}" "$@"; }
-  dp_nopw() { bash "$ROOT/bin/dump_partition.sh" "$@"; }
+  dp() { MYSQL_PWD="$PW" MYSQL="${MPM_CLIENT:-mysql}" MYSQLDUMP="${MYSQLDUMP:-mysqldump}" bash "$ROOT/bin/dump_partition.sh" --host "$MPM_HOST" --port "${MPM_PORT:-3306}" --user "${MPM_USER:-root}" "$@"; }
+  dp_nopw() { MYSQL="${MPM_CLIENT:-mysql}" MYSQLDUMP="${MYSQLDUMP:-mysqldump}" bash "$ROOT/bin/dump_partition.sh" "$@"; }
   CLIENT_HOST_LINES="host=$MPM_HOST
 port=${MPM_PORT:-3306}"
 else
   DIR=/tmp/mpm-dump-test
   cx() { docker exec -i "$C" bash -c "$1"; }
   docker exec "$C" mkdir -p "$DIR" && docker cp "$ROOT/bin/dump_partition.sh" "$C:$DIR/dump_partition.sh"
-  dp() { docker exec -i -e MYSQL_PWD="$PW" -e MYSQL="${MPM_CLIENT:-mysql}" "$C" bash "$DIR/dump_partition.sh" --user root "$@"; }
-  dp_nopw() { docker exec -i "$C" bash "$DIR/dump_partition.sh" "$@"; }
+  dp() { docker exec -i -e MYSQL_PWD="$PW" -e MYSQL="${MPM_CLIENT:-mysql}" -e MYSQLDUMP="${MYSQLDUMP:-mysqldump}" "$C" bash "$DIR/dump_partition.sh" --user root "$@"; }
+  dp_nopw() { docker exec -i -e MYSQL="${MPM_CLIENT:-mysql}" -e MYSQLDUMP="${MYSQLDUMP:-mysqldump}" "$C" bash "$DIR/dump_partition.sh" "$@"; }
   CLIENT_HOST_LINES=""
 fi
 cleanup() {

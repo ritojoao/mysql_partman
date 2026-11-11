@@ -6,7 +6,7 @@ CALL tap.plan(28);
 SET SESSION time_zone = '+00:00';
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 DELETE FROM partman.part_config WHERE table_schema = 'tsu';
 DROP DATABASE IF EXISTS tsu;
 CREATE DATABASE tsu;
@@ -57,7 +57,7 @@ CALL tap.hasnt_partition('tsu', 't_u1', 'p20261110', 't_u1: expired partition dr
 CALL tap.set_now('2026-11-10 12:00:00');
 
 -- UUID v7 text on CHAR(36)
-CREATE TABLE tsu.t_u7t (id BIGINT NOT NULL AUTO_INCREMENT, c CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL, PRIMARY KEY (id, c));
+CREATE TABLE tsu.t_u7t (id BIGINT NOT NULL AUTO_INCREMENT, c CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL, PRIMARY KEY (id, c));
 CALL tap.lives_ok('CALL partman.create_partition(''tsu.t_u7t'', ''c'', ''1 day'', ''{"premake": 2, "sub_partition_method": "hash", "sub_partition_expr": "id", "sub_partitions": 4, "uuid": "v7"}'')', 't_u7t: create_partition with subpartitions');
 CALL tap.query_is('SELECT COUNT(SUBPARTITION_NAME) = 4 * COUNT(DISTINCT PARTITION_NAME) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tsu'' AND TABLE_NAME = ''t_u7t'' AND PARTITION_NAME IS NOT NULL',
                   '1', 't_u7t: every partition has 4 subpartitions');

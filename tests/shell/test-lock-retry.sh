@@ -19,7 +19,12 @@ took=$((SECONDS - t0))
 eq "two retries logged" "$(logs locked retry)" "2"
 eq "then an error" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE table_name = 'locked'
                            AND status = 'error' AND message LIKE '%errno 1205%'")" "1"
-if (( took >= 3 && took <= 8 )); then pass "gave up in ${took}s"; else fail "gave up in ${took}s, expected 3-8s"; fi
+# 3 attempts x lock_wait_timeout 1s + 2 sleeps of 1s = about 5s. MariaDB measured 9s: its ALTER TABLE can wait
+# on the metadata lock more than once per attempt (shared-upgradable, then exclusive), each wait bounded by
+# lock_wait_timeout, so each attempt costs up to about 2x. MySQL keeps the strict upper bound.
+max_took=8
+if [[ "$(q "SELECT VERSION() LIKE '%MariaDB%'")" == "1" ]]; then max_took=11; fi
+if (( took >= 3 && took <= max_took )); then pass "gave up in ${took}s"; else fail "gave up in ${took}s, expected 3-${max_took}s"; fi
 eq "layout unchanged" "$(parts t locked)" "p0,p10,pmax"
 
 wait "$holder"

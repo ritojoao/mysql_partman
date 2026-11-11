@@ -54,8 +54,19 @@ proc: BEGIN
       -- Group Replication: this server's role in the group. No row (not a member), an empty table or no
       -- privilege on it: no decision from the group, the run goes on as on a server without it.
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_role = NULL;
-      SET v_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members
-                     WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1);
+      -- server_uuid does not exist in MariaDB and a routine that names it fails at CREATE: dynamic SQL, MySQL only
+      -- (MariaDB has no Group Replication; the role stays NULL).
+      SET v_role = NULL;
+      IF _server_flavor() = 'mysql' THEN
+        SET @partman_role = NULL;
+        -- A scalar subquery, not SELECT ... INTO: no row must not raise NOT FOUND for the cursor handler below.
+        SET @partman_q = CONCAT('SET @partman_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members ',
+                                'WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1)');
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET v_role = @partman_role;
+      END IF;
     END;
     -- super_read_only and innodb_read_only are read dynamically, on MySQL only (MariaDB: 0)
     SET @partman_sro = 0, @partman_iro = 0;

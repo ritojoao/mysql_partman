@@ -67,24 +67,26 @@ BEGIN
                         ' (', v_clause, ')');
 
   -- JSON_MERGE_PATCH drops the keys whose value is null, which leaves the options that are set
+  -- The keys are listed in the order MySQL stores them (shorter key first, then bytewise), so that MariaDB, which
+  -- keeps the order of JSON_OBJECT, prints the same text.
   SELECT JSON_MERGE_PATCH('{}', JSON_OBJECT(
-           'premake', GREATEST(premake, 1),
-           'automatic_maintenance', automatic_maintenance,
-           'infinite_time_partitions', infinite_time_partitions,
-           'retention_keep_table', retention_keep_table,
-           'retention_keep_index', retention_keep_index,
-           'offset_id', IF(partition_type = 'id', offset_id, NULL),
-           'date_trunc_interval', date_trunc_interval,
-           'epoch', IF(epoch = 'none' OR epoch LIKE 'text\_%', NULL, epoch),
-           'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
-           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, JSON_EXTRACT('false', '$')),
            'list', IF(partition_method = 'list_columns', JSON_EXTRACT('true', '$'), NULL),
+           'pmax', IF(has_pmax = 1 OR partition_method = 'list_columns', NULL, JSON_EXTRACT('false', '$')),
            'uuid', CASE partition_method WHEN 'range_columns_uuid7' THEN 'v7' WHEN 'range_columns_uuid7_text' THEN 'v7' WHEN 'range_columns_uuid1' THEN 'v1' END,
+           'epoch', IF(epoch = 'none' OR epoch LIKE 'text\_%', NULL, epoch),
+           'premake', GREATEST(premake, 1),
+           'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'retention', retention,
+           'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
+           'datetime_string', datetime_string,
            'retention_schema', retention_schema,
            'maintenance_order', maintenance_order,
-           'partition_data_directory', partition_data_directory,
-           'datetime_string', datetime_string)),
+           'date_trunc_interval', date_trunc_interval,
+           'retention_keep_index', retention_keep_index,
+           'retention_keep_table', retention_keep_table,
+           'automatic_maintenance', automatic_maintenance,
+           'infinite_time_partitions', infinite_time_partitions,
+           'partition_data_directory', partition_data_directory)),
          CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,
                 ', lock_wait_timeout = ', lock_wait_timeout,

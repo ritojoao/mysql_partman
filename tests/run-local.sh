@@ -24,6 +24,7 @@ if [[ -z "${MPM_CLIENT:-}" ]]; then
   if command -v mysql >/dev/null 2>&1; then MPM_CLIENT=mysql; else MPM_CLIENT=mariadb; fi
 fi
 export MPM_CLIENT
+if [[ -z "${MYSQLDUMP:-}" && "$MPM_CLIENT" == mariadb* ]]; then export MYSQLDUMP=mariadb-dump; fi
 command -v "$MPM_CLIENT" >/dev/null 2>&1 || { echo "$MPM_CLIENT client not found in PATH" >&2; exit 2; }
 
 echo "WARNING: this run DROPs schemas t, t_archive and tap and TRUNCATEs partman.part_config," >&2

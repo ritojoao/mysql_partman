@@ -2,7 +2,7 @@
 CALL tap.plan(19);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 CREATE TABLE t.k (id BIGINT NOT NULL, d DATETIME NOT NULL, v INT NULL, PRIMARY KEY (id, d));
 CALL partman.create_partition('t.k', 'd', '1 day',

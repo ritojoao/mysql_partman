@@ -3,7 +3,7 @@
 CALL tap.plan(54);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 
 -- ---- creation ------------------------------------------------------------------------------------
 CREATE TABLE t.l (id BIGINT NOT NULL PRIMARY KEY, v INT);

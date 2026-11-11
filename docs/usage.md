@@ -11,10 +11,10 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.8.0.sql
+mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
-Upgrading from 0.7.0: no table changes; install the file over the old one (`updates/mysql_partman--0.7.0--0.8.0.sql` is a placeholder).
+Upgrading from 0.8.0: no table changes; install the file over the old one (`updates/mysql_partman--0.8.0--0.9.0.sql` is a placeholder).
 
 Upgrading from 0.6.0: apply `updates/mysql_partman--0.6.0--0.7.0.sql` first (it adds four columns to `part_config`; the install file refuses to run on the 0.6.0 layout).
 
@@ -73,9 +73,9 @@ CALL partman.create_parent('app.events', 'created_at', 'time', '1 day', 4);
 | argument | values |
 |---|---|
 | `table` | `'schema.table'`, always schema-qualified |
-| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for second, minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, and a `BINARY(16)` column with the `uuid` option holds UUIDv7 (`create_partition` only) |
+| `column` | `DATE`, `DATETIME` or `TIMESTAMP` (`DATETIME` or `TIMESTAMP` only for second, minute and hour) for `time`, any integer type for `id`; an integer column with the `epoch` option is a `time` column, a `BINARY(16)` column with the `uuid` option holds UUIDv7 or UUIDv1, and a `CHAR`/`VARCHAR` column holds a UUIDv7 as text (`uuid`) or a time as text (`text_format`) (`create_partition` only) |
 | `type` | `'time'` or `'id'` |
-| `interval` | `'<n> <unit>'` with unit `second`, `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Second, minute and hour intervals need a `DATETIME` column and must divide one day evenly (`'30 second'`, `'10 minute'`, `'6 hour'`; not `'7 minute'`); a 1 second interval is 86400 partitions a day, so it needs a short `retention`, and the `max_partitions_per_run` guard stops catch-up after a gap |
+| `interval` | `'<n> <unit>'` with unit `second`, `minute`, `hour`, `day`, `week`, `month` or `year` (plural accepted, for example `'15 minutes'`, `'2 week'`), the aliases `hourly`, `daily`, `weekly`, `monthly`, `quarterly` (= `'3 month'`), `yearly`, or an integer such as `'1000000'` for `id`. Second, minute and hour intervals need a `DATETIME` or `TIMESTAMP` column and must divide one day evenly (`'30 second'`, `'10 minute'`, `'6 hour'`; not `'7 minute'`); a 1 second interval is 86400 partitions a day, so it needs a short `retention`, and the `max_partitions_per_run` guard stops catch-up after a gap |
 | `premake` | partitions kept ahead of the current one; `NULL` means the setting `default_premake` (4) |
 
 The table must be either:
@@ -112,10 +112,15 @@ CALL partman.create_partition('app.orders', 'id', '1000', '{"premake": 2, "offse
 | `epoch` | `time` | `'seconds'`, `'milliseconds'`, `'microseconds'` or `'nanoseconds'` (or `'none'`, the default) on an integer column that holds a Unix time; bounds are the integer epoch value of the boundary in UTC |
 | `pmax` | both | `false`: no catch-all partition; maintenance grows the layout with `ADD PARTITION`, and an insert beyond the last partition fails |
 | `list` | `id` | `true`, interval `'1'` only: `LIST COLUMNS`, one partition per id, no catch-all |
-| `uuid` | `time` | `'v7'` (experimental): a `BINARY(16)` column of UUIDv7 values, bounds are the smallest UUID of each boundary instant in UTC |
+| `uuid` | `time` | `'v7'` (experimental): a `BINARY(16)` column of UUIDv7 values, bounds are the smallest UUID of each boundary instant in UTC; `'v7'` also takes a `CHAR`/`VARCHAR` of 36 or more characters, and `'v1'` a `BINARY(16)` filled by `UUID_TO_BIN(UUID(), 1)` |
+| `text_format` | `time` | `'datetime'`, `'date'`, `'compact'`, `'iso8601'` or `'yyyymmdd'`: a `CHAR`/`VARCHAR` column holds a time as fixed-width text; not with `epoch` or `uuid` |
 | `allow_copy` | both | `true`: partition a table that has rows with one blocking `ALTER TABLE`; the partitions cover the existing rows (see [docs/migrate_to_partman.md](migrate_to_partman.md)) |
 | `retention`, `retention_keep_table`, `retention_schema`, `retention_keep_index` | both | as in `part_config`; `retention_schema` must exist |
 | `maintenance_order` | both | integer or `null` |
+| `dry_run` | both | `true` (a JSON boolean): validate and return the `ALTER` and the gh-ost and pt-online-schema-change command lines; change nothing |
+| `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | both | HASH or KEY subpartitions, all three or none: `"hash"` or `"key"`, an expression or column list, 1 to 1024 |
+| `partition_data_directory` | both | `DATA DIRECTORY` of the partitions created from then on |
+| `datetime_string` | `time` | `DATE_FORMAT` pattern (`%Y %m %d %H %i %s` and `_`) for the date part of partition names |
 
 `NULL` options mean all defaults. A key that is unknown, a wrong type or an
 out-of-range value is an error that names the key.
@@ -124,7 +129,7 @@ out-of-range value is an error that names the key.
 
 `part_config.partition_method` records the form of each table: `range_columns`,
 `range_unix_timestamp`, `range_int_epoch`, `range_to_days`, `range_to_seconds`, `range_year`,
-`range_columns_uuid7` and `list_columns`. An existing layout is detected and kept; new tables
+`range_columns_uuid7`, `range_columns_uuid7_text`, `range_columns_uuid1`, `range_columns_text` and `list_columns`. An existing layout is detected and kept; new tables
 get `RANGE COLUMNS` (`RANGE (UNIX_TIMESTAMP())` for `TIMESTAMP`). `has_pmax` is 0 for tables
 created or adopted with `"pmax": false` and for every `LIST` table: they are grown with
 `ADD PARTITION`, retention keeps the last partition, and `check_default` skips them.
@@ -408,3 +413,9 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 - Prometheus metrics.
 - Run only on the primary in a replication topology.
 - MariaDB in the test matrix.
+
+## Examples
+
+Runnable scripts that create their own schema, show one task each and drop what they created are in
+[`examples/`](../examples/README.md): a daily time series, id ranges, adopting an existing table, retention with
+an archive schema, and the monitoring queries.

@@ -41,7 +41,7 @@ CALL partman.run_maintenance_table('t.events', NULL, TRUE);
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-40''', '1', 'dry run does not purge');
 
 -- one DELETE of at most 10000 rows per run
-SET SESSION cte_max_recursion_depth = 20000;
+CALL tap.set_recursion_depth(20000);
 INSERT INTO partman.part_log (action, status, message, logged_at)
   WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10005)
   SELECT 'maintenance', 'ok', 'bulk', NOW(3) - INTERVAL 300 DAY FROM n;

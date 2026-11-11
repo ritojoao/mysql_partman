@@ -5,7 +5,7 @@ CALL tap.plan(17);
 SET SESSION time_zone = '+00:00';
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 DROP DATABASE IF EXISTS tuu;
 CREATE DATABASE tuu;
 
@@ -30,7 +30,7 @@ CALL tap.has_partition('tuu', 'v1', 'p20261122', 'v1: premake follows the clock'
 
 -- v7 text, lowercase canonical
 CALL tap.set_now('2026-11-10 12:00:00');
-CREATE TABLE tuu.t7 (id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL, v INT, PRIMARY KEY (id));
+CREATE TABLE tuu.t7 (id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL, v INT, PRIMARY KEY (id));
 CALL tap.lives_ok('CALL partman.create_partition(''tuu.t7'', ''id'', ''1 day'', ''{"premake": 2, "uuid": "v7"}'')', 'v7 text: create_partition');
 SET @x = LPAD(LOWER(HEX(UNIX_TIMESTAMP('2026-11-11 00:00:00') * 1000)), 12, '0');
 CALL tap.query_is('SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''tuu'' AND TABLE_NAME = ''t7'' AND PARTITION_NAME = ''p20261110''',
@@ -59,6 +59,7 @@ CREATE TABLE tuu.r5 (id BINARY(16) NOT NULL, PRIMARY KEY (id))
     PARTITION p20261111 VALUES LESS THAN (_binary 0x1F000000000000000000000000000000),
     PARTITION pmax VALUES LESS THAN (MAXVALUE));
 INSERT INTO tuu.r5 VALUES (UNHEX('6CCD780CBABA11EE8B8E0242AC110002'));
+CALL tap.skip_mariadb(1, 'create_partition refuses the control column first (uuid7 control columns are not supported on this server version)');
 CALL tap.throws_ok('CALL partman.create_partition(''tuu.r5'', ''id'', ''1 day'', ''{"premake": 1, "uuid": "v1"}'')',
                    '^partman: rows do not look like UUID_TO_BIN\\(UUID\\(\\), 1\\)', 'v1 adoption of an unswapped table');
 

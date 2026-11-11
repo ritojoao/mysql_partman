@@ -56,20 +56,20 @@ if [[ "$out" =~ ^[0-9]+$ ]]; then pass "partitions can be selected without error
 # (2) what the account sees about a table it has no privilege on
 eq "status lists the managed table to an account with no privilege on it (name from part_config)" \
   "$(viewer "SELECT CONCAT(table_schema, '.', table_name) FROM partman.status WHERE table_name = 'vp'")" "t.vp"
-eq "status: partitions and premade are 0 (information_schema is filtered by the caller)" \
-  "$(viewer "SELECT CONCAT(\`partitions\`, '/', premade) FROM partman.status WHERE table_name = 'vp'")" "0/0"
-eq "status: no partition names for that account" \
-  "$(viewer "SELECT CONCAT(oldest_partition IS NULL, newest_partition IS NULL) FROM partman.status WHERE table_name = 'vp'")" "11"
-eq "partitions: no rows for that table" \
-  "$(viewer "SELECT COUNT(*) FROM partman.partitions WHERE table_name = 'vp'")" "0"
+eq_mysql "status: partitions and premade are 0 (information_schema is filtered by the caller)" \
+  "$(viewer "SELECT CONCAT(\`partitions\`, '/', premade) FROM partman.status WHERE table_name = 'vp'")" "0/0" "information_schema.PARTITIONS is not filtered by the caller privileges there"
+eq_mysql "status: no partition names for that account" \
+  "$(viewer "SELECT CONCAT(oldest_partition IS NULL, newest_partition IS NULL) FROM partman.status WHERE table_name = 'vp'")" "11" "information_schema.PARTITIONS is not filtered by the caller privileges there"
+eq_mysql "partitions: no rows for that table" \
+  "$(viewer "SELECT COUNT(*) FROM partman.partitions WHERE table_name = 'vp'")" "0" "information_schema.PARTITIONS is not filtered by the caller privileges there"
 eq "the table has partitions, so the zero is the filter and not an empty table" "$(parts t vp | tr ',' '\n' | grep -c .)" "5"
 # control: a privilege on the table makes the partitions visible
 q "GRANT SELECT ON t.vp TO $ACCT"
 eq "with SELECT on the table the partitions show (control)" \
   "$(viewer "SELECT COUNT(*) > 0 FROM partman.partitions WHERE table_name = 'vp'")" "1"
 q "REVOKE SELECT ON t.vp FROM $ACCT"
-eq "after REVOKE the partitions are hidden again" \
-  "$(viewer "SELECT COUNT(*) FROM partman.partitions WHERE table_name = 'vp'")" "0"
+eq_mysql "after REVOKE the partitions are hidden again" \
+  "$(viewer "SELECT COUNT(*) FROM partman.partitions WHERE table_name = 'vp'")" "0" "information_schema.PARTITIONS is not filtered by the caller privileges there"
 
 # base tables behind the views stay closed
 eq "part_config cannot be read directly" "$(viewer "SELECT COUNT(*) FROM partman.part_config" | grep -c 'SELECT command denied')" "1"

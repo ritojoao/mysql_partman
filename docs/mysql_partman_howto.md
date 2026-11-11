@@ -17,9 +17,12 @@ Worked examples. Each section says which version it needs; check
 - [A layout without pmax](#a-layout-without-pmax)
 - [One partition per id (LIST)](#one-partition-per-id-list)
 - [UUIDv7 keys (experimental)](#uuidv7-keys-experimental)
+- [Subpartitions](#subpartitions)
 - [Backfilling old data](#backfilling-old-data)
 - [Replication and failover](#replication-and-failover)
 - [RDS and Aurora](#rds-and-aurora)
+- [Running without root](#running-without-root)
+- [Archiving and dropping retained tables](#archiving-and-dropping-retained-tables)
 - [Removing partitioning](#removing-partitioning)
 
 ## Daily partitions by time
@@ -165,10 +168,14 @@ CALL partman.create_parent('app.metrics', 'day', 'time', '1 month', 3);
 Existing partitions keep their names and data. mysql_partman reads boundaries
 from the data dictionary, so any naming scheme works. New partitions use
 mysql_partman's names. If the last partition is not `MAXVALUE`, add one first
-(a metadata-only change), or adopt in strict mode with `"pmax": false`:
+(a metadata-only change), or adopt the layout as it is with `create_partition` and the option `"pmax": false`
+(`create_parent` takes no options):
 
 ```sql
 ALTER TABLE app.metrics ADD PARTITION (PARTITION pmax VALUES LESS THAN (MAXVALUE));
+
+-- or, without adding pmax
+CALL partman.create_partition('app.metrics', 'day', '1 month', '{"premake": 3, "pmax": false}');
 ```
 
 Coming from yahoo/mysql_partition_manager or a Zabbix partitioning script: disable

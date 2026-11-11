@@ -306,7 +306,7 @@ BEGIN
       CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
-         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', v_upper, 'rows', v_total)
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED))
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -339,7 +339,7 @@ BEGIN
           SET v_phase = 'in';
           UPDATE part_config
              SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
-                                                       'key', NULL, 'rows', v_total, 'rows_in', v_rows_in)
+                                                       'key', NULL, 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
            WHERE id = v_id;
           CALL _log(v_id, 'partition_data', 'ok', NULL,
                     CONCAT('phase out done: ', v_total, ' rows staged in ', v_stage_full, '; copying them back'));
@@ -354,7 +354,7 @@ BEGIN
         SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
         UPDATE part_config
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
-                                                     'key', v_upper, 'rows', v_total, 'rows_in', v_rows_in)
+                                                     'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
         COMMIT;
         SET v_in_txn = FALSE;
@@ -391,7 +391,7 @@ BEGIN
         SET v_rows_in = v_rows_in + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
         UPDATE part_config
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
-                                                     'key', v_upper, 'rows', v_total, 'rows_in', v_rows_in)
+                                                     'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
         COMMIT;
         SET v_in_txn = FALSE;
@@ -439,7 +439,7 @@ BEGIN
         CALL _create_until(v_id, 'id', NULL, CAST(v_cmax AS SIGNED), TRUE);
       END IF;
       SET v_batches = v_batches + 1;
-      UPDATE part_config SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'slices', v_batches) WHERE id = v_id;
+      UPDATE part_config SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'slices', CAST(v_batches AS SIGNED)) WHERE id = v_id;
       CALL _log(v_id, 'partition_data', 'ok', NULL, CONCAT('slice ', v_batches, ': partitions created up to ', v_cmax));
       IF v_sleep > 0 THEN
         DO SLEEP(v_sleep);

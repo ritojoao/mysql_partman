@@ -1,8 +1,8 @@
 -- SUBPARTITION BY HASH on an id table: create, premake, retention (DROP), views
 CALL tap.plan(14);
 SET @partman_quiet = 1;
-SET SESSION information_schema_stats_expiry = 0;
-SET cte_max_recursion_depth = 10000;
+CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
+CALL tap.set_recursion_depth(10000);
 
 CREATE TABLE t.items (id BIGINT NOT NULL, note VARCHAR(20), PRIMARY KEY (id));
 CALL partman.create_partition('t.items', 'id', '1000',
