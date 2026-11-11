@@ -1,11 +1,14 @@
--- mysql_partman 0.8.0 -> 0.9.0: no table changes.
+-- mysql_partman 0.8.0 -> 0.9.0: comment change only. Apply, then install dist/mysql_partman--0.9.0.sql.
+--   mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
 -- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config and part_log keep their
--- layout, so there is nothing to apply here:
--- install dist/mysql_partman--0.9.0.sql straight over 0.8.0 (routines and the event are replaced,
--- tables and data are kept).
---   mysql -u root -p < dist/mysql_partman--0.9.0.sql
--- There is nothing to guard: it changes nothing, so running it twice is harmless and it never raises
--- 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh looks for that name).
--- This file exists so that every release has an update file and the chain 0.2.0 -> ... -> 0.9.0 is complete.
+-- layout; the only change is the comment of part_log.action, which now lists all eleven actions the code writes
+-- (metadata only; no data is touched and no table is rebuilt).
+-- The MODIFY repeats the full column definition, so it works on MySQL and MariaDB and running it twice is harmless:
+-- there is nothing to guard and it never raises 'partman: update 0.8.0--0.9.0 already applied'
+-- (bin/release-check.sh looks for that name).
 
-DO 0;
+USE partman;
+
+-- Comment only (no layout change): part_log.action lists every action.
+ALTER TABLE part_log
+  MODIFY COLUMN action VARCHAR(32) NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance';
