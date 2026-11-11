@@ -575,9 +575,16 @@ the same on every run. The newest partition is never removed.
 An archive table left by an interrupted run is handled by what it holds. An empty
 one is reused (it is made plain with `REMOVE PARTITIONING` if needed). One with rows
 while the partition is empty means the run stopped after `EXCHANGE`; only the
-`DROP PARTITION` is left. One with rows while the partition also has rows is never
-overwritten: retention logs an `error` naming the table and the partition, keeps the
-partition and goes on with the next one.
+`DROP PARTITION` is left (with `retention_keep_index = 0` its secondary indexes are
+dropped then too, when its columns match the table's). One with rows while the partition
+also has rows is never overwritten: retention logs an `error` naming the table and the
+partition, keeps the partition and goes on with the next one.
+
+A statement that fails for one partition (the archive name taken by a table of another
+structure, an unknown `retention_schema`, a lock timeout) is logged as an `error` and
+retention goes on with the next expired partition, oldest first. A partition is dropped
+only after its own `EXCHANGE`. The run counts as failed, so `maintenance_last_run` stays
+NULL, and the next run retries the partitions that stayed.
 
 `retention_keep_table = 1` uses `EXCHANGE PARTITION`, which MySQL refuses when the
 table has columns added with `ALGORITHM=INSTANT`. Maintenance detects this and

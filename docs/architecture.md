@@ -229,7 +229,9 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
    `DROP PARTITION`, and with `retention_keep_index = 0` the archive's secondary
    indexes are dropped. An existing archive is reused when empty; one holding rows
    next to a partition that also has rows is an `error` for that partition and the
-   loop goes on. Otherwise a single `DROP PARTITION p1, p2, ...`. ADD and DROP are
+   loop goes on, as it does after any failed statement (the run is marked failed);
+   one holding rows next to an empty partition (interrupted after `EXCHANGE`) only
+   needs the `DROP PARTITION`, and its indexes are dropped when the keep-index setting asks. Otherwise a single `DROP PARTITION p1, p2, ...`. ADD and DROP are
    never in one statement.
 8. Set `maintenance_last_run`. On error it is set to NULL, which monitoring picks up.
 

@@ -235,7 +235,8 @@ never dropped. Archive tables are named `<table>_<partition>` (for example
 when it is `NULL`. Names over 64 characters become `<table prefix>_<8 hex of SHA-256>_<partition>`.
 An empty archive table left by an interrupted run is reused; one that holds rows while the
 partition also has rows is never overwritten: retention logs an error for that partition and
-goes on. Tables with columns added by `ALGORITHM=INSTANT` cannot use `EXCHANGE`: retention logs
+goes on. The same holds for any statement that fails for one partition: the others are still
+archived, oldest first, and the next run retries the one that stayed. Tables with columns added by `ALGORITHM=INSTANT` cannot use `EXCHANGE`: retention logs
 an `alert` and is skipped (premake continues) until the table is rebuilt.
 
 `bin/dump_partition.sh SCHEMA.TABLE` dumps one archive table with `mysqldump`, writes a SHA-256
