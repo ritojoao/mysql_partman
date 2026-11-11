@@ -1692,7 +1692,7 @@ DELIMITER $$
 -- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
 --   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
 --           pmax_repair_max_rows check do not apply; the 8192 limit still does
--- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch.
+-- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch and UUID columns.
 CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT, IN p_bulk BOOL)
 proc: BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
@@ -1844,8 +1844,9 @@ DELIMITER $$
 -- means the configured value. Raises an error when no retention is configured or given, or when a
 -- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
 -- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
--- the same partitions at once; a dry run changes nothing and takes no lock. lock_wait_timeout and
--- group_concat_max_len are restored also when a statement fails. Result set and partman.partman_result, one row per statement:
+-- the same partitions at once; a dry run changes nothing and takes no lock. The session lock_wait_timeout,
+-- group_concat_max_len and time zone are restored also when a statement fails.
+-- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
                                  IN p_keep_table TINYINT, IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
@@ -2619,8 +2620,8 @@ DELIMITER $$
 
 -- Retention for one managed table, with explicit values: the partitions that expired are dropped, or
 -- exchanged into archive tables (p_keep = 1). The last partition before pmax (the last one, without pmax) is never removed.
--- Used by _maintain_one with the configured values and by drop_partition_time and drop_partition_id
--- with the ones the caller gave. Nothing in part_config changes.
+-- Used by _maintain_core (through _maintain_one) with the configured values and by _drop_partition (behind
+-- drop_partition_time and drop_partition_id) with the ones the caller gave. Nothing in part_config changes.
 --   p_retention   time: interval '<n> <unit>'; id: an integer in a string
 --   p_keep        1 = EXCHANGE into archive tables, 0 = DROP PARTITION
 --   p_rschema     schema for archive tables; NULL = the schema of the table
@@ -2840,8 +2841,10 @@ DELIMITER $$
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
--- The lock and the session values are released and restored also when a statement fails.
--- A run over every table ends by purging part_log rows older than setting log_retention_days.
+-- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
+-- returns no rows). The lock and the session values are released and restored also when a statement fails.
+-- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
+-- at most 10000 rows per call.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3))
 proc: BEGIN
@@ -3276,13 +3279,16 @@ DELIMITER $$
 
 -- Put a table under management, with options. The partition type comes from the column:
 -- DATE, DATETIME and TIMESTAMP are time (TIMESTAMP: RANGE (UNIX_TIMESTAMP(col)), session time zone
--- stored in part_config.time_zone), integer types are id, an integer with option epoch is time.
+-- stored in part_config.time_zone), integer types are id, an integer with option epoch is time, as is a
+-- CHAR/VARCHAR with option text_format; BINARY(16) with option uuid holds UUIDv7 (or v1) values.
 --   p_table    'schema.table', empty and unpartitioned, or already partitioned
 --              by RANGE COLUMNS(p_control) with pmax VALUES LESS THAN (MAXVALUE) last
 --   p_interval as in create_parent
 --   p_options  JSON object or NULL (defaults). Keys: premake, start_partition, offset_id,
---              date_trunc_interval, epoch, automatic_maintenance, infinite_time_partitions, retention,
---              retention_keep_table, retention_keep_index, retention_schema, maintenance_order.
+--              date_trunc_interval, epoch, text_format, uuid, list, pmax, automatic_maintenance,
+--              infinite_time_partitions, retention, retention_keep_table, retention_keep_index,
+--              retention_schema, maintenance_order, sub_partition_method, sub_partition_expr,
+--              sub_partitions, partition_data_directory, datetime_string, allow_copy, dry_run.
 --              See docs/mysql_partman.md. Unknown keys and bad values raise 'partman: ' errors.
 CREATE PROCEDURE create_partition(IN p_table VARCHAR(261), IN p_control VARCHAR(64),
                                   IN p_interval VARCHAR(32), IN p_options JSON)
@@ -3296,7 +3302,8 @@ DROP PROCEDURE IF EXISTS create_partition_id;
 DELIMITER $$
 
 -- Create every partition of an id table from the last bound up to the one that holds p_until, by
--- splitting pmax (ADD PARTITION when the table has no pmax; LIST layouts add one partition per id). Rules and errors as in create_partition_time.
+-- splitting pmax (ADD PARTITION when the table has no pmax; LIST layouts add one partition per id).
+-- Rules and errors as in create_partition_time.
 CREATE PROCEDURE create_partition_id(IN p_table VARCHAR(261), IN p_until BIGINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -3314,8 +3321,9 @@ DELIMITER $$
 
 -- Create every partition of a time table from the last bound up to the one that holds p_until, by
 -- splitting pmax (or appending with ADD PARTITION when the table has no pmax), for example before a backfill.
--- Same rules as maintenance: pmax must be empty or hold at most pmax_repair_max_rows rows, and no more than max_partitions_per_run partitions are created; beyond
--- that it raises an error and creates nothing. Does nothing when the partition exists. Logged as create_partition.
+-- Same rules as maintenance: pmax must be empty or hold at most pmax_repair_max_rows rows, and no more than
+-- max_partitions_per_run partitions are created; beyond that it raises an error and creates nothing.
+-- Does nothing when the partition exists. Logged as create_partition.
 CREATE PROCEDURE create_partition_time(IN p_table VARCHAR(261), IN p_until DATETIME)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -3331,11 +3339,11 @@ DROP PROCEDURE IF EXISTS drop_partition_id;
 
 DELIMITER $$
 
--- Apply retention once to a id table, now, without changing part_config. A NULL argument means the
+-- Apply retention once to an id table, now, without changing part_config. A NULL argument means the
 -- configured value; with no retention configured and none given it raises an error. The last partition
--- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
--- p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns the statements
--- (action, statement, message) without running them. Logged as retention, like maintenance does.
+-- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions
+-- into archive tables (in p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns
+-- the statements (action, statement, message) without running them. Logged as retention, like maintenance does.
 CREATE PROCEDURE drop_partition_id(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
@@ -3349,9 +3357,9 @@ DELIMITER $$
 
 -- Apply retention once to a time table, now, without changing part_config. A NULL argument means the
 -- configured value; with no retention configured and none given it raises an error. The last partition
--- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions into archive tables (in
--- p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns the statements
--- (action, statement, message) without running them. Logged as retention, like maintenance does.
+-- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions
+-- into archive tables (in p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns
+-- the statements (action, statement, message) without running them. Logged as retention, like maintenance does.
 CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
@@ -3372,7 +3380,7 @@ DELIMITER $$
 --                   (a subpartitioned table: ... SUBPARTITION BY HASH(expr) SUBPARTITIONS n (...); the subpartitions
 --                   take their default names, and DATA DIRECTORY of single partitions is not part of it)
 --   create_partition  CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');
---                   the options that are not the default (premake at least 1, as create_partition requires);
+--                   the options of the table, null ones left out (premake at least 1, as create_partition requires);
 --                   no start_partition: run it on a table already carrying the PARTITION BY clause (the subpartitioning
 --                   is read from the table, so it has no option here; partition_data_directory does)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
@@ -3507,7 +3515,9 @@ DELIMITER $$
 -- order and method too) to resume. A stage drain resumes in the phase it stopped in, with the staging table it
 -- recorded; batches counts the batches of both phases.
 -- Scheduled maintenance skips the table meanwhile. A batch that fails is rolled back whole. Logged as
--- partition_data. Needs a primary key, without binary, float, enum or set columns in it, on the source.
+-- partition_data. One run per table at a time (GET_LOCK partman_data_<id>, not waited for). Needs a primary key
+-- on the source (on the table itself for method stage), without binary, blob, float, double, bit, json, enum,
+-- set or geometry columns in it.
 CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(261), IN p_source_table VARCHAR(261), IN p_options JSON)
 BEGIN
   DECLARE v_id INT UNSIGNED;
@@ -4194,7 +4204,7 @@ DROP PROCEDURE IF EXISTS run_maintenance_proc;
 
 DELIMITER $$
 
--- Same work as run_maintenance(), one table at a time.
+-- Same work as run_maintenance(), with the wait between tables and the analyze setting overridable.
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
 --   p_analyze  1/0 = override the analyze setting; NULL = use it
 CREATE PROCEDURE run_maintenance_proc(IN p_wait DECIMAL(10,3), IN p_analyze TINYINT)
@@ -4208,7 +4218,7 @@ DROP PROCEDURE IF EXISTS run_maintenance_table;
 DELIMITER $$
 
 -- Maintain one table ('schema.table'), or every table with automatic_maintenance = 1 when p_table is NULL.
---   p_analyze  1/0 = override the analyze setting; NULL = use it (accepted now, ANALYZE itself comes later)
+--   p_analyze  1/0 = override the analyze setting; NULL = use it (analyze_new_partition, then setting analyze)
 --   p_dry_run  1 = change nothing; the statements are written to part_log with status dry_run and
 --              returned as a result set (action, statement, message)
 CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL)
@@ -4222,7 +4232,7 @@ DROP PROCEDURE IF EXISTS show_partition_info;
 DELIMITER $$
 
 -- The row show_partitions returns for one partition (same columns, also in partman.partman_result).
--- Raises 'partman: partition not found' when the table has no partition of that name.
+-- Raises 'partman: partition not found: <name>' when the table has no partition of that name.
 CREATE PROCEDURE show_partition_info(IN p_table VARCHAR(261), IN p_partition VARCHAR(64))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -4708,7 +4718,7 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 -- estimates or counts of the moment you read; nothing is scanned.
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
---                           after now (UTC for epoch tables). Id: after the last partition that holds rows (estimates).
+--                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
