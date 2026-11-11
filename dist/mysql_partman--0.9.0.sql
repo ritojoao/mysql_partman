@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS part_config (
   control_type             VARCHAR(64)  NOT NULL COMMENT 'DATA_TYPE of control_column',
   partition_type           ENUM('time','id') NOT NULL,
   partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, range_columns_custom, list_columns',
-  partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (minute, hour, day, week, month, year) or an integer for id',
+  partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (second, minute, hour, day, week, month, year) or an integer for id',
   epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds; text_<format> for range_columns_text',
   offset_id                BIGINT       NOT NULL DEFAULT 0 COMMENT 'id partitions: shift of the first boundary',
   date_trunc_interval      VARCHAR(16)  NULL COMMENT 'time partitions: truncate the first boundary to this unit',
@@ -2334,10 +2334,16 @@ BEGIN
       DECLARE v_cdesc VARCHAR(64);
       DECLARE c_bounds CURSOR FOR
         SELECT pos, bound_desc FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' ORDER BY pos;
+      -- an error in the user function must not leave the second session table behind
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION
+      BEGIN
+        DROP TEMPORARY TABLE IF EXISTS _partition_decoded_t;
+        RESIGNAL;
+      END;
 
       OPEN c_bounds;
       decode_loop: LOOP
-        -- the handler covers the FETCH alone: a NOT FOUND raised by the user function must not end the pass
+        -- the handler covers the FETCH alone, so only the end of the cursor sets v_done
         BEGIN
           DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
           FETCH c_bounds INTO v_cpos, v_cdesc;
@@ -4508,8 +4514,11 @@ BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_job, v_other BIGINT UNSIGNED;
   DECLARE v_int BIGINT;
-  DECLARE v_flag TINYINT;
-  DECLARE v_mval JSON;
+  DECLARE v_flag, v_allow_trg, v_haspmax TINYINT;
+  DECLARE v_mval, v_sval JSON;
+  DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_stage_given BOOL DEFAULT FALSE;
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -4533,16 +4542,39 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_int);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_int);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_flag);
-  CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_flag);
+  CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_allow_trg);
+  -- the same cheap checks as partition_data_proc, so that a bad combination is refused now and not when the job runs
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.method') THEN
     SET v_mval = JSON_EXTRACT(p_options, '$.method');
-    IF NOT (JSON_TYPE(v_mval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_mval)) IN ('reorganize', 'stage'))
-       AND JSON_TYPE(v_mval) <> 'NULL' THEN
+    IF JSON_TYPE(v_mval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_mval)) IN ('reorganize', 'stage') THEN
+      SET v_method = LOWER(JSON_UNQUOTE(v_mval));
+    ELSEIF JSON_TYPE(v_mval) <> 'NULL' THEN
       CALL _fail('option method must be ''reorganize'' or ''stage''');
     END IF;
   END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.stage_table') THEN
+    SET v_sval = JSON_EXTRACT(p_options, '$.stage_table');
+    IF JSON_TYPE(v_sval) = 'STRING' AND CHAR_LENGTH(JSON_UNQUOTE(v_sval)) BETWEEN 1 AND 64 THEN
+      SET v_stage_given = TRUE;
+    ELSEIF JSON_TYPE(v_sval) <> 'NULL' THEN
+      CALL _fail('option stage_table must be a table name of 1 to 64 characters');
+    END IF;
+  END IF;
+  IF v_stage_given AND v_method <> 'stage' THEN
+    CALL _fail('option stage_table needs a pmax drain with option method stage');
+  END IF;
+  IF v_allow_trg AND v_method <> 'stage' THEN
+    CALL _fail('option allow_triggers needs a pmax drain with option method stage');
+  END IF;
 
-  SELECT table_schema, table_name INTO v_schema, v_table FROM part_config WHERE id = v_id;
+  SELECT table_schema, table_name, partition_method, has_pmax INTO v_schema, v_table, v_pm, v_haspmax
+    FROM part_config WHERE id = v_id;
+  IF NOT v_haspmax THEN
+    CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
+  END IF;
+  IF v_pm = 'range_columns_custom' AND v_method = 'stage' THEN
+    CALL _fail('option method stage is not supported with time_encoder and time_decoder');
+  END IF;
 
   -- one lock, so two callers cannot both pass the check below
   IF COALESCE(GET_LOCK('partman.async_queue', 5), 0) <> 1 THEN
