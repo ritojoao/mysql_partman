@@ -12,6 +12,10 @@ installs straight over 0.8.0. The routine count stays 69.
 - Fixed: a configuration row that disappears during a maintenance run is logged as an error for that table instead of ending the whole run.
 - `examples/`: five runnable scripts (daily time series, id ranges, adopting an existing table, retention and archive, monitoring queries), run by `tests/shell/test-examples.sh`.
 - docs: the reference, usage, how-to and FAQ were checked against the code; missing options, `version()`, `range_columns_text` and wrong signatures corrected.
+- Fixed: option keys of `partition_data_proc` and `undo_partition_proc` are matched case sensitively (`{"Batch_Size": 5}`
+  was accepted and then ignored) and a key containing a comma is refused.
+- tests: six `test-cov-*.sql` files (185 assertions) for the interval grammar, the option helpers, the calendar
+  functions, grid and partition names, the plain helpers, `_exec` and `_log`.
 - tests: `test-partition-data-names.sql` (stage drain with the same table name in two schemas, dotted and 64-character names), `test-handler-paths.sql`.
 
 ## 0.8.0
