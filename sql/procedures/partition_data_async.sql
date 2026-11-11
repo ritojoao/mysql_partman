@@ -18,7 +18,7 @@ BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_job, v_other BIGINT UNSIGNED;
   DECLARE v_int BIGINT;
-  DECLARE v_flag TINYINT;
+  DECLARE v_flag, v_allow_trg, v_haspmax TINYINT;
   DECLARE v_mval, v_sval JSON;
   DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
   DECLARE v_pm VARCHAR(32);
@@ -46,7 +46,7 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_int);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_int);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_flag);
-  CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_flag);
+  CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_allow_trg);
   -- the same cheap checks as partition_data_proc, so that a bad combination is refused now and not when the job runs
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.method') THEN
     SET v_mval = JSON_EXTRACT(p_options, '$.method');
@@ -67,11 +67,15 @@ BEGIN
   IF v_stage_given AND v_method <> 'stage' THEN
     CALL _fail('option stage_table needs a pmax drain with option method stage');
   END IF;
-  IF v_flag AND v_method <> 'stage' THEN
+  IF v_allow_trg AND v_method <> 'stage' THEN
     CALL _fail('option allow_triggers needs a pmax drain with option method stage');
   END IF;
 
-  SELECT table_schema, table_name, partition_method INTO v_schema, v_table, v_pm FROM part_config WHERE id = v_id;
+  SELECT table_schema, table_name, partition_method, has_pmax INTO v_schema, v_table, v_pm, v_haspmax
+    FROM part_config WHERE id = v_id;
+  IF NOT v_haspmax THEN
+    CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
+  END IF;
   IF v_pm = 'range_columns_custom' AND v_method = 'stage' THEN
     CALL _fail('option method stage is not supported with time_encoder and time_decoder');
   END IF;

@@ -153,7 +153,8 @@ fi
 
 # The watcher owns the flag only while its reason starts with the tag (an expired row is nobody's). Both
 # statements test that in the statement itself, so nothing can change between the test and the write. In the
-# UPDATE part the assignments run left to right, so reason and expires_at come last: the test reads the old row.
+# UPDATE part the assignments run left to right and a later one sees the earlier ones: reason changes only when
+# the test holds, and then to a tagged reason, so the test in expires_at gives the same answer.
 OWN="(LEFT(reason, ${#TAG}) = '$TAG' OR (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()))"
 if [[ -n "$reason" ]]; then
   echo "$PROG: throttle on: $reason (expires in $EXPIRY s)"

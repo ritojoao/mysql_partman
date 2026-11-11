@@ -80,7 +80,7 @@ BEGIN
 
       OPEN c_bounds;
       decode_loop: LOOP
-        -- the handler covers the FETCH alone: a NOT FOUND raised by the user function must not end the pass
+        -- the handler covers the FETCH alone, so only the end of the cursor sets v_done
         BEGIN
           DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
           FETCH c_bounds INTO v_cpos, v_cdesc;
