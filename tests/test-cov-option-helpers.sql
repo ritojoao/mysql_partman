@@ -1,5 +1,5 @@
 -- option helpers: _option_keys, _option_bool, _option_int (accepted values, defaults, bounds, exact messages)
-CALL tap.plan(32);
+CALL tap.plan(33);
 
 -- _option_keys
 CALL tap.lives_ok('CALL partman._option_keys(NULL, ''a,b'')', 'keys: NULL options are fine');
@@ -8,6 +8,7 @@ CALL tap.lives_ok('CALL partman._option_keys(''{"a":1,"b":2}'', ''a,b'')', 'keys
 CALL tap.throws_ok('CALL partman._option_keys(''{"a":1,"c":2}'', ''a,b'')', '^partman: unknown option c$', 'keys: unknown key named in the message');
 CALL tap.throws_ok('CALL partman._option_keys(''{"A":1}'', ''a,b'')', '^partman: unknown option A$', 'keys: matching is case sensitive');
 CALL tap.throws_ok('CALL partman._option_keys(''{"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk":1}'', ''a,b'')', '^partman: unknown option k{40}$', 'keys: long key cut to 40 characters');
+CALL tap.throws_ok('CALL partman._option_keys(''{"a,b":1}'', ''a,b'')', '^partman: unknown option a,b$', 'keys: a key spanning two allowed names is refused');
 CALL tap.throws_ok('CALL partman._option_keys(''[1]'', ''a,b'')', '^partman: options must be a JSON object$', 'keys: an array is refused');
 
 -- _option_bool: p_default, p_onoff

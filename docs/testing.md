@@ -242,7 +242,7 @@ File names mirror pg_partman where the case is the same.
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |
 | `test-cov-interval-variants.sql` (37) | interval texts: every alias, case and padding, `03 day`, `2 hours`, `3 weeks`, stored normal form, rejected texts with exact messages, no config row after a refusal | 0.7.x |
-| `test-cov-option-helpers.sql` (32) | `_option_keys`, `_option_bool`, `_option_int`: defaults, accepted types, bounds, exact error messages | 0.7.x |
+| `test-cov-option-helpers.sql` (33) | `_option_keys`, `_option_bool`, `_option_int`: defaults, accepted types, bounds, exact error messages | 0.7.x |
 | `test-cov-calendar-functions.sql` (28) | `_time_trunc`, `_time_steps`, `_time_add`: Monday weeks across New Year, quarters, month-end clamp, leap days, range overflow | 0.7.x |
 | `test-cov-grid-and-names.sql` (20) | `_time_floor` grid per unit, `_time_name` patterns, `_time_literal` | 0.7.x |
 | `test-cov-plain-helpers.sql` (40) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval` | 0.7.x |
