@@ -19,6 +19,8 @@ tables. Row counts are the estimates of `information_schema`.
 
 ## Queries
 
+Every action, status and error message is listed in [log_and_errors.md](log_and_errors.md), with more `part_log` queries.
+
 Tables whose maintenance is late (hourly event; two missed runs):
 
 ```sql
