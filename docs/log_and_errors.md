@@ -77,8 +77,8 @@ Other messages by action:
 | `retention` | `error` | `retention_keep_table = 1 cannot work with subpartitions (EXCHANGE is refused); set it to 0` | archive mode on a subpartitioned table |
 | `retention` | `error` | `archive table <table> already exists and holds rows; partition <name> not archived` | the archive table is not empty |
 | `partition_data`, `undo` | `error` | the server message of the failed batch | the batch was rolled back; the same message is raised to the caller |
-| `partition_data` | `ok` | `resumed after <n> rows`, `slice <n>: partitions created up to <value>` and similar | progress |
-| `undo` | `ok` | `partitioning removed; part_config row kept`, `partitioning removed; removed from part_config`, `resumed`, `stopped after <n> batches (option batches); run again to resume` | progress and end |
+| `partition_data` | `ok` | `started: copy from <source>[ in descending key order][, deleting from the source]`, `started: drain pmax[ through <stage table>]`, `resumed after <n> rows`, `batch <n>: <rows> rows, <total> in total, up to key <key>`, `batch <n>: <rows> rows staged, ...`, `batch <n>: <rows> rows copied back, ...`, `phase out done: <n> rows staged in <stage table>; copying them back`, `slice <n>: partitions created up to <value>`, `done: <n> rows`, `done: pmax is empty[, <n> rows moved through <stage table>]`, `stopped after <n> batches (option batches); run again to resume` | progress, start, resume and end of a run. Nothing to do; after `stopped after` run the procedure again |
+| `undo` | `ok` | `partitioning removed; part_config row kept`, `partitioning removed; removed from part_config`, `started: the table is empty, nothing to move`, `started: move rows into <target>`, `resumed`, `batch <n>: <rows> rows from <partition>, <total> in total`, `done: <n> rows moved in this run; partitions kept` or `partitioning removed`, followed by `; removed from part_config`, `stopped after <n> batches (option batches); run again to resume` | progress and end. Nothing to do; after `stopped after` run `undo_partition_proc` again |
 | `config_cleanup` | `ok` | `removed from part_config; table and partitions untouched` | one row per call |
 
 ## Alerts and what to do
@@ -91,10 +91,14 @@ Alerts are counted by `partman.status.alerts_24h`. Only `error` and `alert` are 
 |---|---|---|---|
 | `check_pmax` | `more than <n> row(s) in pmax (pmax_repair_max_rows); pmax is not reorganized and no partitions are added until it is drained` | `pmax` holds more rows than `pmax_repair_max_rows` | drain it with `partition_data_proc` ([cookbook.md](cookbook.md)), or raise the setting if the rows are legitimate |
 | `check_pmax` | `<n> row(s) in pmax, max <column> = <value>; new partitions will be added to cover them` | a few rows landed in `pmax` | nothing to do for the run; the next split moves them. Look at why the data is ahead of the partitions (`premake` too small, bad dates) |
-| `premake` | `more than max_partitions_per_run (<n>) partitions needed; nothing created. Check pmax for bad rows or raise the limit.` | a far-future row or a long stop would need too many partitions | check `pmax` for bad rows; raise `max_partitions_per_run` or run `create_partition_time` by hand |
-| `premake` | `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created` | the MySQL limit is near | lengthen the interval, enable retention, or archive. See `partitions_left` in `partman.status` |
+| `premake` | `more than max_partitions_per_run (<n>) partitions needed; nothing created. Check pmax for bad rows or raise the limit.` | the run would have to add more than `max_partitions_per_run` partitions to reach the newest value of the control column plus `premake`, or to cover the rows in `pmax`. A bad row far in the future (a typo date, a huge id) or a long stop of maintenance causes this. Nothing is created and the run goes on | look at `MAX(<control column>)` and the rows in `pmax`; fix or delete a bad row. If the jump is real, raise `max_partitions_per_run` or run `create_partition_time` / `create_partition_id` by hand in smaller steps |
+| `premake` | `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created` | the table has `<current>` partitions and needs `<needed>` more, and (partitions times subpartitions) would pass the MySQL limit of 8192. Nothing is created, so new data falls into `pmax` | lengthen the interval, set a `retention` so old partitions are dropped, or archive. See `partitions_left` in `partman.status` |
+| `retention` | `skipped: MAX(<column>) = <value> is more than max_partitions_per_run (<n>) partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.` | an id table measures retention from `MAX(control column)`. In the same run `premake` refused that value as too far ahead (see the `premake` alert above), so it may be a bad row, and retention is skipped to avoid dropping good partitions on its account. Time tables are not affected | fix or delete the bad row in `pmax`, or raise `max_partitions_per_run` if the jump is real. Retention runs again on the next run |
 | `retention` | `retention_keep_table = 1 needs EXCHANGE PARTITION, which MySQL refuses on a table with columns added or dropped with ALGORITHM=INSTANT (TOTAL_ROW_VERSIONS = <n>). Retention skipped; ...` | the table has instant columns | rebuild the table (`ALTER TABLE ... ENGINE=InnoDB`) or set `retention_keep_table = 0` |
-| `gap_fill` | `partition <name> not split: ...` | the split would produce an invalid or clashing layout, for example a piece with the name of another partition, or rows in a partition that would be refused | read the message; it is also in the result set of `partition_gap_fill` |
+| `gap_fill` | `partition <name> needs <k> pieces, more than max_partitions_per_run (<n>); not split` | the wide partition would be cut into more pieces than `max_partitions_per_run` | raise the setting, or use a longer interval. The partition is left as it is |
+| `gap_fill` | `partition <name> not split: the table would exceed 8192 partitions` | the pieces would take the table (times its subpartitions) past the MySQL limit of 8192 | use a longer interval, or drop old partitions first |
+| `gap_fill` | `partition <name> holds more than pmax_repair_max_rows (<n>) rows; not split` | `REORGANIZE` copies every row of the partition, and it has more rows than `pmax_repair_max_rows` | raise `pmax_repair_max_rows` if the copy is acceptable, or leave the partition as it is |
+| `gap_fill` | `partition <name> not split: a piece would take the name of another partition` | a piece would get the name of a partition that already exists in the table | rename or reorganize the other partition by hand, then run `partition_gap_fill` again |
 
 Rows with status `error` need the same attention, from the `statement` and `message` columns. The most
 common causes: a lock wait that outlasted the retries (error 1205, see [concurrency.md](concurrency.md)),
@@ -133,7 +137,7 @@ Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_uniq
 | `<column> is nullable; the control column must be NOT NULL` | partitioning needs NOT NULL | `ALTER TABLE ... MODIFY ... NOT NULL` |
 | `time partitioning needs a DATE or DATETIME column (or TIMESTAMP, integer with epoch, BINARY(16) with uuid)` | wrong column type for `time` | change type or use option `epoch`, `uuid`, `text_format` |
 | `id partitioning needs an integer column` | wrong column type for `id` | use an integer column |
-| `column type <type> is not supported: use DATE, DATETIME or TIMESTAMP, integer, uuid, or CHAR/VARCHAR text_format` | unsupported type | see the message |
+| `column type <type> is not supported: use DATE, DATETIME or TIMESTAMP, integer, uuid, or CHAR/VARCHAR text_format` | the control column has a type that is none of the listed ones (for example DECIMAL or BLOB) | pick a control column of a listed type |
 | `a DATE column cannot be partitioned by <unit>s; use a DATETIME column` | interval finer than a day on DATE | use a DATETIME column or a day interval |
 | `text_format <format> cannot be partitioned by <unit>s; use datetime, compact or iso8601` | text format too coarse for the interval | choose another format |
 | `interval <interval> must divide 86400 seconds (one day) evenly` | second interval that does not fit a day | use a divisor of 86400 |
@@ -141,14 +145,14 @@ Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_uniq
 | `invalid <type> interval: <text>` | the interval text cannot be parsed | see [usage.md](usage.md) for the format |
 | `table is not empty; option allow_copy accepts one blocking table copy` | the table has rows and would be rebuilt | pass option `allow_copy`, or use `partition_data_proc` |
 | `partitioned tables cannot have foreign keys, and this table has or is referenced by one` | MySQL restriction | drop the foreign key |
-| `tables partitioned by SYSTEM_TIME (system versioning) are not supported` | MariaDB system versioning | not supported |
+| `tables partitioned by SYSTEM_TIME (system versioning) are not supported` | the table is partitioned by `SYSTEM_TIME` (MariaDB system versioning) | use a table without system versioning |
 | `partition boundary is past the supported DATETIME range` | the first or last boundary is past year 9999 | use a later start or a shorter premake |
-| `more than 8191 partitions would be created; use a later start_partition or a longer interval` | limit (without subpartitions) | see message |
-| `more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval` | limit (with subpartitions) | see message |
-| `uuid7 control columns are not supported on this server version` | server too old for the uuid function | upgrade or use another column |
+| `more than 8191 partitions would be created; use a later start_partition or a longer interval` | from the first partition up to `premake` ahead (plus `pmax`) the layout would pass the MySQL limit of 8192 partitions | pass a later `start_partition`, a longer interval or a smaller `premake` |
+| `more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval` | the same, counting every subpartition of every partition | use fewer subpartitions, a later `start_partition`, a longer interval or a smaller `premake` |
+| `uuid7 control columns are not supported on this server version` | with option `uuid`: the server cannot build the `BINARY(16)` bounds, so the partitioning added is removed and the `part_config` row is deleted again. On an adopted table: an existing bound is not a 16-byte value | upgrade the server, or use another control column |
 | `partman: <server message>` | the partitioning `ALTER` failed; the `part_config` row is removed again | read the `error` row in `part_log` |
-| `rows do not look like UUID_TO_BIN(UUID(), 1): the time-swapped v1 layout is required` | uuid v1 check on existing rows failed | the column must hold the swapped layout |
-| `rows do not look like UUIDv7 text: the version digit 7 is expected at position 15` | uuid v7 check on existing rows failed | the column must hold v7 text |
+| `rows do not look like UUID_TO_BIN(UUID(), 1): the time-swapped v1 layout is required` | option `uuid` is `v1` and the lowest or highest existing value does not start with the version digit 1 in the swapped layout | fill the column with `UUID_TO_BIN(UUID(), 1)`, or use `v7` |
+| `rows do not look like UUIDv7 text: the version digit 7 is expected at position 15` | the lowest existing value of a text uuid column has no `7` at character 15 | the column must hold UUIDv7 text in lowercase canonical form |
 
 Option checks of `create_parent` (and of the routines that read an options JSON):
 
@@ -158,71 +162,71 @@ Option checks of `create_parent` (and of the routines that read an options JSON)
 | `unknown option <key>` | a key that does not exist |
 | `option <key> must be <on, off, true, false, 1 or 0>` | boolean option with another value |
 | `option <key> must be an integer from <min> to <max>[ or null]` | integer option out of range |
-| `option dry_run must be true or false` | |
-| `option premake must be an integer between <min> and 8000` | |
-| `option epoch must be one of none, seconds, milliseconds, microseconds, nanoseconds` | |
-| `option epoch needs an integer column, <column> is <type>` | |
-| `option epoch: <unit> values up to the year 2100 (<type>) do not fit a <column type> column; use a wider column or a coarser epoch` | |
-| `option text_format must be one of datetime, date, compact, iso8601, yyyymmdd` | |
-| `option text_format needs a CHAR or VARCHAR column` | |
-| `column is shorter than text_format <format>` | |
+| `option dry_run must be true or false` | the value is not a JSON `true` or `false` |
+| `option premake must be an integer between <min> and 8000` | premake is not an integer, is below the minimum (0), or is above 8000 |
+| `option epoch must be one of none, seconds, milliseconds, microseconds, nanoseconds` | another value, or not a string |
+| `option epoch needs an integer column, <column> is <type>` | option `epoch` is set and the control column is not an integer type |
+| `option epoch: <unit> values up to the year 2100 (<type>) do not fit a <column type> column; use a wider column or a coarser epoch` | the largest value of that unit for the year 2100 is bigger than the column type can hold (an unsigned column holds twice as much) |
+| `option text_format must be one of datetime, date, compact, iso8601, yyyymmdd` | another value |
+| `option text_format needs a CHAR or VARCHAR column` | option `text_format` is set and the control column is not CHAR or VARCHAR |
+| `column is shorter than text_format <format>` | the column is shorter than the format needs: 19 characters for datetime and iso8601, 14 for compact, 10 for date, 8 for yyyymmdd |
 | `options text_format, epoch and uuid are exclusive` | two of the three given |
-| `options uuid and epoch cannot be used together` | |
-| `option uuid must be "v7" or "v1"` | |
-| `uuid v1 is only supported as BINARY(16) from UUID_TO_BIN(UUID(), 1)` | |
-| `option uuid needs a BINARY(16) column or a CHAR/VARCHAR of 36 characters or more, <column> is <type>` | |
-| `option uuid needs a BINARY(16) column, <column> is <type>` | |
-| `uuid v7 on a text column needs a case-insensitive collation` | |
-| `option list needs an integer control column (id partitioning) and interval 1: one partition per id value` | |
-| `option pmax cannot be true with option list: a LIST layout has no catch-all partition` | |
-| `option start_partition must be a date or datetime string, e.g. '2026-11-01 00:00:00'` | |
-| `option start_partition is not a valid date between 1970-01-01 and 2999-12-31` | |
-| `option start_partition must be an integer for id partitioning` | |
-| `option start_partition cannot be used on a table that is already partitioned` | |
-| `option offset_id is only for id partitioning` | |
-| `option offset_id must be an integer from 0 to <n> (less than the interval)` | |
-| `option date_trunc_interval is only for time partitioning` | |
-| `option date_trunc_interval must be one of day, week, month, quarter, year` | |
-| `option date_trunc_interval <unit> is finer than the interval unit <unit>` | |
-| `option retention must be an interval string, e.g. '90 day'` | |
+| `options uuid and epoch cannot be used together` | options `uuid` and `epoch` are both set |
+| `option uuid must be "v7" or "v1"` | another value, or not a string |
+| `uuid v1 is only supported as BINARY(16) from UUID_TO_BIN(UUID(), 1)` | option `uuid` is `v1` on a CHAR or VARCHAR column; text columns take only `v7` |
+| `option uuid needs a BINARY(16) column or a CHAR/VARCHAR of 36 characters or more, <column> is <type>` | option `uuid` on a CHAR or VARCHAR column shorter than 36 characters |
+| `option uuid needs a BINARY(16) column, <column> is <type>` | option `uuid` on a column that is neither BINARY(16) nor CHAR/VARCHAR |
+| `uuid v7 on a text column needs a case-insensitive collation` | the text column uses a `_bin` or `_cs` collation |
+| `option list needs an integer control column (id partitioning) and interval 1: one partition per id value` | option `list` is set and the table is not id partitioned, or the interval is not 1 |
+| `option pmax cannot be true with option list: a LIST layout has no catch-all partition` | options `list` and `pmax: true` are both given |
+| `option start_partition must be a date or datetime string, e.g. '2026-11-01 00:00:00'` | time partitioning: the value is not a string like `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS` |
+| `option start_partition is not a valid date between 1970-01-01 and 2999-12-31` | the date does not exist (for example 2026-02-30) or is outside that range |
+| `option start_partition must be an integer for id partitioning` | id partitioning: the value is not a JSON integer |
+| `option start_partition cannot be used on a table that is already partitioned` | an already partitioned table keeps its own layout; the first partition is fixed |
+| `option offset_id is only for id partitioning` | option `offset_id` on a time table |
+| `option offset_id must be an integer from 0 to <n> (less than the interval)` | the value is not an integer, is negative, or is not smaller than the interval |
+| `option date_trunc_interval is only for time partitioning` | option `date_trunc_interval` on an id table |
+| `option date_trunc_interval must be one of day, week, month, quarter, year` | another value, or not a string |
+| `option date_trunc_interval <unit> is finer than the interval unit <unit>` | the truncation unit is smaller than the interval unit (for example `day` with a `1 month` interval) |
+| `option retention must be an interval string, e.g. '90 day'` | time table: the value is not a string |
 | `option retention: <text>` | the retention interval failed the interval parser |
-| `option retention must be a positive integer for id partitioning` | |
-| `option retention_schema must be a schema name of 1 to 64 characters` | |
-| `option retention_schema: schema not found: <schema>` | |
-| `retention_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; use false` | |
-| `option maintenance_order must be a 32-bit integer or null` | |
-| `option sub_partition_method must be "hash" or "key" (the only subpartitioning MySQL has)` | |
-| `option sub_partition_expr must be a string: an expression for hash, column names for key` | |
-| `option sub_partitions must be an integer from 1 to 1024` | |
-| `option sub_partition_expr: only column names, numbers, operators and functions are accepted` | |
-| `option sub_partition_expr: column not found: <column>` | |
-| `option partition_data_directory must be an absolute directory path, or null` | |
-| `option datetime_string needs time partitioning` | |
-| `option datetime_string must be a string` | |
-| `option datetime_string must have 2 to 32 characters` | |
-| `option datetime_string may only use %Y %m %d %H %i %s and _` | |
-| `option datetime_string must include %Y` | |
-| `option datetime_string is coarser than the interval: names would repeat` | |
+| `option retention must be a positive integer for id partitioning` | id table: the value is not a positive integer (a string of digits is accepted) |
+| `option retention_schema must be a schema name of 1 to 64 characters` | the value is not a string of 1 to 64 characters |
+| `option retention_schema: schema not found: <schema>` | the schema does not exist; create it first |
+| `retention_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; use false` | `retention_keep_table` is true on a subpartitioned table (new or adopted) |
+| `option maintenance_order must be a 32-bit integer or null` | another value |
+| `option sub_partition_method must be "hash" or "key" (the only subpartitioning MySQL has)` | one of the three `sub_partition_*` options is given and the method is missing or another value. All three must be given together |
+| `option sub_partition_expr must be a string: an expression for hash, column names for key` | missing, not a string, or not 1 to 255 characters |
+| `option sub_partitions must be an integer from 1 to 1024` | missing, not an integer, or out of range |
+| `option sub_partition_expr: only column names, numbers, operators and functions are accepted` | a hash expression with characters other than letters, digits, blanks, `_ ( ) , + * / % .` and the backtick and minus signs |
+| `option sub_partition_expr: column not found: <column>` | a key column that is not in the table |
+| `option partition_data_directory must be an absolute directory path, or null` | the value is not a string of 1 to 255 characters |
+| `option datetime_string needs time partitioning` | option `datetime_string` on an id table |
+| `option datetime_string must be a string` | the value is not a string |
+| `option datetime_string must have 2 to 32 characters` | the string is too short or too long |
+| `option datetime_string may only use %Y %m %d %H %i %s and _` | another character or token (the check is case sensitive) |
+| `option datetime_string must include %Y` | the pattern has no `%Y` |
+| `option datetime_string is coarser than the interval: names would repeat` | the pattern lacks a token the interval needs (`%m` for months, `%d` for days, `%H`, `%i`, `%s` for hours, minutes, seconds), so two partitions would get one name |
 
 Adopting a table that is already partitioned (`create_parent` on a partitioned table):
 
 | message | cause |
 |---|---|
-| `sub_partition options are for a new layout; an adopted table keeps the subpartitioning it has` | sub_partition options given |
-| `subpartitioning <method> is not supported; HASH and KEY are` | other subpartitioning |
-| `option list needs a table partitioned by LIST COLUMNS(<column>), found <method>` | |
-| `a LIST COLUMNS(<column>) table: use option list (id column, one id per partition) to adopt it` | |
-| `a LIST COLUMNS layout is adopted only when every partition holds exactly one integer value, VALUES IN (id)` | |
-| `table must be partitioned by RANGE COLUMNS(<column>) or RANGE (TO_DAYS\|TO_SECONDS\|YEAR\|UNIX_TIMESTAMP(<column>)), found <method>` | |
-| `a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid` | |
-| `a UNIX_TIMESTAMP layout needs a TIMESTAMP column, <column> is <type>` | |
-| `a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(<column>)), found <method>` | |
-| `interval <interval> does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval` | |
-| `interval <interval> does not fit a YEAR layout: its bounds are whole years; use an interval of years, e.g. '1 year'` | |
-| `last partition must be pmax (MAXVALUE), after another one; with no pmax partition use option pmax false` | |
-| `option pmax false: the table has a MAXVALUE partition; drop it first or leave pmax at its default` | |
-| `existing bounds do not look like UUID text (xxxxxxxx-xxxx-0000-0000-000000000000)` | |
-| `existing bound <text> does not match text_format <format>` | |
+| `sub_partition options are for a new layout; an adopted table keeps the subpartitioning it has` | the `sub_partition_*` options were given for a table that is already partitioned |
+| `subpartitioning <method> is not supported; HASH and KEY are` | the table uses another subpartitioning method (for example LINEAR HASH) |
+| `option list needs a table partitioned by LIST COLUMNS(<column>), found <method>` | option `list` on a table that is partitioned another way |
+| `a LIST COLUMNS(<column>) table: use option list (id column, one id per partition) to adopt it` | the table is `LIST COLUMNS` on the control column and option `list` was not given |
+| `a LIST COLUMNS layout is adopted only when every partition holds exactly one integer value, VALUES IN (id)` | a partition lists several values or a non-integer, or there is no partition |
+| `table must be partitioned by RANGE COLUMNS(<column>) or RANGE (TO_DAYS\|TO_SECONDS\|YEAR\|UNIX_TIMESTAMP(<column>)), found <method>` | the table is partitioned by another method, or by another column or expression |
+| `a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid` | a TO_DAYS, TO_SECONDS or YEAR table whose column is not DATE or DATETIME, or with option `epoch` or `uuid` |
+| `a UNIX_TIMESTAMP layout needs a TIMESTAMP column, <column> is <type>` | the table is partitioned by `UNIX_TIMESTAMP(<column>)` and the column is not TIMESTAMP |
+| `a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(<column>)), found <method>` | a TIMESTAMP control column on a table not partitioned by `UNIX_TIMESTAMP(<column>)` |
+| `interval <interval> does not fit a TO_DAYS layout: its bounds are whole days; use a day or longer interval` | a TO_DAYS table with an interval of seconds, minutes or hours |
+| `interval <interval> does not fit a YEAR layout: its bounds are whole years; use an interval of years, e.g. '1 year'` | a YEAR table with an interval that is not in years |
+| `last partition must be pmax (MAXVALUE), after another one; with no pmax partition use option pmax false` | pmax is expected (the default) and the last partition is not `pmax VALUES LESS THAN (MAXVALUE)`, or it is the only partition |
+| `option pmax false: the table has a MAXVALUE partition; drop it first or leave pmax at its default` | option `pmax: false` and the last partition is `MAXVALUE`, or the table has no partition |
+| `existing bounds do not look like UUID text (xxxxxxxx-xxxx-0000-0000-000000000000)` | a uuid text table has a bound that is not a lowercase UUID string |
+| `existing bound <text> does not match text_format <format>` | a bound is not a fixed-width, zero-padded string of that format |
 
 ### create_partition_time and create_partition_id
 
@@ -230,12 +234,12 @@ Adopting a table that is already partitioned (`create_parent` on a partitioned t
 |---|---|---|
 | `table is partitioned by <type>, use create_partition_<type>` | the other routine is the right one | call the one named |
 | `the value to create partitions up to is required` | NULL argument | pass a value |
-| `unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one` | layout does not match `has_pmax = 1` | repair the layout |
-| `unexpected layout: a MAXVALUE partition, but the table is configured without pmax (has_pmax = 0)` | the opposite | repair the layout or the config |
-| `partition boundary is past the supported DATETIME range; nothing created` | value too far | use an earlier value |
-| `<n> partitions needed, more than max_partitions_per_run (<n>); nothing created` | request too large | raise the setting or ask for less |
-| `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created` | MySQL limit | ask for less |
-| `pmax holds more than pmax_repair_max_rows (<n>) rows; drain it first` | rows in `pmax` | drain with `partition_data_proc` |
+| `unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after another one` | `has_pmax = 1`, but the last partition is not `pmax`, or `pmax` is the only partition | repair the layout by hand, or set `has_pmax` to match the table |
+| `unexpected layout: a MAXVALUE partition, but the table is configured without pmax (has_pmax = 0)` | `has_pmax = 0`, but the last partition is `MAXVALUE` | drop the `MAXVALUE` partition, or set `has_pmax` to match the table |
+| `partition boundary is past the supported DATETIME range; nothing created` | the value, or a partition boundary on the way to it, is past year 9999 | use an earlier value |
+| `<n> partitions needed, more than max_partitions_per_run (<n>); nothing created` | the value asked for needs more new partitions than `max_partitions_per_run` | raise the setting or ask for a nearer value |
+| `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created` | the table would pass the MySQL limit of 8192 partitions (times subpartitions) | ask for a nearer value, or drop old partitions first |
+| `pmax holds more than pmax_repair_max_rows (<n>) rows; drain it first` | the `REORGANIZE` would copy all rows of `pmax`, and there are more than `pmax_repair_max_rows` | drain with `partition_data_proc`, or raise the setting |
 | `partman: <server message>` | the `REORGANIZE` failed after the retries | read the `error` row in `part_log` |
 
 ### run_maintenance, run_maintenance_proc and the maintenance event
@@ -250,18 +254,18 @@ can still stop one table with `partition boundary is past the supported DATETIME
 | message | cause | what to do |
 |---|---|---|
 | `table is partitioned by <type>, use drop_partition_<type>` | the other routine is the right one | call the one named |
-| `no retention: pass p_retention or configure one` | no retention given or stored | pass it |
-| `p_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; pass 0` | archive mode with subpartitions | pass 0 |
-| `schema does not exist: <schema>` | the archive schema is missing | create it |
-| `a maintenance run or another manual drop holds the lock partman.maintenance; try again later` | another run is active | try again later |
-| `retention failed: <message>` | a statement failed; `<message>` is the message of the first `error` row it wrote | read `part_log` |
+| `no retention: pass p_retention or configure one` | the call gave no retention and `part_config.retention` is empty | pass `p_retention`, or set a retention |
+| `p_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; pass 0` | archive mode asked for on a subpartitioned table | pass 0 to drop the partitions |
+| `schema does not exist: <schema>` | the archive schema (`retention_schema`, or the table's own schema) does not exist | create it, or change `retention_schema` |
+| `a maintenance run or another manual drop holds the lock partman.maintenance; try again later` | `GET_LOCK('partman.maintenance')` could not be taken within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
+| `retention failed: <message>` | a statement failed; `<message>` is the message of the first `error` row it wrote (`see part_log` when there is none) | read the `error` rows in `part_log` and fix the cause |
 
 ### partition_gap_fill
 
 | message | cause | what to do |
 |---|---|---|
-| `a maintenance run or another manual call holds the lock partman.maintenance; try again later` | another run is active | try again later |
-| `partman: <server message>` | the `REORGANIZE` failed | read the `error` row in `part_log` |
+| `a maintenance run or another manual call holds the lock partman.maintenance; try again later` | a real run (not a dry run) could not take `GET_LOCK('partman.maintenance')` within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
+| `partman: <server message>` | the `REORGANIZE` failed after the retries | read the `error` row in `part_log` |
 
 ### partition_data_proc
 
@@ -269,83 +273,87 @@ can still stop one table with `partition boundary is past the supported DATETIME
 |---|---|---|
 | `batch failed, rolled back: <server message>` | a batch raised an error; it is also logged as `partition_data` `error` | fix the cause and run again; the position is kept |
 | `option delete_source needs a source table` | option without a source | pass a source table |
-| `option order must be 'ASC' or 'DESC'` | | |
-| `option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards` | | |
-| `option method must be 'reorganize' or 'stage'` | | |
-| `option method needs a pmax drain (no source table)` | | |
-| `option stage_table must be a table name of 1 to 64 characters` | | |
-| `option stage_table needs a pmax drain with option method stage` | | |
-| `option allow_triggers needs a pmax drain with option method stage` | | |
+| `option order must be 'ASC' or 'DESC'` | option `order` has another value | pass `ASC` or `DESC` |
+| `option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards` | `DESC` given for a pmax drain | drop the option, or give a source table |
+| `option method must be 'reorganize' or 'stage'` | option `method` has another value | pass `reorganize` or `stage` |
+| `option method needs a pmax drain (no source table)` | option `method` given together with a source table | drop the option or the source table |
+| `option stage_table must be a table name of 1 to 64 characters` | the value is not a string of 1 to 64 characters | pass a valid table name |
+| `option stage_table needs a pmax drain with option method stage` | `stage_table` given without `method: stage`, or with a source table | add `method: stage`, or drop the option |
+| `option allow_triggers needs a pmax drain with option method stage` | `allow_triggers` given without `method: stage`, or with a source table | add `method: stage`, or drop the option |
 | `undo_partition_proc has not finished on this table` | an unfinished undo owns the table | finish it |
-| `source table must be schema-qualified, e.g. app.events` | | |
-| `source table not found: <table>` | | |
-| `the source table is the managed table itself` | | |
-| `the table has no pmax partition (has_pmax = 0); there is nothing to drain` | | |
+| `source table must be schema-qualified, e.g. app.events` | the source name has no `schema.` | write `schema.table` |
+| `source table not found: <table>` | the source table does not exist | check the name |
+| `the source table is the managed table itself` | the source is the managed table | give another table |
+| `the table has no pmax partition (has_pmax = 0); there is nothing to drain` | a pmax drain on a table without `pmax` | nothing to do, or pass a source table to copy rows in |
 | `another partition_data_proc or undo_partition_proc is running for this table` | the table lock is held | wait, or check for a dead session |
-| `an unfinished <mode> run exists; finish it first` | a stored position of another mode | run it to the end |
-| `an unfinished <method> drain exists; run it again with option method <method>` | | repeat with the same method |
-| `an unfinished run copies from <source>` | | repeat with the same source |
-| `an unfinished run pages in <order> order; run it again with option order <order>` | | repeat with the same order |
+| `an unfinished <mode> run exists; finish it first` | the stored position belongs to a run of another mode (`pmax` or `source`) | run that mode to the end |
+| `an unfinished <method> drain exists; run it again with option method <method>` | the stored position belongs to a drain with another method | repeat with the same method |
+| `an unfinished run copies from <source>` | the stored position belongs to a copy from another source | repeat with the same source |
+| `an unfinished run pages in <order> order; run it again with option order <order>` | the stored position was made with another order | repeat with the same order |
 | `the stored position does not fit this table; clear partition_data_position and restart` | the primary key changed since | clear the position in `part_config` |
-| `an unfinished drain stages into <table>; option stage_table differs` | | repeat with the same `stage_table` |
-| `the table has triggers, which would fire for every staged row; pass allow_triggers to accept that` | | pass the option or drop the triggers |
-| `staging table not found: <table>; the drain cannot resume` | | |
-| `staging table already exists: <table>; drop it or pass stage_table` | | |
-| `pmax did not shrink after a slice; stopped` | a slice moved no rows | check for rows the split cannot place |
+| `an unfinished drain stages into <table>; option stage_table differs` | the stored drain uses another staging table | repeat with the same `stage_table` |
+| `the table has triggers, which would fire for every staged row; pass allow_triggers to accept that` | a staged drain on a table that has triggers | pass `allow_triggers`, or drop the triggers |
+| `staging table not found: <table>; the drain cannot resume` | the staging table of an unfinished drain no longer exists | check what the staging table held before you clear `partition_data_position` and restart |
+| `staging table already exists: <table>; drop it or pass stage_table` | a new staged drain finds a table with the staging name | drop it if it is yours, or pass another `stage_table` |
+| `pmax did not shrink after a slice; stopped` | a slice created partitions but the row count of `pmax` did not drop | check for rows the split cannot place; fix or delete them |
 | `partman: <server message>` | staging `CREATE`, `REMOVE PARTITIONING` or `DROP TABLE` failed | read `part_log` |
 | `no primary key: <schema>.<table>; batches are paged by it` | batches page by the key | add a primary key |
-| `primary key column <column> has a type that cannot be paged (binary, float, enum...)` | | |
-| `column <column> of <table> is missing in <table>; same columns needed` | source and target differ | align the columns |
-| `batch copied <n> rows but deleted <n>; source changed, rolled back` | rows changed during the batch | stop writers on the source |
-| `the stored position does not fit the primary key; clear partition_data_position and restart` | | clear the position |
+| `primary key column <column> has a type that cannot be paged (binary, float, enum...)` | a primary key column is of a type that cannot be used to page | this table cannot be moved in batches by this routine |
+| `column <column> of <table> is missing in <table>; same columns needed` | the two tables do not have the same column names | add the missing column so both tables match |
+| `batch copied <n> rows but deleted <n>; source changed, rolled back` | rows of the source changed while the batch ran, so the delete removed another count than the copy | stop writers on the source and run again |
+| `the stored position does not fit the primary key; clear partition_data_position and restart` | the key columns stored in the position differ from the table's key | clear `partition_data_position` in `part_config` and run again |
 
 ### undo_partition and undo_partition_proc
 
 | message | cause | what to do |
 |---|---|---|
 | `partition_data_proc or undo_partition_proc has not finished on this table` (`undo_partition`) | an unfinished copy | finish it, or use `undo_partition_proc` |
-| `partition_data_proc has not finished on this table` (`undo_partition_proc`) | | finish it |
-| `table is not partitioned: <table>` | nothing to undo | |
-| `batch failed, rolled back: <server message>` | as for `partition_data_proc` | |
-| `option delete_source cannot be false: undo moves the rows out of the table` | | |
-| `another partition_data_proc or undo_partition_proc is running for this table` | | |
-| `target table required: the table has rows to move` | | pass a target |
-| `target table must be schema-qualified, e.g. app.events_plain` | | |
-| `target table not found: <table>` | | |
-| `the target table is the managed table itself` | | |
-| `the target table must not be partitioned` | | |
-| `rows arrived while moving; stop the writers and run again` | writers were active | stop writers |
+| `partition_data_proc has not finished on this table` (`undo_partition_proc`) | an unfinished `partition_data_proc` owns the table | run it to the end |
+| `table is not partitioned: <table>` | the table has no partitions, so there is nothing to undo | if only the `part_config` row is left, use `config_cleanup` |
+| `batch failed, rolled back: <server message>` | as for `partition_data_proc`; also logged as `undo` `error` | fix the cause and run `undo_partition_proc` again |
+| `option delete_source cannot be false: undo moves the rows out of the table` | option `delete_source` is false | drop the option |
+| `another partition_data_proc or undo_partition_proc is running for this table` | the table lock is held | wait, or check for a dead session |
+| `target table required: the table has rows to move` | the table has rows and no target was given | pass a target table |
+| `target table must be schema-qualified, e.g. app.events_plain` | the target name has no `schema.` | write `schema.table` |
+| `target table not found: <table>` | the target table does not exist | create it with the same columns, or check the name |
+| `the target table is the managed table itself` | the target is the table being undone | give another table |
+| `the target table must not be partitioned` | the target has partitions | give a plain table |
+| `rows arrived while moving; stop the writers and run again` | rows were still in the table after the last batch, so writers were active | stop the writers and run `undo_partition_proc` again |
 | `partman: <server message>` | `DROP PARTITION` or `REMOVE PARTITIONING` failed | read `part_log` |
 
 ### run_analyze
 
 | message | cause |
 |---|---|
-| `table does not exist: <schema>.<table>` | the configured table is gone; only raised when one table is asked for |
-| `partman: <server message>` | `ANALYZE TABLE` failed |
+| `table does not exist: <schema>.<table>` | the configured table is gone; only raised when one table is asked for. A run over all tables logs the `error` row and goes on |
+| `partman: <server message>` | `ANALYZE TABLE` failed after the retries; read the `error` row in `part_log` |
 
 ### show_* routines, dump and check routines
 
 | routine | message | cause |
 |---|---|---|
-| `show_partitions` | `order must be 'ASC' or 'DESC'` | |
-| `show_partition_info` | `partition not found: <name>` | |
-| `show_partition_name` | `value is not a valid date or datetime` | |
-| `show_partition_name` | `value is not an integer` | |
-| `show_partition_name` | `unexpected layout: no partition before pmax` | |
-| `show_partition_name` | `partition boundary is past the supported DATETIME range` | |
-| `dump_partitioned_table_definition` | `table has no partitions: <table>` | |
+| `show_partitions` | `order must be 'ASC' or 'DESC'` | the order argument has another value |
+| `show_partition_info` | `partition not found: <name>` | the table has no partition with that name |
+| `show_partition_name` | `value is not a valid date or datetime` | time table: the value cannot be read as a date or datetime |
+| `show_partition_name` | `value is not an integer` | id table: the value is not an integer |
+| `show_partition_name` | `unexpected layout: no partition before pmax` | the table has no partition ahead of `pmax`, so the layout is broken |
+| `show_partition_name` | `partition boundary is past the supported DATETIME range` | the boundary of the partition for that value is past year 9999 |
+| `dump_partitioned_table_definition` | `table has no partitions: <table>` | the table is not partitioned |
 
 ### Install and upgrade guards
 
 `sql/guards.sql` stops an install over an old layout, with `partman: part_config has an older layout; apply
-updates/mysql_partman--<from>--<to>.sql first`. See [upgrading.md](upgrading.md).
+updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for four columns, in this order. The
+first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
+(`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`). The steps
+0.7.0 to 0.8.0 and 0.8.0 to 0.9.0 change no table, so nothing is checked for them. Apply the script, then
+install again. See [upgrading.md](upgrading.md).
 
 ### Internal
 
 | message | where | cause |
 |---|---|---|
-| `boundary is outside the range of UNIX_TIMESTAMP` | `_time_to_bound` | a TIMESTAMP table with a boundary past 2038-01-19 |
+| `boundary is outside the range of UNIX_TIMESTAMP` | `_time_to_bound` | a TIMESTAMP table with a boundary past 2038-01-19. Use a DATETIME column, or a shorter `premake` |
 
 ## Queries
 
