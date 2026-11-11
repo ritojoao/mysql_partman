@@ -57,6 +57,8 @@ mysql -u root -p < updates/mysql_partman--0.3.0--0.4.0.sql    # empty placeholde
 mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
 mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
+mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql    # no table changes
+mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # comment of part_log.action, part_async_queue, part_throttle, setting test_hooks, index ix_config_run; refuses a second run
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
@@ -75,7 +77,7 @@ named update script (or run `bin/upgrade.sh`, which applies them all in order) a
 
 ## What the updates touch
 
-Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue`. They never alter a managed table or
+Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue` and `partman.part_throttle` and add the setting `test_hooks` to `partman.part_settings`. They never alter a managed table or
 its partitions. Existing `part_config` rows keep their values and get defaults in new columns.
 
 ## Pausing the event

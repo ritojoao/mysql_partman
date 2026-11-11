@@ -149,106 +149,106 @@ MariaDB, fails the build.
 
 ## Test inventory and the mapping to pg_partman
 
-pg_partman has 89 test files. The table maps each group to its counterpart here.
+The tables map each group of pg_partman's pgTAP suite to its counterpart here.
 File names mirror pg_partman where the case is the same.
 
 ### Core (pg_partman `test/test-*.sql`)
 
-| pg_partman | mysql_partman | milestone |
+| pg_partman | mysql_partman | status |
 |---|---|---|
-| `test-time-daily.sql` | `test-time-daily.sql` | M1 |
-| `test-time-weekly.sql` | `test-time-weekly.sql` | M1 |
-| `test-time-monthly.sql`, `-quarterly`, `-yearly` | `test-time-monthly.sql`, `test-time-quarterly.sql`, `test-time-yearly.sql` | M1 |
-| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql`, `test-interval-second.sql` (`10 second` and `1 second`: name format with seconds, grid, premake, maintenance with a moved clock, `max_partitions_per_run` guard, retention, routing of rows, `show_partition_name`, gap fill, adoption, dump, refusals) | M2, done (0.7.0) |
-| `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql`, `test-interval-100-years.sql` (36: `100 years`, names and bounds centuries ahead, premake from the calendar year, bounds up to year 9900, refusal past the `DATETIME` range with the exact message, interval grammar) | M2 |
-| `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | M2 |
-| `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | M2 |
-| `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` (40 assertions each: exact integer bounds, session at -03:00 and +09:00, retention drop and exchange, pmax repair, manual create and drop, gap fill, `infinite_time_partitions = 0`, show_*, views, dump) | M4, done (4.3) |
-| `test-id-10.sql`, `test-id-100.sql`, bigint | `test-id-10.sql`, `test-id-1000000.sql`, `test-id-bigint.sql` | M1 |
-| `test-id-offset.sql` | `test-id-offset.sql` | M2 |
-| `test-id-list-*.sql` | `test-id-list.sql` (54 assertions: `LIST COLUMNS` per id, `ADD PARTITION ... VALUES IN`, premake from the highest id, retention by drop and exchange with value + 1, dry run, show_*, views, create/drop by id, gap fill, dump, check_default, adoption, refusals) | M4, done (4.5) |
-| `test-subpart-*.sql`, `test-data-directory.sql` | `test-subpart-hash.sql` (57: HASH on a time table, premake, rows per subpartition, views, retention, manual create and drop, keep_table refusals, dump, `partition_data_proc`, `undo_partition_proc`), `test-subpart-key.sql` (19), `test-subpart-adopt.sql` (16), `test-subpart-id.sql` (14), `test-data-directory.sql` (`partition_data_directory`: validation, recording, the removed `partition_tablespace` refused, an unusable directory refused with nothing created, dump; it does not need `innodb_directories`) | M6 |
-| `test-id-gap-fill.sql`, `test-time-gap-fill.sql` | same names | M3, done |
-| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql`, `test-uuid-variants.sql`, `test-text-time.sql` | M4 |
-| `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | M1 / M2 |
+| `test-time-daily.sql` | `test-time-daily.sql` | done |
+| `test-time-weekly.sql` | `test-time-weekly.sql` | done |
+| `test-time-monthly.sql`, `-quarterly`, `-yearly` | `test-time-monthly.sql`, `test-time-quarterly.sql`, `test-time-yearly.sql` | done |
+| `test-time-hourly.sql`, `test-time-10min.sql`, `-30sec` | `test-time-hourly.sql`, `test-time-10min.sql`, `test-interval-second.sql` (`10 second` and `1 second`: name format with seconds, grid, premake, maintenance with a moved clock, `max_partitions_per_run` guard, retention, routing of rows, `show_partition_name`, gap fill, adoption, dump, refusals) | done (0.7.0) |
+| `test-time-custom-*.sql` (e.g. 100 years, 2 weeks) | `test-time-custom-2week.sql`, `test-time-custom-3month.sql`, `test-interval-100-years.sql` (36: `100 years`, names and bounds centuries ahead, premake from the calendar year, bounds up to year 9900, refusal past the `DATETIME` range with the exact message, interval grammar) | done |
+| `test-time-daily-start-partition`, `-date-trunc` | `test-time-start-partition.sql`, `test-time-date-trunc.sql` | done |
+| `test-time-infinite.sql` | `test-time-infinite.sql` (both values of `infinite_time_partitions`) | done |
+| `test-time-epoch-*.sql` | `test-time-epoch-seconds.sql`, `-milliseconds`, `-microseconds`, `-nanoseconds` (40 assertions each: exact integer bounds, session at -03:00 and +09:00, retention drop and exchange, pmax repair, manual create and drop, gap fill, `infinite_time_partitions = 0`, show_*, views, dump) | done |
+| `test-id-10.sql`, `test-id-100.sql`, bigint | `test-id-10.sql`, `test-id-1000000.sql`, `test-id-bigint.sql` | done |
+| `test-id-offset.sql` | `test-id-offset.sql` | done |
+| `test-id-list-*.sql` | `test-id-list.sql` (54 assertions: `LIST COLUMNS` per id, `ADD PARTITION ... VALUES IN`, premake from the highest id, retention by drop and exchange with value + 1, dry run, show_*, views, create/drop by id, gap fill, dump, check_default, adoption, refusals) | done |
+| `test-subpart-*.sql`, `test-data-directory.sql` | `test-subpart-hash.sql` (57: HASH on a time table, premake, rows per subpartition, views, retention, manual create and drop, keep_table refusals, dump, `partition_data_proc`, `undo_partition_proc`), `test-subpart-key.sql` (19), `test-subpart-adopt.sql` (16), `test-subpart-id.sql` (14), `test-data-directory.sql` (`partition_data_directory`: validation, recording, the removed `partition_tablespace` refused, an unusable directory refused with nothing created, dump; it does not need `innodb_directories`) | done |
+| `test-id-gap-fill.sql`, `test-time-gap-fill.sql` | same names | done |
+| `test-uuid-*.sql`, `test-text-*.sql` | `test-uuid7.sql`, `test-uuid-variants.sql`, `test-text-time.sql` | done |
+| `test-*-retention*.sql` | `test-time-retention-drop.sql`, `test-time-retention-keep-table.sql`, `test-time-retention-schema.sql`, `test-id-retention.sql`, `test-retention-keep-index.sql` | done |
 | `test-retention-archive-failure.sql` (59) | `retention_keep_table = 1` failure paths: an archive name taken by a table of another structure (EXCHANGE refused, the later partitions are still archived, exact `part_log` rows, `maintenance_last_run` NULL), `retention_schema` naming an unknown database, a failure in the middle of three expired partitions (the third is still archived) and the second run that finishes them, the archive indexes with `retention_keep_index = 0` (new archive and an archive filled by an interrupted `EXCHANGE`, both lose their secondary indexes), a dry run in the failing setup | 0.9.0 |
-| `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | M3, done |
+| `test-*-drop-partition*.sql` | `test-drop-partition-time.sql`, `test-drop-partition-id.sql` | done |
 | `test-drop-partition-options.sql` (45) | `drop_partition` with JSON options: `{}` equals the positional call, `retention`, `dry_run`, `keep_table` with `keep_index` true, false and absent, `reference_timestamp` (later and earlier than now, last partition kept), id table, refusals (unknown key, bad bool, bad timestamp, unmanaged, no retention), the two positional procedures unchanged | 0.9.0 |
-| `test-*-undo*.sql` | `test-undo-partition-time.sql` (52), `test-undo-partition-id.sql` (23): `undo_partition` and `undo_partition_proc` | M5, done |
-| `test-dump-definition.sql` | `test-dump-definition.sql` | M3, done |
+| `test-*-undo*.sql` | `test-undo-partition-time.sql` (52), `test-undo-partition-id.sql` (23): `undo_partition` and `undo_partition_proc` | done |
+| `test-dump-definition.sql` | `test-dump-definition.sql` | done |
 | `test-*-template*`, `-inherit-*`, `-constraint-cols`, `-publication`, `-privileges` | no counterpart (n/a features) | |
 
 ### Procedures (pg_partman `test/test_procedure`)
 
-| pg_partman | mysql_partman | milestone |
+| pg_partman | mysql_partman | status |
 |---|---|---|
-| `test-time-procedure-source-table-part*.sql` | `test-partition-data-source-time.sql` (40) | M5, done |
-| `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` (25) | M5, done |
-| `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` (34) | M5, done |
+| `test-time-procedure-source-table-part*.sql` | `test-partition-data-source-time.sql` (40) | done |
+| `test-id-procedure-source-table-part*.sql` | `test-partition-data-source-id.sql` (25) | done |
+| `test-*-procedure-default-part*.sql` | `test-partition-data-pmax.sql` (34) | done |
 | `test-partition-data-stage.sql` (80) | `partition_data_proc` `method` `stage`: time and id partitions, stop and resume in phase out and in phase in, position JSON, other method and other staging table refused on resume, existing and custom staging table, triggers refused unless `allow_triggers`, composite key, duplicate key on copy back, refusals, uuid7 binary key refused | 0.8.0 |
 | `test-partition-data-analyze.sql` (29) | `partition_data_proc` option `analyze`: absent, false and 0 write no `analyze` row; true and 1 write one `ANALYZE TABLE` row after the last batch; invalid values and an unknown `dry_run` key refused; a run stopped by `batches` writes none, the resumed run that finishes writes one; pmax drain with both methods | 0.9.0 |
-| `test-partition-data-async.sql` (55) | `partition_data_async`, `partition_data_async_cancel`, `partition_data_async_run` and `_async_worker`: enqueue and refusals, a run that drains pmax, a bounded job resumed over several runs, empty queue, cancel (pending, running, done, unknown), a stale running job taken over, a failed job and the lock released, the event created disabled |
-| `test-partition-data-throttle.sql` (53) | `partition_data_proc` options `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait`: limits far above the load change nothing; while the setting `test_hooks` is `on` (`tests/tap/reset.sql` turns it on before every test file; the installer seeds it `off`) the server value is replaced by the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` (read by `_load_check`) to force a pause: after `max_wait` seconds the call returns with no row moved, the position and the `paused:` log row kept, and a later call resumes and finishes; `max_wait` 0 does not sleep; history length, applier queue and pmax drain; invalid values and `max_wait` alone refused | 0.9.0 |
-| `test-undo-partition-throttle.sql` (39) | the same four options in `undo_partition_proc`: limits far above the load change nothing; forced pause with `max_wait` 0 (and 1 after a first batch) moves no row, keeps the undo marker and logs `paused:`; a later call finishes, one case per limit; invalid values and `max_wait` alone refused | 0.9.0 |
+| `test-partition-data-async.sql` (54) | `partition_data_async`, `partition_data_async_cancel`, `partition_data_async_run` and `_async_worker`: enqueue and refusals, a run that drains pmax, a bounded job resumed over several runs, empty queue, cancel (pending, running, done, unknown), a stale running job taken over, a failed job and the lock released, the event created disabled |
+| `test-partition-data-throttle.sql` (53) | `partition_data_proc` options `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait`: limits far above the load change nothing; while the setting `test_hooks` is `on` (`tests/tap/reset.sql` turns it on before every test file; the installer seeds it `off`) the server value is replaced by the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` (read by `_load_check`) to force a pause: after `max_wait` seconds the call returns with no row moved, the position and the `paused:` log row kept, and a later call resumes and finishes; `max_wait` 0 does not sleep; history length, applier queue and pmax drain; invalid values refused; `max_wait` alone is accepted (it bounds the pause on the throttle flag) | 0.9.0 |
+| `test-undo-partition-throttle.sql` (39) | the same four options in `undo_partition_proc`: limits far above the load change nothing; forced pause with `max_wait` 0 (and 1 after a first batch) moves no row, keeps the undo marker and logs `paused:`; a later call finishes, one case per limit; invalid values refused; `max_wait` alone is accepted (it bounds the pause on the throttle flag) | 0.9.0 |
 | `test-throttle.sql` (75) | the external throttle flag: `throttle_set`, `throttle_clear`, `throttle_status`, validation, an expired row counts as off, `_load_check` reads the flag whatever limits are given, and `partition_data_proc` and `undo_partition_proc` pause with the flag on (`max_wait` 0 and 1), log `paused: throttled: ...`, and resume once it is cleared; with the setting `test_hooks` off the `@partman_test_*` variables are ignored and with it on they are honoured again (4 assertions) |
 | `test-partition-data-interval.sql` (64) | `partition_data_proc` option `batch_interval`: one day per call in ASC and DESC with an empty day skipped (counts per partition, position, batches logged), an id table, `delete_source`, refusals (no source table, `method` `stage`, invalid value, `batch_size`, epoch control column), a run resumed in the other mode refused, default still moves by rows | 0.9.0 |
 | `test-partition-data-names.sql` (30) | `partition_data_proc` `method` `stage` with awkward names: the same table name in two schemas drained side by side, a table name with a dot, a 64-character table name (staging name cut to 64), ordinary name keeps `<table>_pmax_stage` | 0.9.0 |
-| `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | M5, done |
-| `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | M2 |
-| resume after interruption | `test-partition-data-resume.sql` (38) | M5, done |
-| `p_order` ASC / DESC | `test-partition-data-order.sql` (`order` option: rows moved after a limited number of batches in ASC and DESC, resume in both orders, a different order on resume refused, bad value refused, DESC refused for the pmax drain) | M5, done (0.7.0) |
+| `test-*-procedure-undo-part*.sql` | `test-undo-partition-time.sql`, `test-undo-partition-id.sql` | done |
+| `test-*-run-maintenance-proc*.sql` | `test-run-maintenance-proc.sql` | done |
+| resume after interruption | `test-partition-data-resume.sql` (38) | done |
+| `p_order` ASC / DESC | `test-partition-data-order.sql` (`order` option: rows moved after a limited number of batches in ASC and DESC, resume in both orders, a different order on resume refused, bad value refused, DESC refused for the pmax drain) | done (0.7.0) |
 
 ### Background worker (pg_partman `test/test_bgw`)
 
-| pg_partman | mysql_partman | milestone |
+| pg_partman | mysql_partman | status |
 |---|---|---|
-| BGW runs maintenance on schedule | `shell/test-event-scheduler.sh`: event fires and maintains | M2 |
-| BGW settings | `test-settings.sql` | M1 |
+| BGW runs maintenance on schedule | `shell/test-event-scheduler.sh`: event fires and maintains | done |
+| BGW settings | `test-settings.sql` | done |
 
 ### Non-superuser (pg_partman `test/test_nonsuperuser`)
 
-| pg_partman | mysql_partman | milestone |
+| pg_partman | mysql_partman | status |
 |---|---|---|
-| install and run as a limited role | `shell/test-least-privilege.sh` | M7 |
+| install and run as a limited role | `shell/test-least-privilege.sh` | done |
 
 ### MySQL-specific cases with no pg_partman counterpart
 
-| file | covers | milestone |
+| file | covers | status |
 |---|---|---|
-| `test-install.sql` | objects exist, `version()`, reinstall keeps data | M1 |
-| `test-create-parent-rejections.sql` | every validation error | M1 |
-| `test-adopt-range-columns.sql` | adopting an existing layout | M1 |
-| `test-pmax-repair.sql` | rows in `pmax`: alert, repair, threshold, far-future guard | M1 / M2 |
-| `test-dry-run.sql` | plan logged, nothing changed | M1 |
-| `test-max-partitions.sql` | 8192 and per-run limits | M1 |
-| `test-time-boundaries.sql` | month end, leap day, year end, week start | M2 |
-| `test-maintenance-order.sql` | order and error isolation | M2 |
-| `test-log-purge.sql` | `log_retention_days` | M2 |
-| `test-instant-column.sql` | EXCHANGE refused, alert logged | M2 |
-| `shell/test-lock-retry.sh` | metadata lock, retry, give up | M1 |
+| `test-install.sql` | objects exist, `version()`, reinstall keeps data | done |
+| `test-create-parent-rejections.sql` | every validation error | done |
+| `test-adopt-range-columns.sql` | adopting an existing layout | done |
+| `test-pmax-repair.sql` | rows in `pmax`: alert, repair, threshold, far-future guard | done |
+| `test-dry-run.sql` | plan logged, nothing changed | done |
+| `test-max-partitions.sql` | 8192 and per-run limits | done |
+| `test-time-boundaries.sql` | month end, leap day, year end, week start | done |
+| `test-maintenance-order.sql` | order and error isolation | done |
+| `test-log-purge.sql` | `log_retention_days` | done |
+| `test-instant-column.sql` | EXCHANGE refused, alert logged | done |
+| `shell/test-lock-retry.sh` | metadata lock, retry, give up | done |
 | `shell/test-examples.sh` | every script under `examples/` runs without error and cleans up | 0.9.0 |
 | `shell/test-docs-log-reference.sh` (4) | static: every action passed to `_log` or `_exec` in `sql/procedures/` is in `docs/log_and_errors.md`, and no action listed there is gone | 0.9.0 |
 | `shell/test-docs-reference-complete.sh` (8) | static, no database: `docs/mysql_partman.md` names every public routine, `part_config` and `part_log` column, setting key, view and option key found in `sql/`, and documents no routine that is gone | 0.9.0 |
 | `test-maintenance-event-definition.sql` (64) | `maintenance_event_definition`: exact `CREATE EVENT` text for the default, a schema and every option, quoting of a schema with a quote and a backtick, every validation error; `run_maintenance_schema`: two schemas with one managed table each, only the one asked for is maintained (partition lists and `part_log`), unknown schema is a no-op, NULL refused | 0.9.0 |
 | `shell/test-maintenance-event-definition.sh` (18) | runs the returned `event_sql` with the client and checks `information_schema.EVENTS` (name, interval, status, definer, body) for a plain schema, a schema with a quote and a backtick and a disabled event with a DEFINER; running it twice is harmless; the events are dropped on exit | 0.9.0 |
 | `shell/test-throttle-script.sh` (20) | `bin/throttle_on_replica_lag.sh` with a stub client, no server: lag rules over several channels, odd lag text kept out of the SQL, the flag owned only when its reason starts with `replica `, client error on stderr, `SHOW SLAVE STATUS` fallback, `--dry-run`, option file order | 0.9.0 |
-| `shell/test-long-trx.sh` | pre-check skips the table | M2 |
-| `shell/test-concurrent-run.sh` | second run skips | M1 |
-| `shell/test-concurrent-data.sh` (9) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released | M5, done |
+| `shell/test-long-trx.sh` | pre-check skips the table | done |
+| `shell/test-concurrent-run.sh` | second run skips | done |
+| `shell/test-concurrent-data.sh` (9) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released | done |
 | `shell/test-stage-concurrent.sh` (8) | the stage drain of `pmax` runs while a second session inserts single rows: no row lost or duplicated, staging table dropped, late rows left in `pmax` are drained by one more call, no `error` in `part_log` | 0.8.0 |
-| `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | M5, done |
-| `test-long-statement.sql` (8) | statements over 64 KB are logged and executed (`LONGTEXT`) | M5, done |
+| `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | done |
+| `test-long-statement.sql` (8) | statements over 64 KB are logged and executed (`LONGTEXT`) | done |
 | `test-scale-many-partitions.sql` (71) | one hourly table with 1000 partitions: one premake statement for the whole gap, names and bounds in order, rows per partition, `show_partitions`, the views and the dump (clause over 64 KB) see all of them, retention drops 600 in one statement, a second run changes nothing, the 8192 guard refused by configuration with the exact alert | 0.9.0 |
 | `test-scale-long-lists.sql` (16) | partition lists past 64 KB outside premake: `create_partition_time` over 1200 hours in statements of 400, maintenance up to 2259 partitions, retention drops 2253 in one statement, logged statements cut at 16000 characters | 0.9.0 |
-| `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | M2 |
-| `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | M2 |
-| `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | M2 |
+| `shell/test-read-only.sh` | no-op on a read-only server, `skip_read_only` off, one `skipped` row | done |
+| `test-archive-name-length.sql` | archive names over 64 characters: prefix, hash, stable | done |
+| `test-archive-resume.sql` | interrupted archive: empty one reused, one with rows never overwritten | done |
 | `test-scale-retention-archive.sql` (70) | `retention_keep_table = 1` at volume: 150 partitions from one `REORGANIZE`, 120 archived in one run (table, row and log counts), `retention_keep_index = 0`, `retention_schema`, pre-existing archive tables (empty, with rows, after an interrupted `EXCHANGE`) with the run going on after the refused one, dry run of `drop_partition_time`, a second full run that changes nothing | 0.9.0 |
-| `test-analyze.sql` | ANALYZE of the previous current partition, setting, column and argument precedence | M2 |
-| `shell/test-event-scheduler.sh` | the event fires every second and maintains, with `analyze` on: the analyze row has a run id and names yesterday's partition; schedule restored | M2 / M3 |
-| `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | M2 |
-| `test-create-partition-options.sql` | every option key and its validation | M2 |
-| `test-maintenance-isolation.sql` | an error in one table does not stop the others | M2 |
+| `test-analyze.sql` | ANALYZE of the previous current partition, setting, column and argument precedence | done |
+| `shell/test-event-scheduler.sh` | the event fires every second and maintains, with `analyze` on: the analyze row has a run id and names yesterday's partition; schedule restored | done |
+| `test-create-parent-wrapper.sql` | `create_parent` as a wrapper over `create_partition` | done |
+| `test-create-partition-options.sql` | every option key and its validation | done |
+| `test-maintenance-isolation.sql` | an error in one table does not stop the others | done |
 | `test-scale-many-tables.sql` (41) | one `run_maintenance` over 60 managed tables (40 daily, 20 id): partition counts per table by aggregated queries, premake after five days, one `run_id` for all 60, no error or alert, the `status` view, idempotent second run, retention on 10 tables after thirty days, one table dropped behind partman's back logged as an error while the other 59 are maintained | 0.9.0 |
 | `test-generated-column.sql` (38) | control column is a `STORED` generated column (`DATE` from a `DATETIME`, `INT` from an expression): create_parent, premake, rows per partition, retention by drop and by exchange; nullable and outside-the-primary-key refusals | gap vs pg_partman |
 | `test-mixed-case-names.sql` (23) | backtick-quoted schema, table and column names with mixed case, a space or a dash: part_config as typed, partitions, premake, retention by exchange (archive name with a space) and drop, exact quoted statements in `part_log` | gap vs pg_partman |
@@ -265,28 +265,28 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-upgrade-script.sh` (15) | `bin/upgrade.sh`: `--dry-run` order and no change, real upgrade 0.5.0 to current, "already at", exit 2 when not installed | 0.7.0 |
 | `test-innodb-name.sql` (9) | `_innodb_name`: a name in InnoDB's filename encoding (plain, case kept, space `@0020`, dash `@002d`, `$ . #`, a BMP character `@20ac`; NULL for accented letters and characters outside the BMP), used by the instant-column check of retention | gap vs pg_partman |
 | `test-no-default-schema.sql` (19) | the API called from a default schema that is neither `partman` nor the table's: everything works with qualified names, nothing is created in the schema the session sits in | gap vs pg_partman |
-| `test-tap.sql` | the TAP library itself | M1 |
-| `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | M2 |
-| `shell/test-least-privilege.sh` (50) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | M7, done (7.1) |
-| `shell/test-dump-partition.sh` (38) | `bin/dump_partition.sh`: refusals (partitioned, missing, bad name, password option, usage, no connection), dry run changes nothing, dump with files and checksum, round trip restore with newline, quote, backslash, UTF-8 and NULL, damaged dump, truncated dump with a fresh checksum, missing row, tampered count, table changed since the dump (table kept every time), `--verify --drop`, one-run dump and drop uncompressed, empty table with `--defaults-file`, managed table refused | M7, done (7.2) |
-| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 to 0.7.0 to 0.8.0 to 0.9.0 chain (143 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.7.0 file refuses the 0.6.0 layout, the 0.6.0 file the 0.5.0 one), "already applied", data kept, new column defaults, layout equals a fresh install | M2 / M3 / M4 / M5 / M6 |
-| `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | M4, done (4.2) |
-| `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | M4, done (4.4) |
+| `test-tap.sql` | the TAP library itself | done |
+| `shell/test-dry-run-resultset.sh` | dry run returns the plan as a result set | done |
+| `shell/test-least-privilege.sh` (50) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | done |
+| `shell/test-dump-partition.sh` (38) | `bin/dump_partition.sh`: refusals (partitioned, missing, bad name, password option, usage, no connection), dry run changes nothing, dump with files and checksum, round trip restore with newline, quote, backslash, UTF-8 and NULL, damaged dump, truncated dump with a fresh checksum, missing row, tampered count, table changed since the dump (table kept every time), `--verify --drop`, one-run dump and drop uncompressed, empty table with `--defaults-file`, managed table refused | done |
+| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 to 0.7.0 to 0.8.0 to 0.9.0 chain (143 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.7.0 file refuses the 0.6.0 layout, the 0.6.0 file the 0.5.0 one), "already applied", data kept, new column defaults, layout equals a fresh install | done |
+| `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | done |
+| `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | done |
 | `test-tz-dst-autumn.sql` (79) | `TIMESTAMP` tables in named zones across the autumn clock change (the repeated local hour): Europe/Berlin `1 hour`, `30 minute` and `1 day` on 2026-10-25, Australia/Sydney `1 hour` and Australia/Lord_Howe `1 day` on 2026-04-05; maintenance step by step over the change, exact partition lists and epoch bounds, no duplicate names, strictly increasing bounds, the repeated hour two real hours wide (25 hour day), premake still ahead, both instants of 02:30 in the same partition; every assertion is skipped when the time zone tables are not loaded | 0.9.0 |
-| `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | M4, done (4.4) |
-| `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | M4, done (4.6) |
+| `test-adopt-epoch.sql` (42) | adopting integer-epoch `RANGE COLUMNS` layouts (milliseconds): the same checks in UTC, with the pmax alert at adoption | done |
+| `test-no-pmax.sql` (63) | option `pmax false`: time, id, `TIMESTAMP`, epoch and adopted layouts grown with `ADD PARTITION`; the last partition survives retention and drop; gap fill, dump, check_default, the `has_pmax` guards and refusals | done |
 | `test-tz-dst-edges.sql` (63) | time zone edges: `+05:30`, `+05:45` and `-09:30` tables (daily, hourly) at local midnight and one second before, the same maintenance from other session zones, session zone restored after a failing table, retention cut in the zone of the table, hourly epoch table in UTC; `Europe/Berlin` across the spring gap and the repeated hour (hourly and daily, 23 h and 25 h days, no partition for the skipped hour), skipped when the time zone tables are not loaded | 0.9.0 |
 | `test-tz-dst-gap-fill.sql` (53) | `partition_gap_fill` and `show_partition_name` on a `TIMESTAMP` table in `Europe/Berlin` across the spring gap (2026-03-29, 02:00 to 02:59 local does not exist): a wide hand-made partition is split without a partition for the skipped hour (dry run statement, exact epoch bounds, no hole, second run does nothing), a partition spanning 01:00 to 03:00 local is left alone, names for values in and around the gap (existing and to be created, the gap ends and middle all in the partition after it) and in the repeated autumn hour, rows at 01:59:59 and 03:00:00 land on either side; skipped when the time zone tables are not loaded | 0.9.0 |
-| `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | M4, done (4.6) |
+| `test-uuid7.sql` (47) | experimental UUIDv7 on `BINARY(16)`: bounds as the smallest UUID of the boundary, rows by embedded time, premake, retention, show_*, dry run, pmax repair, gap fill, dump, adoption, refusals | done |
 | `test-uuid-variants.sql` (17) | uuid v1 swapped `BINARY(16)` and v7 text: bounds, rows by time, maintenance, refusals, dump, UTC clock | 0.7.0 |
 | `test-dry-run-commands.sql` (23) | `_shell_quote`, `_gh_ost_cmd`, `_pt_osc_cmd`, `_spirit_cmd`: quoting of names and clauses with quotes, spaces, backslashes, backticks and newlines; no pt-osc line for a name with a comma | 0.7.0 |
 | `shell/test-dry-run-commands.sh` (18) | the printed command lines parse back in a real shell to the original arguments | 0.7.0 |
 | `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
 | `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
 | `test-api-surface.sql` (40) | snapshot of the public API: routine names, parameter names and modes, view and table columns; internal `_` routines are not checked | 0.9.0 |
-| `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | M3, done |
-| `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | M3, done |
-| `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | M3, done |
+| `test-show-partitions.sql`, `test-check-default.sql`, `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status` | done |
+| `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | done |
+| `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged | done |
 | `test-cov-interval-variants.sql` (37) | interval texts: every alias, case and padding, `03 day`, `2 hours`, `3 weeks`, stored normal form, rejected texts with exact messages, no config row after a refusal | 0.9.0 |
 | `test-cov-option-helpers.sql` (33) | `_option_keys`, `_option_bool`, `_option_int`: defaults, accepted types, bounds, exact error messages | 0.9.0 |
 | `test-cov-calendar-functions.sql` (28) | `_time_trunc`, `_time_steps`, `_time_add`: Monday weeks across New Year, quarters, month-end clamp, leap days, range overflow | 0.9.0 |
@@ -295,7 +295,7 @@ File names mirror pg_partman where the case is the same.
 | `test-cov-exec-log.sql` (28) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, run id, clock | 0.9.0 |
 | `test-scale-id-and-gap-fill.sql` (86) | volume on the id side and in `partition_gap_fill`: `create_partition_id` for 700 partitions (two statements), rows at the edges, maintenance after a high id, id retention dropping 500 partitions, `max_partitions_per_run` error and alert, id retention skipped with it; a 300-day and a 4-day partition split by `partition_gap_fill` (dry run, real run, no hole left, second run) | 0.9.0 |
 | `test-gap-fill-text-uuid.sql` (69) | `partition_gap_fill` on a `text_format` table and on UUIDv7 tables (`BINARY(16)` and `CHAR(36)`): a four-day partition split into daily pieces, dry run statement, names, bounds in the column's format, contiguous bounds, rows per piece, second run changes nothing; the uuid assertions are reported as skipped on MariaDB | 0.9.0 |
-| `test-upgrade.sql` + `shell/test-upgrade.sh` | install each released version, apply updates, compare schema with a fresh install | M1 onward |
+| `test-upgrade.sql` + `shell/test-upgrade.sh` | install each released version, apply updates, compare schema with a fresh install | done |
 
 Every new feature lands with its test file in the same change, and a bug fix
 lands with a test that fails without it.

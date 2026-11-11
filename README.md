@@ -69,6 +69,8 @@ first; see [docs/upgrading.md](docs/upgrading.md). Developers rebuild the instal
 ## Quickstart
 
 ```sql
+CREATE DATABASE IF NOT EXISTS app;
+
 CREATE TABLE app.events (
   id         BIGINT NOT NULL AUTO_INCREMENT,
   created_at DATETIME NOT NULL,
@@ -120,6 +122,7 @@ See [Scheduling](docs/mysql_partman.md#scheduling) and [docs/replication.md](doc
 | [docs/mysql_partman_howto.md](docs/mysql_partman_howto.md) | Worked examples. |
 | [docs/cookbook.md](docs/cookbook.md) | Operational recipes: change interval, restore, pause, failover, uninstall. |
 | [docs/faq.md](docs/faq.md) | Short answers. |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Operator runbook: symptom, check and fix. |
 | [docs/upgrading.md](docs/upgrading.md) | Upgrading with the update files and `bin/upgrade.sh`. |
 | [docs/migrate_to_partman.md](docs/migrate_to_partman.md) | Partitioning a table that already has data, and the way back. |
 | [docs/monitoring.md](docs/monitoring.md) | Views, queries and alerts. |
@@ -131,9 +134,9 @@ See [Scheduling](docs/mysql_partman.md#scheduling) and [docs/replication.md](doc
 | [docs/best_practices.md](docs/best_practices.md) | MySQL partitioning practices behind the design. |
 | [docs/pg_partman_comparison.md](docs/pg_partman_comparison.md) | Map from pg_partman to mysql_partman. |
 | [docs/parity.md](docs/parity.md) | Item-by-item gap matrix against pg_partman. |
-| [docs/scope.md](docs/scope.md) | What is in, what is out, and the roadmap. |
+| [docs/scope.md](docs/scope.md) | What is in, what is out, and what each release delivered. |
 | [docs/testing.md](docs/testing.md) | The test suite. |
-| [docs/development.md](docs/development.md) | Development rules and the work plan per milestone. |
+| [docs/development.md](docs/development.md) | Development rules and the work plan. |
 | [docs/release.md](docs/release.md) | Release checklist and `bin/release-check.sh`. |
 
 ## Coming from pg_partman

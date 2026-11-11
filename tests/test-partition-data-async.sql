@@ -1,6 +1,6 @@
 -- partition_data_async: the queue, the worker driven by partition_data_async_run, a run that stops early, cancel,
 -- a job that fails, a job left running by a dead worker, and the disabled event
-CALL tap.plan(55);
+CALL tap.plan(54);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -28,7 +28,6 @@ CALL partman.create_partition('t.o', 'created_at', '1 day', '{"premake": 1}');
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''[1, 2]'')', '^partman: options must be a JSON object', 'options that are not an object refused');
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"delete_source": true}'')', '^partman: unknown option delete_source', 'option of the source mode refused');
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"batch_size": "many"}'')', '^partman: option batch_size must be an integer', 'bad option value refused');
-CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"max_wait": 5}'')', '^partman: option max_wait needs', 'max_wait without a limit refused');
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', ''{"method": "other"}'')', '^partman: option method must be', 'bad method refused');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_async_queue', '1', 'refused calls queued nothing');
 CALL tap.query_is('SELECT IS_FREE_LOCK(''partman.async_queue'')', '1', 'the enqueue lock is released after a refusal');

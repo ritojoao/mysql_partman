@@ -50,7 +50,7 @@ MySQL does not allow foreign keys on partitioned tables, neither from them nor t
 `create_parent` refuses a table that has a foreign key in either direction. Enforce the relation in the
 application, or do not partition that table.
 
-Reference: [create_parent](mysql_partman.md#create_parent), [README](../README.md#mysql-constraints-the-design-works-around).
+Reference: [create_parent](mysql_partman.md#create_parent), [usage guide](usage.md#mysql-constraints-the-design-works-around).
 
 ### Can I partition a table that already has data?
 
@@ -377,7 +377,7 @@ privilege or index inheritance. `pmax` replaces the default partition and must s
 partition into a plain table instead of detaching it. Every DDL commits by itself, so each statement is logged
 and a run can resume. The scheduler is an event, not a background worker. Maintenance is a procedure, never a
 function. Procedures take positional arguments; `NULL` means default and options are a JSON object. Several
-pg_partman features are later milestones (a `partman_maintainer` role); HASH and KEY subpartitions exist since 0.7.0.
+pg_partman features have no MySQL equivalent and are not planned (see [parity.md](parity.md)); HASH and KEY subpartitions exist since 0.7.0.
 
 Reference: [scope.md](scope.md#mysql-is-not-postgresql-what-changes), [Parity matrix](scope.md#parity-matrix).
 
@@ -400,6 +400,8 @@ version. The install file refuses to run on an old `part_config` layout and says
 mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
 mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
+mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql
+mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 

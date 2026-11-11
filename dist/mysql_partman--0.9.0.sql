@@ -4158,7 +4158,6 @@ BEGIN
   DECLARE v_job, v_other BIGINT UNSIGNED;
   DECLARE v_int BIGINT;
   DECLARE v_flag TINYINT;
-  DECLARE v_throttle BOOL DEFAULT FALSE;
   DECLARE v_mval JSON;
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -4180,16 +4179,10 @@ BEGIN
   CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_int);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_int);
   CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_int);
-  SET v_throttle = v_throttle OR (v_int IS NOT NULL);
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_int);
-  SET v_throttle = v_throttle OR (v_int IS NOT NULL);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_int);
-  SET v_throttle = v_throttle OR (v_int IS NOT NULL);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_flag);
   CALL _option_bool(p_options, 'allow_triggers', 0, FALSE, v_flag);
-  IF NOT v_throttle AND p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.max_wait') THEN
-    CALL _fail('option max_wait needs option max_threads_running, max_history_length or max_applier_queue');
-  END IF;
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.method') THEN
     SET v_mval = JSON_EXTRACT(p_options, '$.method');
     IF NOT (JSON_TYPE(v_mval) = 'STRING' AND LOWER(JSON_UNQUOTE(v_mval)) IN ('reorganize', 'stage'))

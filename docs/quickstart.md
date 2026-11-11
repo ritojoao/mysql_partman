@@ -4,7 +4,7 @@ From install to the first managed table in about five minutes. Every command her
 
 ## 1. Requirements
 
-- MySQL 8.0 or 8.4.
+- MySQL 8.0 or 8.4, or MariaDB 10.11 or 11.4 (experimental until 1.0.0; CI runs the suite on both, see [mariadb.md](mariadb.md) for the known differences).
 - An account that can create the `partman` schema (the install file creates it) and can create tables in your schema.
 - The event scheduler ON. Check it:
 
@@ -12,7 +12,7 @@ From install to the first managed table in about five minutes. Every command her
 SELECT @@event_scheduler;
 ```
 
-  It is ON by default since MySQL 8.0, but OFF in the default RDS and Aurora parameter groups; there it is set in the parameter group.
+  It is ON by default since MySQL 8.0, but OFF in the default RDS and Aurora parameter groups; there it is set in the parameter group. The MariaDB image starts with it OFF.
 
 - With the binary log on, an account without `SUPER` needs `log_bin_trust_function_creators = 1` before the install, or the install fails with error 1419.
 
@@ -26,13 +26,15 @@ mysql -u root -p < dist/mysql_partman--0.9.0.sql
 
 This creates the `partman` schema with `part_config`, `part_log`, `part_settings`, `part_async_queue`, the routines, two views and two events (an hourly one, and `partition_data_async_event`, disabled). Running it again keeps the tables and the event and replaces the routines and views. To remove everything, `DROP DATABASE partman;`.
 
-Upgrading from an older version needs the update files first; see the install section of the [README](../README.md).
+Upgrading from an older version needs the update files first; see [upgrading.md](upgrading.md).
 
 ## 3. Make a table
 
-Create a table with a `DATETIME` column and a primary key that includes it:
+Create a schema and a table with a `DATETIME` column and a primary key that includes it:
 
 ```sql
+CREATE DATABASE IF NOT EXISTS app;
+
 CREATE TABLE app.events (
   id         BIGINT NOT NULL AUTO_INCREMENT,
   created_at DATETIME NOT NULL,
