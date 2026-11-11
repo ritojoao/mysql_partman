@@ -14,6 +14,12 @@ BEGIN
   DECLARE v_lwt, v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_ok BOOL;
   DECLARE v_msg TEXT;
+  -- a statement that fails (a part_log insert refused) must not leave the table's lock_wait_timeout
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));

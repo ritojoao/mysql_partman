@@ -21,6 +21,12 @@ BEGIN
      WHERE p_table IS NULL OR id = v_one
      ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+  -- a statement that fails (a part_log insert refused, a killed sleep) must not leave the table's lock_wait_timeout
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    RESIGNAL;
+  END;
 
   SET v_one = _config_id(p_table);
   IF p_table IS NOT NULL AND v_one IS NULL THEN

@@ -15,6 +15,12 @@ CREATE PROCEDURE check_unique(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  -- a failed statement must not leave the caller's session with the raised group_concat_max_len
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION group_concat_max_len = v_old_gcml;
+    RESIGNAL;
+  END;
 
   IF p_table IS NOT NULL AND v_one IS NULL THEN
     CALL _fail(CONCAT('not managed: ', p_table));
