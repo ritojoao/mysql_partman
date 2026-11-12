@@ -26,8 +26,13 @@ BEGIN
       IF @partman_cd IS NULL THEN
         CALL _fail('time_decoder returned NULL');
       END IF;
-      SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
-      IF p_t IS NULL THEN
+      -- A zero or partial date ('0000-00-00 ...') raises 1292 under strict mode; it is an invalid datetime here too.
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1292, 1411 SET p_t = NULL;
+        SET p_t = NULL;
+        SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
+      END;
+      IF p_t IS NULL OR YEAR(p_t) = 0 OR MONTH(p_t) = 0 OR DAYOFMONTH(p_t) = 0 THEN
         CALL _fail('time_decoder returned an invalid datetime');
       END IF;
     END IF;

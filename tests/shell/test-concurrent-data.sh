@@ -11,10 +11,10 @@ q "INSERT INTO t.src VALUES (1, '2026-11-10 01:00:00'), (2, '2026-11-10 02:00:00
 q "CREATE TABLE t.dst (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
 do_sql "create_partition" "CALL partman.create_partition('t.dst', 'created_at', '1 day', '{\"start_partition\": \"2026-11-10\", \"premake\": 1}')"
 
-# Session A: three batches with 3 seconds between them, so the lock is held for about 9 seconds.
-q "CALL partman.partition_data_proc('t.dst', 't.src', '{\"batch_size\": 1, \"sleep\": 3}')" >/dev/null 2>&1 &
+# Session A: three batches with 5 seconds between them, so the lock is held for about 15 seconds.
+q "CALL partman.partition_data_proc('t.dst', 't.src', '{\"batch_size\": 1, \"sleep\": 5}')" >/dev/null 2>&1 &
 holder=$!
-sleep 3
+for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK(CONCAT('partman_data_', (SELECT id FROM partman.part_config WHERE table_name = 'dst')))")" = 0 ] && break; sleep 0.1; done
 eq "session A holds the lock" "$(q "SELECT IS_FREE_LOCK(CONCAT('partman_data_', (SELECT id FROM partman.part_config WHERE table_name = 'dst')))")" "0"
 
 out=$(q "CALL partman.partition_data_proc('t.dst', 't.src', NULL)" 2>&1)
@@ -46,7 +46,7 @@ eq "lock released" "$(q "SELECT IS_FREE_LOCK(CONCAT('partman_data_', (SELECT id 
 # seconds for it and then refuses.
 q "SELECT GET_LOCK('partman.async_queue', 1), SLEEP(9)" >/dev/null 2>&1 &
 lock_holder=$!
-sleep 2
+for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.async_queue')")" = 0 ] && break; sleep 0.1; done
 out=$(q "CALL partman.partition_data_async('t.dst', NULL)" 2>&1)
 if grep -q 'partman: could not take the lock of the async queue' <<< "$out"; then
   pass "partition_data_async refused while the queue lock is held"

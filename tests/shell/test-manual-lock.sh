@@ -5,6 +5,8 @@
 # Usage: test-manual-lock.sh <container>   (PW in the environment)
 C="${1:?usage: test-manual-lock.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
+# wait until the background session really holds the lock (a fixed sleep is too short under load)
+held_lock() { for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" = 0 ] && return; sleep 0.1; done; }
 
 tap_plan 18
 q "CREATE TABLE t.mlk (id INT NOT NULL PRIMARY KEY)"
@@ -20,7 +22,7 @@ eq "layouts" "$(parts t mlk) $(parts t mgf)" "p0,p10,p20,p30,pmax p0,p10,p30,pma
 # Session A plays a maintenance run that is in progress.
 q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(9); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
 holder=$!
-sleep 2
+held_lock
 eq "session A holds the lock" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
 
 out=$(q "CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, FALSE)" 2>&1); rc=$?

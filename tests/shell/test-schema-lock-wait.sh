@@ -6,6 +6,8 @@
 C="${1:?usage: test-schema-lock-wait.sh <container>}"
 skips() { q "SELECT COUNT(*) FROM partman.part_log WHERE action = 'maintenance' AND status = 'skip'"; }
 source "$(dirname "$0")/../lib.sh"
+# wait until the background session really holds the lock (a fixed sleep is too short under load)
+held_lock() { for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" = 0 ] && return; sleep 0.1; done; }
 
 tap_plan 13
 q "CREATE TABLE t.slw (id INT NOT NULL PRIMARY KEY)"
@@ -13,18 +15,18 @@ do_sql "create_parent" "CALL partman.create_parent('t.slw', 'id', 'id', '10', 1)
 q "UPDATE partman.part_config SET premake = 3 WHERE table_name = 'slw'"
 
 # a run for all schemas skips at once while the lock is held
-q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(3); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(5); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
 holder=$!
-sleep 1
+held_lock
 eq "another session holds the lock" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
 do_sql "run_maintenance while the lock is held" "CALL partman.run_maintenance()"
 eq "run for all schemas skips" "$(skips)" "1"
 wait "$holder"
 
 # a run for one schema waits for the lock, then runs
-q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(3); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(5); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
 holder=$!
-sleep 1
+held_lock
 eq "the lock is held again" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
 do_sql "run_maintenance_schema while the lock is held" "CALL partman.run_maintenance_schema('t')"
 wait "$holder"
@@ -34,9 +36,9 @@ eq "layout applied after the wait" "$(parts t slw)" "p0,p10,p20,p30,pmax"
 # schema_lock_wait = 0: a run for one schema skips at once
 eq "default schema_lock_wait is 60" "$(q "SELECT value FROM partman.part_settings WHERE name = 'schema_lock_wait'")" "60"
 q "UPDATE partman.part_settings SET value = '0' WHERE name = 'schema_lock_wait'"
-q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(3); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(5); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
 holder=$!
-sleep 1
+held_lock
 eq "the lock is held a third time" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
 do_sql "run_maintenance_schema with schema_lock_wait 0" "CALL partman.run_maintenance_schema('t')"
 eq "the run for one schema skips" "$(skips)" "2"
