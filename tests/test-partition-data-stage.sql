@@ -2,7 +2,7 @@
 -- staging table (phase out), and are copied back after their partitions exist (phase in). Time and id
 -- partitions, a composite primary key, a stop by batches in each phase and the resume, a failed batch, a custom
 -- staging table, triggers, and the refusals. The default method keeps its REORGANIZE slices.
-CALL tap.plan(80);
+CALL tap.plan(81);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -136,7 +136,8 @@ CALL partman.create_partition('t.f', 'created_at', '1 day', '{"premake": 1}');
 INSERT INTO t.f SELECT id, created_at, v FROM t.p WHERE id <= 8;
 CALL tap.lives_ok('CALL partman.partition_data_proc(''t.f'', NULL, ''{"method": "stage", "batch_size": 4, "batches": 2}'')', 'all rows staged, stopped before the first batch back');
 INSERT INTO t.f SELECT id, created_at, v FROM t.p WHERE id = 6;
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.f'', NULL, ''{"method": "stage", "batch_size": 4}'')', '^partman: batch failed, rolled back: Duplicate entry', 'duplicate key in the second batch back');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.f'', NULL, ''{"method": "stage", "batch_size": 4}'')', '^partman: batch failed, rolled back: errno 1062: Duplicate entry', 'duplicate key in the second batch back');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''f'' AND action = ''partition_data'' AND status = ''error'' AND message LIKE ''errno 1062:%''', '1', 'error row carries the errno');
 CALL tap.query_is('SELECT COUNT(*) FROM t.f_pmax_stage', '4', 'the failed batch stays staged');
 CALL tap.query_is('SELECT CONCAT(partition_data_in_progress, '' '', JSON_UNQUOTE(JSON_EXTRACT(partition_data_position, ''$.phase'')), '' '', JSON_EXTRACT(partition_data_position, ''$.rows_in'')) FROM partman.part_config WHERE table_name = ''f''',
                   '1 in 4', 'marker kept, position at the last good batch');

@@ -15,10 +15,17 @@ BEGIN
   END IF;
   SET v_major = CAST(SUBSTRING_INDEX(v_ver, '.', 1) AS UNSIGNED);
   SET v_minor = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(v_ver, '.', 2), '.', -1) AS UNSIGNED);
+  -- A lower bound only: newer majors (MariaDB 11.8, 12.x, MySQL 9) pass. CI tests MariaDB 10.11 and 11.4, and MySQL 8.0.39, 8.4 and latest.
   IF (VERSION() LIKE '%MariaDB%' AND (v_major < 10 OR (v_major = 10 AND v_minor < 11)))
      OR (VERSION() NOT LIKE '%MariaDB%' AND v_major < 8) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: requires MySQL 8.0+ or MariaDB 10.11+';
+  END IF;
+  -- Routines keep the sql_mode of the session that creates them: ORACLE changes the CREATE PROCEDURE grammar and
+  -- NO_BACKSLASH_ESCAPES changes the meaning of string literals such as '\\1'. ('_' in LIKE matches the underscore.)
+  IF @@SESSION.sql_mode LIKE '%ORACLE%' OR @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES';
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.TABLES
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')

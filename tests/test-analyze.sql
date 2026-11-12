@@ -1,5 +1,5 @@
 -- ANALYZE PARTITION of the partition that stopped being current, after new partitions were created
-CALL tap.plan(16);
+CALL tap.plan(18);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -46,6 +46,10 @@ UPDATE partman.part_config SET analyze_new_partition = NULL WHERE table_name = '
 CALL tap.set_now('2026-11-16 03:00:00');
 CALL partman.run_maintenance_proc(0, 1);
 CALL tap.log_count_is('t.events', 'analyze', 'ok', 3, 'run_maintenance_proc(0, 1): analyzed');
+
+-- p_analyze other than 0, 1 or NULL is refused
+CALL tap.throws_ok('CALL partman.run_maintenance_table(''t.events'', 2, FALSE)', '^partman: analyze must be 0, 1 or NULL', 'p_analyze = 2 refused');
+CALL tap.throws_ok('CALL partman.run_maintenance_proc(0, -1)', '^partman: analyze must be 0, 1 or NULL', 'run_maintenance_proc p_analyze = -1 refused');
 
 -- a dry run plans it and runs nothing
 CALL tap.set_now('2026-11-17 03:00:00');

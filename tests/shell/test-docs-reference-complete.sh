@@ -56,7 +56,7 @@ report() {
   if [[ $# -eq 0 ]]; then pass "$desc"; else fail "$desc" "missing: $*"; fi
 }
 
-tap_plan 11
+tap_plan 13
 
 # 1. Every public routine is documented.
 mapfile -t ROUTINES < <(routines)
@@ -138,9 +138,26 @@ report "docs/testing.md names every test file ($nfiles)" "${missing[@]}"
 
 # 10. The 0.8.0--0.9.0 update script carries the same server version message as sql/guards.sql.
 MSG='requires MySQL 8.0+ or MariaDB 10.11+'
+MSG2='install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES'
 report "the 0.8.0--0.9.0 update script has the server version guard of guards.sql" \
   $(grep -q "$MSG" "$SQL_DIR/guards.sql" || echo "guards.sql") \
   $(grep -q "$MSG" "$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql" || echo "update-script")
+report "the sql_mode guard message is in guards.sql, the update script and docs/log_and_errors.md" \
+  $(grep -qF "$MSG2" "$SQL_DIR/guards.sql" || echo "guards.sql") \
+  $(grep -qF "$MSG2" "$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql" || echo "update-script") \
+  $(tr '\n' ' ' < "$ROOT/docs/log_and_errors.md" | tr -s ' ' | grep -qF "$MSG2" || echo "log_and_errors.md")
+
+# 10b. docs/mariadb.md states the test file counts that exist: "N files: A in `tests/*.sql` and B in `tests/shell/*.sh`".
+mdb_line="$(tr '\n' ' ' < "$ROOT/docs/mariadb.md" | tr -s ' ' | grep -oE '\(?[0-9]+ files: [0-9]+ in `tests/\*\.sql` and [0-9]+ in `tests/shell/\*\.sh`' | head -n 1)"
+mdb_nums=($(grep -oE '[0-9]+' <<< "${mdb_line//tests\/shell/}" | head -n 3))
+n_sql=$(ls "$MPM_TESTS_DIR"/test-*.sql | wc -l)
+n_sh=$(ls "$MPM_TESTS_DIR"/shell/test-*.sh | wc -l)
+bad=()
+[[ -n "$mdb_line" ]] || bad+=("(count sentence not found)")
+[[ "${mdb_nums[0]:-}" == "$((n_sql + n_sh))" ]] || bad+=("total ${mdb_nums[0]:-?} != $((n_sql + n_sh))")
+[[ "${mdb_nums[1]:-}" == "$n_sql" ]] || bad+=("tests/*.sql ${mdb_nums[1]:-?} != $n_sql")
+[[ "${mdb_nums[2]:-}" == "$n_sh" ]] || bad+=("tests/shell/*.sh ${mdb_nums[2]:-?} != $n_sh")
+report "docs/mariadb.md states the test file counts ($((n_sql + n_sh)))" "${bad[@]}"
 
 # 11. The parameter names in the CALL partman.x(p_a, p_b) lines of the doc match the IN/OUT/INOUT parameters
 # declared in the CREATE PROCEDURE header of sql/procedures/x.sql, in order. Calls with literals are skipped.

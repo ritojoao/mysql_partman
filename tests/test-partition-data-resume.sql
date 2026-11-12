@@ -1,6 +1,6 @@
 -- partition_data_proc: stop by batches, the stored position, resume, the marker that keeps maintenance and
 -- undo_partition away, a failed batch rolled back whole, and the refusals of a run that is not finished
-CALL tap.plan(38);
+CALL tap.plan(39);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -55,11 +55,12 @@ INSERT INTO t.src2 SELECT id, created_at, v FROM t.src;
 CREATE TABLE t.dst2 (id BIGINT NOT NULL, created_at DATETIME NOT NULL, v INT NULL, PRIMARY KEY (id, created_at));
 CALL partman.create_partition('t.dst2', 'created_at', '1 day', '{"premake": 1}');
 INSERT INTO t.dst2 SELECT id, created_at, v FROM t.src2 WHERE id = 6;
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.dst2'', ''t.src2'', ''{"batch_size": 4}'')', '^partman: batch failed, rolled back: Duplicate entry', 'duplicate in batch 2');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.dst2'', ''t.src2'', ''{"batch_size": 4}'')', '^partman: batch failed, rolled back: errno 1062: Duplicate entry', 'duplicate in batch 2');
 CALL tap.query_is('SELECT COUNT(*) FROM t.dst2', '5', 'batch 1 kept (4 rows) plus the existing row, batch 2 rolled back');
 CALL tap.query_is('SELECT JSON_EXTRACT(partition_data_position, ''$.key'') FROM partman.part_config WHERE table_name = ''dst2''', '["4"]', 'position at the last good batch');
 CALL tap.query_is('SELECT partition_data_in_progress FROM partman.part_config WHERE table_name = ''dst2''', '1', 'marker stays after an error');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''dst2'' AND action = ''partition_data'' AND status = ''error''', '1', 'error logged');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''dst2'' AND action = ''partition_data'' AND status = ''error'' AND message LIKE ''errno 1062:%''', '1', 'error row carries the errno');
 CALL tap.query_is('SELECT @@SESSION.lock_wait_timeout = @@GLOBAL.lock_wait_timeout', '1', 'session lock_wait_timeout restored');
 DELETE FROM t.dst2 WHERE id = 6;
 CALL tap.lives_ok('CALL partman.partition_data_proc(''t.dst2'', ''t.src2'', ''{"batch_size": 4}'')', 'fixed: resume');

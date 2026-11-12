@@ -42,6 +42,10 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: requires MySQL 8.0+ or MariaDB 10.11+';
   END IF;
+  IF @@SESSION.sql_mode LIKE '%ORACLE%' OR @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES';
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.STATISTICS
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log'
                 AND INDEX_NAME = 'ix_config_run') THEN
@@ -124,7 +128,7 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('schema_lock_wait', '60', 'seconds run_maintenance_schema waits for another maintenance run before it skips');
 
 -- Three older rows get the wording of a fresh install (the values stay as the administrator set them).
-UPDATE part_settings SET description = 'on = ANALYZE TABLE after maintenance creates a partition' WHERE name = 'analyze';
+UPDATE part_settings SET description = 'on = analyze the partition that has just stopped being current (ALTER TABLE ... ANALYZE PARTITION) after maintenance creates partitions; part_config.analyze_new_partition and the p_analyze argument override it' WHERE name = 'analyze';
 UPDATE part_settings SET description = 'seconds to sleep between tables during run_maintenance' WHERE name = 'maintenance_wait';
 UPDATE part_settings SET description = 'premake used by create_parent and create_partition when none is given' WHERE name = 'default_premake';
 

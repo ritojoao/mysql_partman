@@ -8,7 +8,7 @@ until 1.0.0: expect gaps on MariaDB that MySQL does not have (see "Known differe
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- every test file runs (159 files: 136 in `tests/*.sql` and 23 in `tests/shell/*.sh`) and 0 assertions fail. The same
+- every test file runs (164 files: 139 in `tests/*.sql` and 25 in `tests/shell/*.sh`) and 0 assertions fail. The same
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 
@@ -115,6 +115,15 @@ in `5.5.5-10.11.6-MariaDB`) is removed first, so that gives 101106.
 The install refuses to run on an unsupported server: `_guard()` in `sql/guards.sql` reads `VERSION()` inline and fails
 with `partman: requires MySQL 8.0+ or MariaDB 10.11+` on MariaDB below 10.11 and on MySQL below 8.0. It cannot call
 `_server_version()`, which does not exist yet on a fresh install.
+
+The version check is a lower bound only. A newer server (MariaDB 11.8 or 12.x, MySQL 9) installs without a warning
+and is not tested. The tested versions are those in the CI matrix of `.github/workflows/test.yml`: MariaDB 10.11 and
+11.4; MySQL 8.0.39, 8.4 and latest.
+
+The guard also refuses a session whose `sql_mode` contains `ORACLE` (MariaDB; it changes the `CREATE PROCEDURE`
+grammar) or `NO_BACKSLASH_ESCAPES` (it changes string literals such as `'\\1'`), with `partman: install needs a
+sql_mode without ORACLE and NO_BACKSLASH_ESCAPES`. Routines keep the `sql_mode` of the session that creates them, so
+install from a session with the default mode. MariaDB `sql_mode=ORACLE` is not supported.
 
 There is one install file. Where a server lacks something, the code branches at run time on `_server_flavor()`:
 

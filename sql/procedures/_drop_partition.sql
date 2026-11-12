@@ -88,7 +88,7 @@ BEGIN
   SET SESSION group_concat_max_len = 1048576;
   -- the cut and the bounds are in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, p_dry_run, v_failed);
+  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, p_dry_run, 0, v_failed);
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;

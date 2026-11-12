@@ -12,6 +12,7 @@ DELIMITER $$
 --   p_keep_index  0 = drop the secondary indexes of archive tables
 --   p_i_max       id tables: MAX(control column), NULL when the table is empty (nothing expires then)
 --   p_ref         time tables: the time "now" stands for in the cut-off; NULL = the current time
+--   p_reuse       time tables: 1 = _partition_decoded is already current, skip the second read of bounds
 --   p_failed      OUT: 1 when a statement failed (it is in part_log)
 -- The caller sets lock_wait_timeout and, for a TIMESTAMP table, the time zone of the table (_tz_enter).
 -- Partition names are never split on a separator: a name may hold a comma (a backtick-quoted name on an adopted
@@ -19,7 +20,7 @@ DELIMITER $$
 -- loop, decoded one by one (HEX has no comma). group_concat_max_len is raised here so no list is cut.
 CREATE PROCEDURE _retention_apply(IN p_id INT UNSIGNED, IN p_retention VARCHAR(32), IN p_keep TINYINT,
                                   IN p_rschema VARCHAR(64), IN p_keep_index TINYINT, IN p_i_max BIGINT,
-                                  IN p_ref DATETIME, IN p_dry_run BOOL, OUT p_failed BOOL)
+                                  IN p_ref DATETIME, IN p_dry_run BOOL, IN p_reuse BOOL, OUT p_failed BOOL)
 BEGIN
   DECLARE v_schema, v_table, v_rschema, v_part, v_aschema, v_aname VARCHAR(64);
   DECLARE v_archive VARCHAR(200);
@@ -50,7 +51,10 @@ BEGIN
     SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
     -- bounds decoded once into _partition_decoded (no statistics: p_stats = 0); pmax has a NULL upper_t and is
     -- never expired. The partition count comes from that same read, one row per partition.
-    CALL _decode_bounds(p_id, 0);
+    -- p_reuse = 1: the caller guarantees _partition_decoded is current (same layout, same session time zone)
+    IF NOT p_reuse THEN
+      CALL _decode_bounds(p_id, 0);
+    END IF;
     SET v_nparts = (SELECT COUNT(*) FROM _partition_decoded);
     -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
     SET v_last = v_nparts - IF(v_haspmax, 2, 1);
@@ -60,21 +64,31 @@ BEGIN
       FROM _partition_decoded
      WHERE pos <= v_last AND upper_t <= v_t_cut;
   ELSEIF v_i_max IS NOT NULL THEN
-    -- one row per partition: with subpartitions information_schema has one per subpartition
-    SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
+    -- One read of information_schema: one row per partition (with subpartitions it has one per subpartition)
+    -- goes into a small session table; the count and the lists come from that table.
+    DROP TEMPORARY TABLE IF EXISTS _retention_parts;
+    CREATE TEMPORARY TABLE _retention_parts (
+      pos  INT NOT NULL PRIMARY KEY,
+      name VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
+      descr TEXT NULL
+    );
+    INSERT INTO _retention_parts (pos, name, descr)
+    SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+    SET v_nparts = (SELECT COUNT(*) FROM _retention_parts);
     SET v_last = v_nparts - IF(v_haspmax, 2, 1);
     SET v_i_cut = v_i_max - v_rn;
-    SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
-           GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')
+    -- the CASE keeps the CAST off MAXVALUE (the last row), which is never expired
+    SELECT GROUP_CONCAT(HEX(name) ORDER BY pos),
+           GROUP_CONCAT(_qi(name) ORDER BY pos SEPARATOR ', ')
       INTO v_drop, v_dropq
-                    FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                     AND PARTITION_ORDINAL_POSITION <= v_last AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                     AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                               AND PARTITION_ORDINAL_POSITION <= v_last
-                              THEN CAST(PARTITION_DESCRIPTION AS SIGNED) + IF(v_pm = 'list_columns', 1, 0) END <= v_i_cut;
+      FROM _retention_parts
+     WHERE pos <= v_last
+       AND CASE WHEN pos <= v_last
+                THEN CAST(descr AS SIGNED) + IF(v_pm = 'list_columns', 1, 0) END <= v_i_cut;
+    DROP TEMPORARY TABLE _retention_parts;
   END IF;
 
   IF v_drop IS NOT NULL AND NOT v_keep THEN

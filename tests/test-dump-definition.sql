@@ -1,7 +1,7 @@
 -- dump_partitioned_table_definition: the PARTITION BY clause, the create_partition call and the
 -- UPDATE of the remaining configuration, in this order (kind, statement). Applied to a copy of the
 -- table they give the same layout and the same part_config row.
-CALL tap.plan(26);
+CALL tap.plan(27);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -21,7 +21,7 @@ CALL tap.query_is('SELECT statement FROM partman.partman_result WHERE kind = ''c
                   'CALL partman.create_partition(''t.events'', ''created_at'', ''1 day'', ''{"premake": 3, "retention_keep_index": 1, "retention_keep_table": 1, "automatic_maintenance": 1, "infinite_time_partitions": 1}'');',
                   'create_partition: defaults spelled out');
 CALL tap.query_is('SELECT statement FROM partman.partman_result WHERE kind = ''update_config''',
-                  'UPDATE partman.part_config SET pmax_repair_max_rows = 100000, max_partitions_per_run = 100, lock_wait_timeout = 5, lock_retries = 3, lock_retry_sleep = 2, long_trx_threshold = 60, analyze_new_partition = NULL WHERE table_schema = ''t'' AND table_name = ''events'';',
+                  'UPDATE partman.part_config SET premake = 3, pmax_repair_max_rows = 100000, max_partitions_per_run = 100, lock_wait_timeout = 5, lock_retries = 3, lock_retry_sleep = 2, long_trx_threshold = 60, analyze_new_partition = NULL WHERE table_schema = ''t'' AND table_name = ''events'';',
                   'update_config');
 
 -- round trip onto a copy of the table
@@ -74,10 +74,11 @@ CALL tap.query_is('SELECT statement FROM partman.partman_result WHERE kind = ''p
 CALL tap.query_is('SELECT statement LIKE ''CALL partman.create_partition(''''t.o'''', ''''id'''', ''''1000'''', %"offset_id": 1%'' FROM partman.partman_result WHERE kind = ''create_partition''',
                   '1', 'offset_id in the options');
 
--- premake 0 is not accepted by create_partition: dumped as 1
+-- premake 0 is not accepted by create_partition: dumped as 1 there, and as premake = 0 in update_config
 UPDATE partman.part_config SET premake = 0 WHERE table_name = 'o';
 CALL partman.dump_partitioned_table_definition('t.o');
 CALL tap.query_is('SELECT statement LIKE ''%"premake": 1,%'' FROM partman.partman_result WHERE kind = ''create_partition''', '1', 'premake at least 1');
+CALL tap.query_is('SELECT statement LIKE ''UPDATE partman.part_config SET premake = 0,%'' FROM partman.partman_result WHERE kind = ''update_config''', '1', 'update_config restores premake = 0');
 
 -- a name that needs quoting
 CREATE TABLE t.`odd name` (id BIGINT NOT NULL, d DATETIME NOT NULL, PRIMARY KEY (id, d));

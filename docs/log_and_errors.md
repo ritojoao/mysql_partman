@@ -79,7 +79,7 @@ Other messages by action:
 | any via `_exec` | `retry`, `error` | `attempt <n>, errno <e>: <server message>` | which attempt, and the error the server gave |
 | `retention` | `error` | `retention_keep_table = 1 cannot work with subpartitions (EXCHANGE is refused); set it to 0` | archive mode on a subpartitioned table |
 | `retention` | `error` | `archive table <table> already exists and holds rows; partition <name> not archived` | the archive table is not empty |
-| `partition_data`, `undo` | `error` | the server message of the failed batch | the batch was rolled back; the same message is raised to the caller |
+| `partition_data`, `undo` | `error` | `errno <n>: <server message>` of the failed batch | the batch was rolled back; the same text is raised to the caller. A `partman: ` error is logged as it is |
 | `partition_data` | `ok` | `started: copy from <source>[ in descending key order][, one partition interval per batch][, deleting from the source]`, `started: drain pmax[ through <stage table>]`, `resumed after <n> rows`, `batch <n>: <rows> rows, <total> in total, up to key <key>`, `batch <n>: <rows> rows, <total> in total, interval <partition>` (option `batch_interval`), `batch <n>: <rows> rows staged, ...`, `batch <n>: <rows> rows copied back, ...`, `phase out done: <n> rows staged in <stage table>; copying them back`, `slice <n>: partitions created up to <value>`, `done: <n> rows`, `done: pmax is empty[, <n> rows moved through <stage table>]`, `stopped after <n> batches (option batches); run again to resume` | progress, start, resume and end of a run. Nothing to do; after `stopped after` run the procedure again |
 | `undo` | `ok` | `partitioning removed; part_config row kept`, `partitioning removed; removed from part_config`, `started: the table is empty, nothing to move`, `started: move rows into <target>`, `resumed`, `batch <n>: <rows> rows from <partition>, <total> in total`, `done: <n> rows moved in this run; partitions kept` or `partitioning removed`, followed by `; removed from part_config`, `stopped after <n> batches (option batches); run again to resume`, `paused: <status> <value> > <limit> for <n> s, run stopped` (*since 0.9.0*, load limits; `<status>` is `Threads_running`, `history list length` or `applier queue`) | progress and end. Nothing to do; after `stopped after` or `paused:` run `undo_partition_proc` again |
 | `config_cleanup` | `ok` | `removed from part_config; table and partitions untouched` | one row per call |
@@ -312,7 +312,7 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 
 | message | cause | what to do |
 |---|---|---|
-| `batch failed, rolled back: <server message>` | a batch raised an error; it is also logged as `partition_data` `error` | fix the cause and run again; the position is kept |
+| `batch failed, rolled back: errno <n>: <server message>` | a batch raised an error; it is also logged as `partition_data` `error` | fix the cause and run again; the position is kept |
 | `option delete_source needs a source table` | option without a source | pass a source table |
 | `option order must be 'ASC' or 'DESC'` | option `order` has another value | pass `ASC` or `DESC` |
 | `option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards` | `DESC` given for a pmax drain | drop the option, or give a source table |
@@ -389,7 +389,7 @@ is queued.
 | `partition_data_proc or undo_partition_proc has not finished on this table` (`undo_partition`) | an unfinished copy | finish it, or use `undo_partition_proc` |
 | `partition_data_proc has not finished on this table` (`undo_partition_proc`) | an unfinished `partition_data_proc` owns the table | run it to the end |
 | `table is not partitioned: <table>` | the table has no partitions, so there is nothing to undo | if only the `part_config` row is left, use `config_cleanup` |
-| `batch failed, rolled back: <server message>` | as for `partition_data_proc`; also logged as `undo` `error` | fix the cause and run `undo_partition_proc` again |
+| `batch failed, rolled back: errno <n>: <server message>` | as for `partition_data_proc`; also logged as `undo` `error` | fix the cause and run `undo_partition_proc` again |
 | `option delete_source cannot be false: undo moves the rows out of the table` | option `delete_source` is false | drop the option |
 | `another partition_data_proc or undo_partition_proc is running for this table` | the table lock is held | wait, or check for a dead session |
 | `target table required: the table has rows to move` | the table has rows and no target was given | pass a target table |
@@ -447,7 +447,8 @@ routines that call them later.
 ### Install and upgrade guards
 
 `sql/guards.sql` runs first. It stops an install on an unsupported server with `partman: requires MySQL 8.0+ or
-MariaDB 10.11+`. It also stops an install over an old layout, with `partman: part_config has an older layout; apply
+MariaDB 10.11+`. It stops a session whose `sql_mode` contains `ORACLE` or `NO_BACKSLASH_ESCAPES` with `partman:
+install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES`. It also stops an install over an old layout, with `partman: part_config has an older layout; apply
 updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for five columns, in this order. The
 first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
 (`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`),

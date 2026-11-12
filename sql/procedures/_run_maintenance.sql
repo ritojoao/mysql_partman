@@ -4,7 +4,7 @@ DELIMITER $$
 
 -- The engine behind run_maintenance, run_maintenance_table and run_maintenance_proc.
 --   p_table    'schema.table', quoted or not (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
---   p_analyze  1/0 or NULL = follow the setting
+--   p_analyze  1/0 or NULL = follow the setting; any other value is refused
 --   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait; a larger value counts as 3600
 --   p_schema   with p_table NULL: only the tables of this schema (NULL = every schema); a schema without managed
 --              tables is no error, the run has nothing to do
@@ -53,6 +53,9 @@ proc: BEGIN
     RESIGNAL;
   END;
 
+  IF p_analyze IS NOT NULL AND p_analyze NOT IN (0, 1) THEN
+    CALL _fail('analyze must be 0, 1 or NULL');
+  END IF;
   IF p_table IS NOT NULL AND v_one IS NULL THEN
     CALL _fail(CONCAT('not managed: ', p_table));
   END IF;

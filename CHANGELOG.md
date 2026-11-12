@@ -4,11 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); old
 
 ## 0.9.0 (unreleased)
 
+- Maintenance reads `information_schema.PARTITIONS` less: retention on a time table reuses the bounds decoded for premake when premake created nothing, and on an id table the analyze step and retention each read it once. No change in behaviour; no SQL test was added (existing retention and analyze tests cover it).
+
 Two new tables, `part_async_queue` and `part_throttle`, and two new columns in `part_config`, `time_encoder` and `time_decoder` (see below). `updates/mysql_partman--0.8.0--0.9.0.sql` changes three column comments, adds the two columns, creates both tables, adds the settings `test_hooks` and `schema_lock_wait`, rewords the descriptions of the settings `analyze`, `maintenance_wait` and `default_premake`, and adds the index `ix_config_run` on `part_log` (see below; it refuses to run twice and refuses a server older than MySQL 8.0 or MariaDB 10.11), and
 `dist/mysql_partman--0.9.0.sql` installs over 0.8.0 after it (the install refuses a `part_config` without the new columns). The routine count is 92 (new: `_spirit_cmd`, `drop_partition`, `_load_check`, `_load_wait`, `maintenance_event_definition`, `run_maintenance_schema`, `_decode_bounds`, `_encode_time`, `_decode_value`, `partition_data_async`, `partition_data_async_cancel`, `partition_data_async_run`, `_async_worker`, `_throttle_reason`, `throttle_set`, `throttle_clear`, `throttle_status`, `_test_hooks_on`, `_encode_time_by`, `_decode_value_by`, `_check_time_codec`, `_check_custom_bounds`, `_bin_bound_hex`).
 
 ### Added
 
+- `partition_data_proc`, `undo_partition_proc` and `_async_worker` now log the server error number: the `error` row in `part_log` (and the queue message) reads `errno <n>: <server message>`, and the caller's `batch failed, rolled back:` error carries it too, so a 1205 or 1213 can be found with one grep. `partman: ` errors are unchanged. Tests: `test-partition-data-resume` (39 assertions), `test-partition-data-stage` (81 assertions).
+- The install guard (and the guard of `updates/mysql_partman--0.8.0--0.9.0.sql`) refuses a session `sql_mode` with `ORACLE` or `NO_BACKSLASH_ESCAPES`: `partman: install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES`.
+- docs/mariadb.md states that the version guard is a lower bound only and that the tested versions are those of the CI matrix; the test file counts there are corrected and checked by `tests/shell/test-docs-reference-complete.sh`.
 - `partition_data_proc` and `undo_partition_proc` option `ignored_columns` (the equivalent of pg_partman's `p_ignored_columns`): a JSON array of column names that are not copied, so a column that exists on one table only no longer stops the move (`same columns needed`) and the destination column takes its default. A name found on neither table, the control column and a primary key column are refused; `partition_data_proc` needs a source table for it. Without the option nothing changes. `_move_columns` has a new `p_ignored` parameter and `_option_keys` takes a longer key list (400 characters). Test: `test-partition-data-ignored-columns` (23 assertions). The routines come with the install file; the update script needs no change.
 - The install refuses an unsupported server: `_guard()` signals `partman: requires MySQL 8.0+ or MariaDB 10.11+` on MySQL below 8.0 and MariaDB below 10.11, before any object is created. No test: it needs an unsupported server.
 - `shell/test-docs-error-reference.sh` (3 TAP assertions, static, no server): every `_fail` and `SIGNAL` message in `sql/` is in `docs/log_and_errors.md`. The doc now lists the custom time encoder messages, the `ignored_columns` messages and the five columns of the install guard.
@@ -69,6 +74,9 @@ Two new tables, `part_async_queue` and `part_throttle`, and two new columns in `
 - The custom encoder check samples each month 2000-2038 and consecutive days, hours, minutes and seconds around a leap day and a year end (about 450 + 270 instants) besides the 5 fixed ones, so an encoder that breaks order inside a month, day or hour is refused at create time; `test-custom-encoder` has 1 more assertion (39).
 
 ### Fixed
+
+- `dump_partitioned_table_definition` carries `premake` in `update_config`, so a table with premake 0 restores with premake 0 (the `create_partition` options still say at least 1). Test `test-dump-definition` (27).
+- `run_maintenance_table` and `run_maintenance_proc` refuse `p_analyze` other than 0, 1 or NULL (`partman: analyze must be 0, 1 or NULL`) instead of counting any non-zero as true; an `analyze_new_partition` outside 0 and 1 follows the setting. Test `test-analyze` (18).
 
 - `_server_version()` removes a leading `5.5.5-` (the MariaDB replication prefix) from `VERSION()` before it parses it, as `sql/guards.sql` does; `5.5.5-10.11.6-MariaDB` gives 101106, not 50505. Test: `test-server-flavor.sql` (7 assertions).
 - The MariaDB test containers start with the `wait/lock/metadata/sql/mdl` instrument on, so the long-transaction pre-check is tested there (`shell/test-least-privilege.sh`, `shell/test-long-trx.sh`); they skip only when `performance_schema` or the instrument is off.

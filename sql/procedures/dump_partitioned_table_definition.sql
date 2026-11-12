@@ -15,7 +15,7 @@ DELIMITER $$
 --                   no start_partition: run it on a table already carrying the PARTITION BY clause (the subpartitioning
 --                   is read from the table, so it has no option here; partition_data_directory does)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
---                   (pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
+--                   (premake, which restores a premake of 0 that create_partition refuses, pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
 --                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
 -- Raises an error when the table is not managed or has no partitions.
 CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(261))
@@ -89,7 +89,8 @@ BEGIN
            'automatic_maintenance', automatic_maintenance,
            'infinite_time_partitions', infinite_time_partitions,
            'partition_data_directory', partition_data_directory)),
-         CONCAT('UPDATE partman.part_config SET pmax_repair_max_rows = ', pmax_repair_max_rows,
+         CONCAT('UPDATE partman.part_config SET premake = ', premake,
+                ', pmax_repair_max_rows = ', pmax_repair_max_rows,
                 ', max_partitions_per_run = ', max_partitions_per_run,
                 ', lock_wait_timeout = ', lock_wait_timeout,
                 ', lock_retries = ', lock_retries,

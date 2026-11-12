@@ -40,9 +40,13 @@ BEGIN
   DECLARE v_ig_arr JSON;
   DECLARE v_ig_i INT;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
+  DECLARE v_errno INT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
+    GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_errmsg = MESSAGE_TEXT;
+    IF v_errmsg NOT LIKE 'partman: %' THEN
+      SET v_errmsg = CONCAT('errno ', v_errno, ': ', v_errmsg);
+    END IF;
     IF v_in_txn THEN
       ROLLBACK;
     END IF;

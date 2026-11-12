@@ -602,7 +602,8 @@ it writes the statements it would run to `part_log` with status `dry_run`,
 returns them as a result set (`action`, `statement`, `message`), and changes nothing,
 including `maintenance_last_run`. `p_analyze` overrides the analyze decision for
 this call: `1` analyzes, `0` does not, `NULL` follows `part_config.analyze_new_partition`
-and then the setting `analyze`. A run of one table does not purge `part_log`.
+and then the setting `analyze`. Other values of `p_analyze` are refused with `partman: analyze must be 0, 1 or NULL`;
+a `part_config.analyze_new_partition` outside 0 and 1 is ignored. A run of one table does not purge `part_log`.
 
 ### run_maintenance_proc
 
@@ -831,7 +832,7 @@ management elsewhere, for example on a restored copy:
 |---|---|
 | `partition_by` | the bare ``PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., PARTITION `pmax` VALUES LESS THAN (MAXVALUE))`` clause with the bounds as stored (`RANGE (<expression>)` for `TIMESTAMP`, `TO_DAYS`, `TO_SECONDS` and `YEAR` tables, `LIST COLUMNS(`col`) ... VALUES IN (n)` for a LIST table); append it to the `CREATE TABLE`, or use it with `ALTER TABLE`, `gh-ost --alter` or `pt-online-schema-change --alter` |
 | `create_partition` | `CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');` with `premake` (at least 1, as `create_partition` requires), `automatic_maintenance`, `infinite_time_partitions`, `retention_keep_table` and `retention_keep_index` always, and `offset_id` (id), `date_trunc_interval`, `epoch`, `text_format`, `pmax` (only `false`), `list`, `uuid`, `retention`, `retention_schema`, `maintenance_order`, `partition_data_directory`, `datetime_string`, and `time_encoder` and `time_decoder` (*since 0.9.0*, `range_columns_custom` tables) when they are set. No `start_partition`: run it on a table that already carries the `PARTITION BY` clause. The subpartition layout comes from the table's `PARTITION BY` clause and has no option |
-| `update_config` | `UPDATE partman.part_config SET ... WHERE table_schema = ... AND table_name = ...;` for the columns `create_partition` has no option for: `pmax_repair_max_rows`, `max_partitions_per_run`, `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`, `long_trx_threshold`, `analyze_new_partition`, and `time_zone` for a `TIMESTAMP` table |
+| `update_config` | `UPDATE partman.part_config SET ... WHERE table_schema = ... AND table_name = ...;` for the columns `create_partition` has no option for: `premake` (so a premake of 0 survives; `create_partition` itself needs at least 1), `pmax_repair_max_rows`, `max_partitions_per_run`, `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`, `long_trx_threshold`, `analyze_new_partition`, and `time_zone` for a `TIMESTAMP` table |
 
 Raises `partman: not managed: <table>`, or `partman: table has no partitions: <table>`
 for a table that is not partitioned. The result is also in `partman.partman_result`.

@@ -21,13 +21,15 @@ proc: BEGIN
   DECLARE v_cid INT UNSIGNED;
   DECLARE v_fq VARCHAR(261);
   DECLARE v_left TINYINT;
-  DECLARE v_errmsg TEXT;
+  DECLARE v_errmsg, v_logmsg TEXT;
+  DECLARE v_errno INT;
   DECLARE v_status VARCHAR(16);
   DECLARE v_resumes TINYINT UNSIGNED;
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
+    GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_errmsg = MESSAGE_TEXT;
+    SET v_logmsg = IF(v_errmsg LIKE 'partman: %', v_errmsg, CONCAT('errno ', v_errno, ': ', v_errmsg));
     IF v_job IS NULL THEN
       IF v_locked THEN
         DO RELEASE_LOCK('partman.async_worker');
@@ -45,9 +47,9 @@ proc: BEGIN
         CALL _log(v_cid, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' waits: the table is busy with another run'));
       ELSE
         UPDATE part_async_queue
-           SET status = 'failed', finished_at = NOW(), message = LEFT(v_errmsg, 2000)
+           SET status = 'failed', finished_at = NOW(), message = LEFT(v_logmsg, 2000)
          WHERE id = v_job AND status = 'running';
-        CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: ', LEFT(v_errmsg, 500)));
+        CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: ', LEFT(v_logmsg, 500)));
       END IF;
     END;
     -- released after the failure is recorded, so no other worker picks the job in between

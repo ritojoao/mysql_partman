@@ -52,7 +52,8 @@ proc: BEGIN
          v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
   SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
-  SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
+  -- analyze_new_partition outside 0/1 (a direct UPDATE) counts as not set: follow the setting
+  SET v_analyze = COALESCE(p_analyze, IF(v_anp IN (0, 1), v_anp, NULL), _setting('analyze') = 'on');
 
   SET SESSION lock_wait_timeout = v_lwt;
   SET SESSION group_concat_max_len = 1048576;
@@ -86,13 +87,14 @@ proc: BEGIN
                          (SELECT CAST(MAX(CAST(descr AS SIGNED)) AS CHAR) FROM _partition_layout),
                          v_last_desc);
   END IF;
-  DROP TEMPORARY TABLE _partition_layout;
+  -- _partition_layout stays for the id analyze step below; every exit path drops it
   IF (v_haspmax AND (v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE'))
      OR (NOT v_haspmax AND (v_nparts < 1 OR v_last_desc = 'MAXVALUE')) THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
               IF(v_haspmax,
                  'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other',
                  'unexpected layout: the table has no partitions or its last partition is MAXVALUE, but it is configured without pmax (has_pmax = 0)'));
+    DROP TEMPORARY TABLE _partition_layout;
     IF NOT p_dry_run THEN
       UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
     END IF;
@@ -124,6 +126,7 @@ proc: BEGIN
                 CONCAT('table skipped: session ', SUBSTRING_INDEX(v_blk, '|', 1), ' holds a metadata lock on ', v_fq,
                        ' in a transaction open for ', SUBSTRING_INDEX(v_blk, '|', -1),
                        ' s (long_trx_threshold ', v_trx, ' s)'));
+      DROP TEMPORARY TABLE _partition_layout;
       LEAVE proc;
     END IF;
   END IF;
@@ -274,16 +277,14 @@ proc: BEGIN
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN
-      SET v_cur = (SELECT MIN(PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS
-                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                      AND CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                                AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                               THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END > v_i_max);
+      -- from the layout read above (before premake); the table holds only this table's rows, so no CASE guard
+      SET v_cur = (SELECT MIN(pos) FROM _partition_layout
+                    WHERE descr <> 'MAXVALUE' AND CAST(descr AS SIGNED) > v_i_max);
     END IF;
-    IF v_cur > 1 THEN
-      SET v_aname = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                        AND PARTITION_ORDINAL_POSITION = v_cur - 1 AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
+    IF v_cur > 1 AND v_ptype <> 'time' THEN
+      SET v_aname = (SELECT name FROM _partition_layout WHERE pos = v_cur - 1);
+    ELSEIF v_cur > 1 THEN
+      SET v_aname = (SELECT name FROM _partition_decoded WHERE pos = v_cur - 1);
     END IF;
     IF v_aname IS NOT NULL THEN
       CALL _exec(p_id, 'analyze', CONCAT('ALTER TABLE ', v_fq, ' ANALYZE PARTITION ', _qi(v_aname)),
@@ -294,6 +295,8 @@ proc: BEGIN
     END IF;
   END IF;
 
+  DROP TEMPORARY TABLE IF EXISTS _partition_layout;
+
   -- Retention: expired partitions, never the last one before pmax.
   -- Id tables measure retention from MAX(control column). When premake has just refused that same value as
   -- too far ahead, it may be a bad row: nothing is removed on its account.
@@ -302,7 +305,8 @@ proc: BEGIN
               CONCAT('skipped: MAX(', v_col, ') = ', v_i_max, ' is more than max_partitions_per_run (', v_maxrun,
                      ') partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.'));
   ELSEIF v_retention IS NOT NULL AND v_retention <> '' THEN
-    CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, NULL, p_dry_run, v_rfail);
+    CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, NULL, p_dry_run,
+                      v_ptype = 'time' AND NOT v_created, v_rfail);
     IF v_rfail THEN
       SET v_failed = TRUE;
     END IF;
