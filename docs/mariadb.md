@@ -165,7 +165,7 @@ Give a skip a reason that names the MariaDB difference.
 - `DROP PARTITION IF EXISTS`, `ADD PARTITION IF NOT EXISTS`: idempotent maintenance retries.
 - `EXCHANGE PARTITION ... WITHOUT VALIDATION`: skips the row scan when the data is known to fit.
 - `CONVERT PARTITION ... TO TABLE`: archive in one step.
-- `INTERVAL` / `AUTO` partitions (11.2+) and `SYSTEM_TIME` partitions: alternatives. `create_parent` refuses `SYSTEM_TIME` tables but does not detect `INTERVAL` / `AUTO` tables (they look like `RANGE` tables to it); do not manage them with this tool.
+- `INTERVAL` and `AUTO` partitioning: in MariaDB 11.8 both exist only as `PARTITION BY SYSTEM_TIME INTERVAL ... AUTO` (checked on `mariadb:11.8`; `RANGE ... INTERVAL` and `RANGE ... AUTO` are syntax errors). Such a table reports `SYSTEM_TIME` in `information_schema.PARTITIONS`, so `create_parent` refuses it like any other system-time table.
 - Native `UUID` type (10.7+): a possible uuid7 route; `BINARY(16)` bounds already round trip (`_bin_bound_hex`).
 
 ## History

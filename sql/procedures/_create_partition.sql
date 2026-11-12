@@ -512,8 +512,8 @@ main: BEGIN
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
 
-  -- MariaDB system-versioned tables (PARTITION BY SYSTEM_TIME) are refused. MariaDB 11.2+ INTERVAL/AUTO layouts are
-  -- not detected (information_schema.PARTITIONS shows them as RANGE); do not use create_parent on such a table.
+  -- MariaDB system-versioned tables (PARTITION BY SYSTEM_TIME) are refused, INTERVAL and AUTO layouts included (in 11.8
+  -- those exist only for SYSTEM_TIME).
   IF v_method = 'SYSTEM_TIME' THEN
     CALL _fail('tables partitioned by SYSTEM_TIME (system versioning) are not supported');
   END IF;
