@@ -15,7 +15,7 @@ DELIMITER $$
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
 -- returns no rows). A run for all schemas or one table does not wait for the lock; a run for one schema (the
 -- per-schema event) waits up to setting schema_lock_wait seconds first (60 by default; 0 = skip at once, a value
--- that is not a number or is missing = 60), so one schema's event is not skipped because another one runs.
+-- that is not a number or is missing = 60, a larger value counts as 3600), so one schema's event is not skipped because another one runs.
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
@@ -99,7 +99,7 @@ proc: BEGIN
   END IF;
 
   IF p_schema IS NOT NULL THEN
-    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', CAST(_setting('schema_lock_wait') AS UNSIGNED), 60);
+    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', LEAST(CAST(_setting('schema_lock_wait') AS UNSIGNED), 3600), 60);
   END IF;
   IF COALESCE(GET_LOCK('partman.maintenance', v_lock_wait), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');

@@ -195,7 +195,7 @@ and the run moves on to the next.
 `run_maintenance()` returns at once on a `read_only` or `super_read_only` server (setting
 `skip_read_only`), skips a table while a transaction older than `long_trx_threshold`
 seconds holds a metadata lock on it (it needs `performance_schema`), and at the end purges
-`part_log` rows older than `log_retention_days`.
+`part_log` rows older than `log_retention_days` (not in a dry run, and not for `run_maintenance_table`).
 
 The installed event calls `run_maintenance()` every hour. It needs `event_scheduler = ON`,
 which is the default since MySQL 8.0 but not on RDS and Aurora, where it is set in the

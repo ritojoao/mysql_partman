@@ -7,7 +7,7 @@ C="${1:?usage: test-schema-lock-wait.sh <container>}"
 skips() { q "SELECT COUNT(*) FROM partman.part_log WHERE action = 'maintenance' AND status = 'skip'"; }
 source "$(dirname "$0")/../lib.sh"
 
-tap_plan 12
+tap_plan 13
 q "CREATE TABLE t.slw (id INT NOT NULL PRIMARY KEY)"
 do_sql "create_parent" "CALL partman.create_parent('t.slw', 'id', 'id', '10', 1)"
 q "UPDATE partman.part_config SET premake = 3 WHERE table_name = 'slw'"
@@ -41,5 +41,9 @@ eq "the lock is held a third time" "$(q "SELECT IS_FREE_LOCK('partman.maintenanc
 do_sql "run_maintenance_schema with schema_lock_wait 0" "CALL partman.run_maintenance_schema('t')"
 eq "the run for one schema skips" "$(skips)" "2"
 wait "$holder"
+
+# a huge value is accepted (the wait is capped at 3600 s in _run_maintenance); the lock is free, so the run starts
+q "UPDATE partman.part_settings SET value = '999999' WHERE name = 'schema_lock_wait'"
+do_sql "run_maintenance_schema with schema_lock_wait 999999" "CALL partman.run_maintenance_schema('t')"
 q "UPDATE partman.part_settings SET value = '60' WHERE name = 'schema_lock_wait'"
 tap_finish

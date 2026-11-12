@@ -74,7 +74,7 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `p_reference_timestamp` of `drop_partition_time` | option `reference_timestamp` of `drop_partition` | done (0.9.0): time tables only, wall clock in the time zone of the table |
 | `p_order` (`ASC` or `DESC`) of `partition_data_*` | option `order` of `partition_data_proc` | done (0.7.0); `DESC` needs a source table |
 | `partition_data` of rows already in the default without a blocking move | option `method` `stage` of `partition_data_proc` (pmax drain through a staging table, row locks only) | done (0.8.0), opt-in; the rows are out of the table until phase `in` |
-| `p_ignored_columns`, `p_override_system_value` | `_move_columns` excludes generated columns by itself | done (`test-generated-column`) |
+| `p_ignored_columns`, `p_override_system_value` | `_move_columns` skips generated columns by itself | partial (`test-generated-column`): there is no user list of columns to ignore, and apart from generated columns both tables must have identical columns (`_move_columns` fails with `same columns needed`) |
 | `p_ignore_infinity` | none | not planned: no `infinity` dates in MySQL |
 | `p_lock_wait`, `p_lock_wait_tries`, `p_wait`, `p_quiet`, `p_loop_count` | `lock_wait_timeout`, `lock_retries`, `sleep`, `@partman_quiet`, `batches` | done |
 | `p_parent_table`, `p_analyze` of `run_maintenance` | `run_maintenance_table`, `analyze` argument | done |
@@ -139,6 +139,7 @@ re-counted for this version.
 | managed-services checklist on real RDS and Aurora | open | |
 | 1.0.0 API freeze | open | includes the names of the 0.7.0 options (`datetime_string`, `text_format`, `uuid` values) and whether UUID methods stay experimental |
 | license | open | no `LICENSE` file |
+| `ignored_columns` option of `partition_data_proc` and `undo_partition_proc` (pg_partman `p_ignored_columns`) | open | a column on one side only is an error today; only generated columns are skipped |
 
 ## 5. MySQL-only extras
 

@@ -300,7 +300,9 @@ SELECT l.logged_at, l.message
 ```
 
 Finish or kill that session. `long_trx_threshold = 0` turns the check off. The check needs `performance_schema`; when
-it is off the check finds nothing and the table is maintained anyway.
+it is off the check finds nothing and the table is maintained anyway. The check runs only in the scheduled
+`run_maintenance*` calls; manual drops, `partition_gap_fill` and the `*_proc` calls do not have it
+([concurrency.md](concurrency.md#metadata-locks)).
 
 Reference: [run_maintenance](mysql_partman.md#run_maintenance), [monitoring.md](monitoring.md#what-can-go-wrong),
 [managed_services.md](managed_services.md#parameter-limits).

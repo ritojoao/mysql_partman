@@ -135,9 +135,9 @@ Status: not started. `create_sub_parent` and the `sub_partition_*` columns do no
 ### M7 — 0.8.0 Operations
 
 Status: 7.1, 7.2 and 7.4 are done and already in the 0.6.0 tree (`bin/create_definer.sql`,
-`bin/dump_partition.sh`, `docs/monitoring.md`). Left: 7.3, which has two parts, the Group Replication primary check
-(the code only tests `read_only` and `super_read_only`, not `innodb_read_only`) and running the checklist in
-`docs/managed_services.md` on real RDS, Aurora, Cloud SQL and Azure instances; and the 0.8.0 release itself
+`bin/dump_partition.sh`, `docs/monitoring.md`). Left: 7.3, which is only running the checklist in
+`docs/managed_services.md` on real RDS, Aurora, Cloud SQL and Azure instances (the read-only guard already tests
+`read_only`, `super_read_only`, `innodb_read_only` and a non-PRIMARY Group Replication member); and the 0.8.0 release itself
 (CHANGELOG section, version bump).
 
 | # | task |

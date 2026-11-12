@@ -5,7 +5,7 @@
 C="${1:?usage: test-concurrent-data.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
 
-tap_plan 9
+tap_plan 11
 q "CREATE TABLE t.src (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id))"
 q "INSERT INTO t.src VALUES (1, '2026-11-10 01:00:00'), (2, '2026-11-10 02:00:00'), (3, '2026-11-10 03:00:00')"
 q "CREATE TABLE t.dst (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
@@ -41,4 +41,18 @@ wait "$holder"
 eq "the running copy finished" "$(q "SELECT COUNT(*) FROM t.dst")" "3"
 eq "marker cleared" "$(q "SELECT partition_data_in_progress FROM partman.part_config WHERE table_name = 'dst'")" "0"
 eq "lock released" "$(q "SELECT IS_FREE_LOCK(CONCAT('partman_data_', (SELECT id FROM partman.part_config WHERE table_name = 'dst')))")" "1"
+
+# Session C holds the async queue lock (the connection keeps it while SLEEP runs); partition_data_async waits 5
+# seconds for it and then refuses.
+q "SELECT GET_LOCK('partman.async_queue', 1), SLEEP(9)" >/dev/null 2>&1 &
+lock_holder=$!
+sleep 2
+out=$(q "CALL partman.partition_data_async('t.dst', NULL)" 2>&1)
+if grep -q 'partman: could not take the lock of the async queue' <<< "$out"; then
+  pass "partition_data_async refused while the queue lock is held"
+else
+  fail "partition_data_async refused while the queue lock is held" "$out"
+fi
+wait "$lock_holder"
+eq "nothing was queued" "$(q "SELECT COUNT(*) FROM partman.part_async_queue")" "0"
 tap_finish

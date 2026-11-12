@@ -83,8 +83,9 @@ status when the install file is applied again.
   ALTER EVENT partman.run_maintenance_event ENABLE;
   ```
 
-- `run_maintenance()` returns at once, logging a `skipped` row, while `@@GLOBAL.read_only` or
-  `@@GLOBAL.super_read_only` is 1 and the setting `skip_read_only` is `on` *(code)*. A cron job that points at
+- `run_maintenance()` returns at once, logging a `skipped` row, while `@@GLOBAL.read_only`,
+  `@@GLOBAL.super_read_only` or `@@GLOBAL.innodb_read_only` is 1, or the server is a Group Replication member that
+  is not PRIMARY, and the setting `skip_read_only` is `on` *(code)*. A cron job that points at
   every node is therefore safe if every replica is read-only. A replica that is not read-only is not
   protected. Under `super_read_only` (MySQL) not even the `skipped` row can be written, so the call returns with no
   row at all; on MariaDB, where `read_only` does not stop an account with `SUPER`, the row is written on the replica

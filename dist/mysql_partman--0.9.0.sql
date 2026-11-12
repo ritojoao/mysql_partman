@@ -3315,7 +3315,7 @@ DROP PROCEDURE IF EXISTS _move_columns;
 DELIMITER $$
 
 -- The column list for moving rows from an origin table into a destination table: the destination's
--- columns without generated ones, quoted, in table order. Raises an error when a column exists on only one
+-- columns without generated ones (DEFAULT_GENERATED columns are writable and stay), quoted, in table order. Raises an error when a column exists on only one
 -- side (rows would be lost or the insert would fail): the two tables must have the same columns.
 CREATE PROCEDURE _move_columns(IN p_o_schema VARCHAR(64), IN p_o_table VARCHAR(64),
                                IN p_d_schema VARCHAR(64), IN p_d_table VARCHAR(64), OUT p_cols TEXT)
@@ -3325,7 +3325,7 @@ BEGIN
 
   SET v_missing = (SELECT MIN(d.COLUMN_NAME)
                      FROM information_schema.COLUMNS AS d
-                    WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%GENERATED%'
+                    WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND d.EXTRA NOT LIKE '%STORED GENERATED%'
                       AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS AS o
                                        WHERE o.TABLE_SCHEMA = p_o_schema AND o.TABLE_NAME = p_o_table
                                          AND o.COLUMN_NAME = d.COLUMN_NAME));
@@ -3334,7 +3334,7 @@ BEGIN
   END IF;
   SET v_missing = (SELECT MIN(o.COLUMN_NAME)
                      FROM information_schema.COLUMNS AS o
-                    WHERE o.TABLE_SCHEMA = p_o_schema AND o.TABLE_NAME = p_o_table AND o.EXTRA NOT LIKE '%GENERATED%'
+                    WHERE o.TABLE_SCHEMA = p_o_schema AND o.TABLE_NAME = p_o_table AND o.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND o.EXTRA NOT LIKE '%STORED GENERATED%'
                       AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS AS d
                                        WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table
                                          AND d.COLUMN_NAME = o.COLUMN_NAME));
@@ -3344,7 +3344,7 @@ BEGIN
   SET SESSION group_concat_max_len = 1048576;
   SET p_cols = (SELECT GROUP_CONCAT(_qi(d.COLUMN_NAME) ORDER BY d.ORDINAL_POSITION SEPARATOR ', ')
                   FROM information_schema.COLUMNS AS d
-                 WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%GENERATED%');
+                 WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND d.EXTRA NOT LIKE '%STORED GENERATED%');
   SET SESSION group_concat_max_len = v_old_gcml;
 END$$
 
@@ -3443,7 +3443,7 @@ BEGIN
   DECLARE v_text VARCHAR(32) DEFAULT LOWER(TRIM(p_text));
   SET p_n = NULL, p_unit = NULL;
   IF p_type = 'id' THEN
-    IF v_text REGEXP '^[0-9]+$' THEN
+    IF v_text REGEXP '^[0-9]{1,18}$' THEN
       SET p_n = CAST(v_text AS UNSIGNED), p_unit = 'ID';
     END IF;
   ELSE
@@ -3456,7 +3456,7 @@ BEGIN
       WHEN 'yearly'  THEN '1 year'
       ELSE v_text
     END;
-    IF v_text REGEXP '^[0-9]+ +(second|minute|hour|day|week|month|year)s?$' THEN
+    IF v_text REGEXP '^[0-9]{1,15} +(second|minute|hour|day|week|month|year)s?$' THEN
       SET p_n = CAST(SUBSTRING_INDEX(v_text, ' ', 1) AS UNSIGNED),
           p_unit = UPPER(TRIM(TRAILING 's' FROM SUBSTRING_INDEX(v_text, ' ', -1)));
     END IF;
@@ -3751,7 +3751,7 @@ DELIMITER $$
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
 -- returns no rows). A run for all schemas or one table does not wait for the lock; a run for one schema (the
 -- per-schema event) waits up to setting schema_lock_wait seconds first (60 by default; 0 = skip at once, a value
--- that is not a number or is missing = 60), so one schema's event is not skipped because another one runs.
+-- that is not a number or is missing = 60, a larger value counts as 3600), so one schema's event is not skipped because another one runs.
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
@@ -3835,7 +3835,7 @@ proc: BEGIN
   END IF;
 
   IF p_schema IS NOT NULL THEN
-    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', CAST(_setting('schema_lock_wait') AS UNSIGNED), 60);
+    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', LEAST(CAST(_setting('schema_lock_wait') AS UNSIGNED), 3600), 60);
   END IF;
   IF COALESCE(GET_LOCK('partman.maintenance', v_lock_wait), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');

@@ -5,7 +5,7 @@
 -- existing bounds and every refusal of the validation (pair, name, DETERMINISTIC, one parameter, round trip,
 -- strictly increasing, exclusive options, column type, value does not fit the column), names longer than 40
 -- characters, partition_data_proc method stage, show_partition_name and check_default.
-CALL tap.plan(39);
+CALL tap.plan(45);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tcus;
@@ -35,6 +35,13 @@ CREATE FUNCTION tcus.rev_enc(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
   RETURN TO_DAYS(p_t) * 100000 + (86399 - TIME_TO_SEC(p_t));
 CREATE FUNCTION tcus.rev_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
   RETURN FROM_DAYS(p_v DIV 100000) + INTERVAL (86399 - p_v MOD 100000) SECOND;
+-- run-time failures of the user functions
+CREATE FUNCTION tcus.null_enc(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL RETURN NULL;
+CREATE FUNCTION tcus.long_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN REPEAT('a', 39);
+CREATE FUNCTION tcus.space_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN 'a b';
+CREATE FUNCTION tcus.pct_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN 'a%b';
+CREATE FUNCTION tcus.junk_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN '12abc';
+CREATE FUNCTION tcus.zero_dec(p_v BIGINT) RETURNS VARCHAR(30) DETERMINISTIC NO SQL RETURN '0000-00-00 00:00:00';
 -- a pair whose schema.function names are longer than 40 characters each
 CREATE FUNCTION tcus.snowflake_encoder_with_a_rather_long_name_01(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
   RETURN TIMESTAMPDIFF(SECOND, '2020-01-01 00:00:00', p_t) * 4194304;
@@ -48,7 +55,8 @@ CREATE TABLE tcus.t_snow (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL,
 CREATE TABLE tcus.t_b36  (id BIGINT NOT NULL AUTO_INCREMENT, ts VARCHAR(12) NOT NULL, PRIMARY KEY (id, ts));
 CREATE TABLE tcus.t_ret  (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts));
 CREATE TABLE tcus.t_rej  (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts));
-CREATE TABLE tcus.t_dt   (id BIGINT NOT NULL AUTO_INCREMENT, ts DATETIME NOT NULL, PRIMARY KEY (id, ts));
+CREATE TABLE tcus.t_rejs (id BIGINT NOT NULL AUTO_INCREMENT, ts VARCHAR(40) NOT NULL, PRIMARY KEY (id, ts));
+CREATE TABLE tcus.t_dt  (id BIGINT NOT NULL AUTO_INCREMENT, ts DATETIME NOT NULL, PRIMARY KEY (id, ts));
 
 -- bounds written
 CALL partman.create_partition('tcus.t_snow', 'ts', '1 day',
@@ -98,6 +106,20 @@ CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_short'', ''ts'', ''1 
                    'does not fit the column', 'an encoder whose text is longer than the column');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_int'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec"}'')',
                    'does not fit the column', 'an encoder whose integer is outside the range of an INT column');
+
+-- user functions that misbehave at run time
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.null_enc", "time_decoder": "tcus.snow_dec"}'')',
+                   '^partman: time_encoder returned NULL', 'an encoder that returns NULL');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.long_enc", "time_decoder": "tcus.b36_dec"}'')',
+                   '^partman: time_encoder returned more than 38 characters', 'a text encoder that returns 39 characters');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.space_enc", "time_decoder": "tcus.b36_dec"}'')',
+                   '^partman: time_encoder text must be 1-38', 'a text encoder that returns a space');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.pct_enc", "time_decoder": "tcus.b36_dec"}'')',
+                   '^partman: time_encoder text must be 1-38', 'a text encoder that returns a percent sign');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.junk_enc", "time_decoder": "tcus.snow_dec"}'')',
+                   '^partman: time_encoder must return an integer', 'an integer encoder that returns 12abc');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.zero_dec"}'')',
+                   '^partman: time_decoder returned an invalid datetime', 'a decoder that returns a zero date');
 
 -- names longer than 40 characters
 CALL tap.lives_ok('CALL partman.create_partition(''tcus.t_long'', ''ts'', ''1 day'', ''{"premake": 2, "time_encoder": "tcus.snowflake_encoder_with_a_rather_long_name_01", "time_decoder": "tcus.snowflake_decoder_with_a_rather_long_name_01"}'')',
@@ -176,7 +198,7 @@ CALL partman.check_default(1);
 CALL tap.query_is('SELECT row_count FROM partman.partman_result WHERE table_schema = ''tcus'' AND table_name = ''t_snow''',
                   '1', 'check_default: a row in pmax of a custom table');
 
--- cleanup
+-- cleanup (DROP DATABASE also drops every function above)
 DELETE FROM partman.part_config WHERE table_schema = 'tcus';
 DROP DATABASE tcus;
 

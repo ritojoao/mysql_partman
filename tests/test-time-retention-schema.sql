@@ -42,7 +42,7 @@ CALL partman.run_maintenance();
 CALL tap.has_partition('t', 'events', 'p20261113', 'partition kept');
 CALL tap.log_count_is('t.events', 'retention', 'error', 1, 'one retention error');
 CALL tap.skip_mariadb(1, 'the error number of CREATE TABLE in an unknown schema is not measured on MariaDB');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''error'' AND message LIKE ''%errno 1049%''',
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log l JOIN partman.part_config c ON c.id = l.config_id WHERE c.table_schema = ''t'' AND c.table_name = ''events'' AND l.action = ''retention'' AND l.status = ''error'' AND l.message LIKE ''errno 1049:%''',
                   '1', 'error is unknown database');
 CALL tap.partition_rows_is('t', 'events', 'p20261113', 1, 'partition still holds its row');
 

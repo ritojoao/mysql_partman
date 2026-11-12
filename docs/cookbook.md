@@ -277,8 +277,9 @@ SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS
 
 On the new primary:
 
-1. It is writable: `SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;` both 0. While either is 1 and the
-   setting `skip_read_only` is `on`, `run_maintenance()` returns at once with a `skipped` row. Leave
+1. It is writable: `SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only;` all 0. While any is 1 (or
+   this is a Group Replication member that is not PRIMARY) and the setting `skip_read_only` is `on`,
+   `run_maintenance()` returns at once with a `skipped` row. Leave
    `skip_read_only` as `on` on replicas.
 2. The event is disabled on a replica; enable it:
 
@@ -325,7 +326,7 @@ SELECT table_schema, table_name, last_status, errors_24h, alerts_24h, seconds_si
 
 A table with `skipped` rows naming a session is waiting for a long transaction (`long_trx_threshold`).
 A `retry` followed by `ok` was a lock wait that passed; many of them: raise `lock_retries` or `lock_wait_timeout`
-for the table. Rows older than `log_retention_days` (90) are purged by `run_maintenance()`.
+for the table. Rows older than `log_retention_days` (90) are purged by `run_maintenance()` (not in a dry run, and not for `run_maintenance_table`).
 See [monitoring.md](monitoring.md).
 
 ## 10. Uninstall but keep the partitions

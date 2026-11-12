@@ -1,7 +1,7 @@
 -- show_partitions, show_partition_info, show_partition_name: time and id tables.
 -- Result sets are read from the session table partman.partman_result with @partman_quiet = 1
 -- (the same call prints the result set to a client when @partman_quiet is 0).
-CALL tap.plan(27);
+CALL tap.plan(34);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
@@ -76,5 +76,27 @@ CALL tap.query_is('SELECT CONCAT(partition_name, '' '', partition_exists) FROM p
 CALL partman.show_partition_name('t.o', 5200);
 CALL tap.query_is('SELECT CONCAT(partition_name, '' '', partition_exists, '' '', lower_bound, '' '', upper_bound) FROM partman.partman_result',
                   'p5001 0 5001 6001', 'id value in the pmax range follows the offset grid');
+
+-- refused values and layouts
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.events'', ''not-a-date'')', '^partman: value is not a valid date or datetime',
+                   'time table: text that is not a date refused');
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.events'', NULL)', '^partman: value is not a valid date or datetime',
+                   'time table: NULL refused');
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.o'', ''12x'')', '^partman: value is not an integer',
+                   'id table: text with a trailing letter refused');
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.o'', ''1.5'')', '^partman: value is not an integer',
+                   'id table: a decimal refused');
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.o'', NULL)', '^partman: value is not an integer',
+                   'id table: NULL refused');
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.nope'', ''2026-11-11'')', '^partman: not managed',
+                   'unmanaged table refused');
+
+-- a managed table that was repartitioned to pmax alone
+CREATE TABLE t.lay (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CALL partman.create_parent('t.lay', 'created_at', 'time', '1 day', 2);
+ALTER TABLE t.lay REMOVE PARTITIONING;
+ALTER TABLE t.lay PARTITION BY RANGE COLUMNS (created_at) (PARTITION pmax VALUES LESS THAN (MAXVALUE));
+CALL tap.throws_ok('CALL partman.show_partition_name(''t.lay'', ''2026-11-11 05:00:00'')', '^partman: unexpected layout',
+                   'show_partition_name: a table with only pmax refused');
 
 CALL tap.finish();

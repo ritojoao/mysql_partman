@@ -9,7 +9,7 @@ BEGIN
   DECLARE v_text VARCHAR(32) DEFAULT LOWER(TRIM(p_text));
   SET p_n = NULL, p_unit = NULL;
   IF p_type = 'id' THEN
-    IF v_text REGEXP '^[0-9]+$' THEN
+    IF v_text REGEXP '^[0-9]{1,18}$' THEN
       SET p_n = CAST(v_text AS UNSIGNED), p_unit = 'ID';
     END IF;
   ELSE
@@ -22,7 +22,7 @@ BEGIN
       WHEN 'yearly'  THEN '1 year'
       ELSE v_text
     END;
-    IF v_text REGEXP '^[0-9]+ +(second|minute|hour|day|week|month|year)s?$' THEN
+    IF v_text REGEXP '^[0-9]{1,15} +(second|minute|hour|day|week|month|year)s?$' THEN
       SET p_n = CAST(SUBSTRING_INDEX(v_text, ' ', 1) AS UNSIGNED),
           p_unit = UPPER(TRIM(TRAILING 's' FROM SUBSTRING_INDEX(v_text, ' ', -1)));
     END IF;

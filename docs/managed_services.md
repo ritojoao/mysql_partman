@@ -161,8 +161,9 @@ partition interval. Running more often is harmless.
 
 What the code does:
 
-- `run_maintenance()` returns at once, with one `skipped` row in `part_log`, while `@@GLOBAL.read_only` or
-  `@@GLOBAL.super_read_only` is 1 and the setting `skip_read_only` is `on`.
+- `run_maintenance()` returns at once, with one `skipped` row in `part_log`, while `@@GLOBAL.read_only`,
+  `@@GLOBAL.super_read_only` or `@@GLOBAL.innodb_read_only` is 1, or the server is a Group Replication member that
+  is not PRIMARY, and the setting `skip_read_only` is `on`.
 - Events that arrive through replication are stored disabled (`SLAVESIDE_DISABLED`, called
   `REPLICA_SIDE_DISABLED` since MySQL 8.2). A promoted replica keeps the event disabled until you enable it.
 - `GET_LOCK('partman.maintenance')` is local to one server. It stops two runs on the same server, not on two

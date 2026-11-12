@@ -1,10 +1,10 @@
 -- control column is a STORED generated column (DATE from a DATETIME, INT from an expression): create_parent,
 -- premake, rows in the right partitions, retention by DROP and by EXCHANGE; refusals that stay clear
-CALL tap.plan(38);
+CALL tap.plan(43);
 -- MariaDB cannot partition these tables: a PRIMARY KEY cannot include a generated column there ("Primary key cannot be
 -- defined upon a generated column"), and partitioning needs the control column in every unique key. The whole plan is
 -- reported as skipped on MariaDB; every statement that would fail there goes through tap.exec_mysql. MySQL is strict.
-CALL tap.skip_mariadb(38, 'primary key cannot include a generated column');
+CALL tap.skip_mariadb(43, 'primary key cannot include a generated column');
 CALL tap.set_now('2026-11-10 12:00:00');
 
 -- time: created_day = DATE(created_at), part of the primary key
@@ -85,9 +85,26 @@ CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name IN 
 CALL tap.query_is('SELECT COALESCE(MAX(PARTITION_NAME), ''none'') FROM information_schema.PARTITIONS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''gen_pk''', 'none', 'refused table not partitioned');
 
+-- DEFAULT_GENERATED columns (DEFAULT CURRENT_TIMESTAMP, DEFAULT (expr)) are writable: the row moves keep their values
+CALL tap.set_now('2026-11-13 12:00:00');
+CALL tap.exec_mysql('CREATE TABLE t.gen_dflt_src (id BIGINT NOT NULL AUTO_INCREMENT, created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  x INT DEFAULT (1+1), PRIMARY KEY (id, created))');
+CALL tap.exec_mysql('CREATE TABLE t.gen_dflt (id BIGINT NOT NULL AUTO_INCREMENT, created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  x INT DEFAULT (1+1), PRIMARY KEY (id, created))');
+CALL tap.exec_mysql('CREATE TABLE t.gen_dflt_plain (id BIGINT NOT NULL AUTO_INCREMENT, created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  x INT DEFAULT (1+1), PRIMARY KEY (id, created))');
+CALL tap.exec_mysql('INSERT INTO t.gen_dflt_src (created, x) VALUES (''2026-11-13 08:15:30'', 7), (''2026-11-14 09:00:00'', 9)');
+CALL tap.lives_ok('CALL partman.create_parent(''t.gen_dflt'', ''created'', ''time'', ''1 day'', 3)', 'create_parent with default-generated columns');
+CALL tap.lives_ok('CALL partman.partition_data_proc(''t.gen_dflt'', ''t.gen_dflt_src'', NULL)', 'partition_data_proc');
+CALL tap.query_is('SELECT GROUP_CONCAT(CONCAT(created, ''/'', x) ORDER BY id) FROM t.gen_dflt',
+                  '2026-11-13 08:15:30/7,2026-11-14 09:00:00/9', 'explicit values kept by partition_data_proc');
+CALL tap.lives_ok('CALL partman.undo_partition_proc(''t.gen_dflt'', ''t.gen_dflt_plain'', NULL)', 'undo_partition_proc');
+CALL tap.query_is('SELECT GROUP_CONCAT(CONCAT(created, ''/'', x) ORDER BY id) FROM t.gen_dflt_plain',
+                  '2026-11-13 08:15:30/7,2026-11-14 09:00:00/9', 'explicit values kept by undo_partition_proc');
+
 -- cleanup
-DELETE FROM partman.part_config WHERE table_schema = 't' AND table_name IN ('gen_time', 'gen_id');
-DROP TABLE IF EXISTS t.gen_time_p20261111, t.gen_time, t.gen_id, t.gen_null, t.gen_pk;
+DELETE FROM partman.part_config WHERE table_schema = 't' AND table_name IN ('gen_time', 'gen_id', 'gen_dflt');
+DROP TABLE IF EXISTS t.gen_time_p20261111, t.gen_time, t.gen_id, t.gen_null, t.gen_pk, t.gen_dflt, t.gen_dflt_src, t.gen_dflt_plain;
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME LIKE ''gen%''', '0', 'tables removed');
 
 CALL tap.finish();

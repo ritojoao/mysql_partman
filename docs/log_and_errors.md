@@ -28,7 +28,8 @@ Columns: `id`, `logged_at`, `config_id`, `table_schema`, `table_name`, `action`,
   manual procedures (`create_parent`, `drop_partition_*`, `partition_data_proc` and so on) leave it `NULL`.
   One call of `run_maintenance` gets one `run_id`; rows of a dry run carry it too.
 - `logged_at` has millisecond precision and is written in the time zone of the caller.
-- A run over every table (not a dry run) ends by deleting the oldest `part_log` rows beyond
+- A run over every table or every table of a schema (`run_maintenance_schema`; not a dry run, and not
+  `run_maintenance_table`) ends by deleting the oldest `part_log` rows beyond
   `log_retention_days` (at most 10000 per run). A failed purge does not fail the run.
 
 ## part_log actions and statuses

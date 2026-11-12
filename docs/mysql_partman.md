@@ -581,7 +581,7 @@ reader), or is a Group Replication member whose role in `performance_schema.repl
 `skipped` row naming the session id and its age, while a transaction older than `long_trx_threshold`
 seconds holds a metadata lock on it (needs `performance_schema`; any failure of the check is silent
 and the table is maintained). At the end it deletes `part_log` rows older than `log_retention_days`
-(at most 10000 per run; `0` keeps everything).
+(at most 10000 per run; `0` keeps everything), but not in a dry run, and not for `run_maintenance_table`.
 
 ANALYZE returns a result set. Events discard it, but a client that calls maintenance must
 accept multiple results (`CLIENT_MULTI_RESULTS`, on by default in the `mysql` client), or
@@ -1226,7 +1226,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
 | `default_premake` | `4` | |
 | `test_hooks` | `off` | `on` makes `_load_check` honour the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` in place of the server load; for the test suite only (0.9.0). With `off` the variables are ignored, so a session that only has `EXECUTE` cannot fake a low load to get past a throttle limit. Only an account that can write `part_settings` can turn it on; leave it `off` in production |
-| `schema_lock_wait` | `60` | seconds `run_maintenance_schema` (and the per-schema events) waits for `partman.maintenance` while another run holds it, before it logs `skip`; `0` skips at once, a value that is not a whole number of seconds counts as `60` (0.9.0). `run_maintenance` and `run_maintenance_table` never wait |
+| `schema_lock_wait` | `60` | seconds `run_maintenance_schema` (and the per-schema events) waits for `partman.maintenance` while another run holds it, before it logs `skip`; `0` skips at once, a value that is not a whole number of seconds counts as `60`, and a value above `3600` (one hour) counts as `3600` (0.9.0). `run_maintenance` and `run_maintenance_table` never wait |
 
 ### part_throttle
 

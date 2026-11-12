@@ -1,5 +1,5 @@
 -- time intervals: every alias, case and spacing variants, multi-unit steps, normalised stored form, rejected texts
-CALL tap.plan(37);
+CALL tap.plan(39);
 CALL tap.set_now('2026-11-10 12:00:00');  -- a Tuesday; its Monday is 2026-11-09
 
 CREATE TABLE t.hrly (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -56,5 +56,7 @@ CALL tap.throws_ok('CALL partman.create_parent(''t.bad'', ''created_at'', ''time
 CREATE TABLE t.ids (id BIGINT NOT NULL, PRIMARY KEY (id));
 CALL tap.throws_ok('CALL partman.create_parent(''t.ids'', ''id'', ''id'', ''abc'', 1)', '^partman: invalid id interval: abc$', 'id interval must be digits');
 CALL tap.throws_ok('CALL partman.create_parent(''t.ids'', ''id'', ''id'', ''0'', 1)', '^partman: invalid id interval: 0$', 'id interval zero');
+CALL tap.throws_ok('CALL partman.create_parent(''t.bad'', ''created_at'', ''time'', ''99999999999999999999 day'', 1)', '^partman: invalid time interval: 99999999999999999999 day$', 'oversized time interval is a partman error, not errno 1264');
+CALL tap.throws_ok('CALL partman.create_parent(''t.ids'', ''id'', ''id'', ''99999999999999999999'', 1)', '^partman: invalid id interval: 99999999999999999999$', 'oversized id interval is a partman error, not errno 1264');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name IN (''bad'', ''ids'')', '0', 'rejected calls leave no config row');
 CALL tap.finish();
