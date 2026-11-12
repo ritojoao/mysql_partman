@@ -652,18 +652,18 @@ main: BEGIN
     END IF;
     IF v_pm IN ('range_columns_uuid7', 'range_columns_uuid1') THEN
       -- The bounds must come back from information_schema as the instants that were written: how a BINARY
-      -- literal is rendered there depends on the server version. The table is empty, so undo is safe.
+      -- literal is rendered there depends on the server (_bin_bound_hex reads both forms). The table is empty,
+      -- so undo is safe.
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+                       AND _bin_bound_hex(PARTITION_DESCRIPTION) IS NULL);
       IF v_badn = 0 THEN
         -- the first bound must be the instant that was written
         CALL _encode_time(v_id, _time_add(v_t_first, v_n, v_unit), v_txt);
         SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                        WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1
-                         AND UPPER(REGEXP_REPLACE(PARTITION_DESCRIPTION, '^(_binary )?(0[xX]|[xX]'')|''$', ''))
-                             <> SUBSTRING(v_txt, 3, 32));
+                         AND NOT (BINARY _bin_bound_hex(PARTITION_DESCRIPTION) <=> BINARY UPPER(SUBSTRING(v_txt, 3, 32))));
       END IF;
       IF v_badn > 0 THEN
         CALL _exec(v_id, 'create_parent', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
@@ -779,7 +779,7 @@ main: BEGIN
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+                       AND _bin_bound_hex(PARTITION_DESCRIPTION) IS NULL);
       IF v_badn > 0 THEN
         CALL _fail('uuid7 control columns are not supported on this server version');
       END IF;

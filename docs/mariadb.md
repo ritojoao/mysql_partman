@@ -71,8 +71,10 @@ Other behavior that differs, each handled in the code or the tests:
   on MySQL only and treats them as 0 on MariaDB. `read_only` is still checked.
 - There is no Group Replication on MariaDB and no `@@GLOBAL.server_uuid`. The Group Replication role stays NULL.
 - Tables partitioned by `SYSTEM_TIME` (system versioning) are refused with a clear message.
-- uuid7 control columns are refused on MariaDB: the bounds do not round trip, and `create_partition` refuses the
-  control column with "uuid7 control columns are not supported on this server version".
+- MariaDB shows a `BINARY(16)` bound in `PARTITION_DESCRIPTION` as a quoted string when the 16 bytes are valid utf8
+  (0x00, 0x0A, 0x0D and 0x5C written as `\0`, `\n`, `\r` and `\\`, the quote doubled) and as `_binary 0x...`
+  otherwise; MySQL always shows hex. `_bin_bound_hex` reads both forms, so uuid7 and uuid1 control columns work on
+  MariaDB.
 - The instant-column check reads `INNODB_TABLES.TOTAL_ROW_VERSIONS`, which MariaDB does not have; the check only runs
   when that column exists.
 - `information_schema_stats_expiry` exists on MySQL 8 only. `_bounds` sets it to 0 and restores it on MySQL and
@@ -92,7 +94,6 @@ reason`. The plan counts are the same on MySQL and MariaDB.
 | `tests/test-instant-column.sql` | the assertions that depend on instant-column row versions | no `INNODB_TABLES.TOTAL_ROW_VERSIONS`; INSTANT columns do not block EXCHANGE |
 | `tests/test-skip-reason.sql` | 1 assertion | no Group Replication, no `@@GLOBAL.server_uuid` |
 | `tests/test-time-retention-schema.sql` | 1 assertion | the error number of CREATE TABLE in an unknown schema is not measured on MariaDB |
-| `tests/test-uuid-variants.sql` | 1 assertion | `create_partition` refuses uuid7 control columns first |
 | `tests/shell/test-read-only.sh` | 4 assertions | no `super_read_only` variable |
 | `tests/shell/test-view-privileges.sh` | 4 assertions | `information_schema.PARTITIONS` is not filtered by the caller's privileges |
 | `tests/shell/test-least-privilege.sh` | 2 assertions (the long-transaction pre-check) | the `mdl` instrument is off by default |
@@ -146,7 +147,7 @@ Give a skip a reason that names the MariaDB difference.
 - `EXCHANGE PARTITION ... WITHOUT VALIDATION`: skips the row scan when the data is known to fit.
 - `CONVERT PARTITION ... TO TABLE`: archive in one step.
 - `INTERVAL` / `AUTO` partitions (11.2+) and `SYSTEM_TIME` partitions: alternatives; the manager should detect and not touch them.
-- Native `UUID` type (10.7+): a possible uuid7 route, only after bounds round trip is measured.
+- Native `UUID` type (10.7+): a possible uuid7 route; `BINARY(16)` bounds already round trip (`_bin_bound_hex`).
 
 ## History
 

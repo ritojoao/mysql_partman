@@ -329,7 +329,8 @@ the manual procedures work as for `DATETIME`; `p_until` is a UTC date-time. `pma
   (`_binary 0x...` on 8.0.39). After creating or adopting, `create_partition` reads the bounds back and, when
   they do not come back as the instants that were written, removes the partitioning it just created and
   raises `partman: uuid7 control columns are not supported on this server version`. Nothing is registered.
-  It works on 8.0.39, 8.4 and the current latest image in the test suite.
+  It works on 8.0.39, 8.4, the current latest image and MariaDB in the test suite (MariaDB shows a bound whose bytes
+  are valid utf8 as a quoted string; `_bin_bound_hex` reads both forms).
 - UUID versions other than 7 and 1, and a `BINARY(16)` column without the option, are refused.
 - Experimental means the layout may change in a later 0.x release; keep it for tables you can rebuild.
 

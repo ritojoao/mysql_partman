@@ -59,7 +59,6 @@ CREATE TABLE tuu.r5 (id BINARY(16) NOT NULL, PRIMARY KEY (id))
     PARTITION p20261111 VALUES LESS THAN (_binary 0x1F000000000000000000000000000000),
     PARTITION pmax VALUES LESS THAN (MAXVALUE));
 INSERT INTO tuu.r5 VALUES (UNHEX('6CCD780CBABA11EE8B8E0242AC110002'));
-CALL tap.skip_mariadb(1, 'create_partition refuses the control column first (uuid7 control columns are not supported on this server version)');
 CALL tap.throws_ok('CALL partman.create_partition(''tuu.r5'', ''id'', ''1 day'', ''{"premake": 1, "uuid": "v1"}'')',
                    '^partman: rows do not look like UUID_TO_BIN\\(UUID\\(\\), 1\\)', 'v1 adoption of an unswapped table');
 
