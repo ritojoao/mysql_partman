@@ -322,6 +322,8 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 | `option stage_table needs a pmax drain with option method stage` | `stage_table` given without `method: stage`, or with a source table | add `method: stage`, or drop the option |
 | `option analyze must be true, false, 1 or 0` | option `analyze` has another value | pass `true`, `false`, `1` or `0` |
 | `analyze must be 0, 1 or NULL` | the `p_analyze` argument of `run_maintenance` has another value | pass `0`, `1` or `NULL` |
+| `p_keep_table must be 0, 1 or NULL` | the `p_keep_table` argument of the drop procedure has another value | pass `0`, `1` or `NULL` |
+| `p_keep_index must be 0, 1 or NULL` | the `p_keep_index` argument of the drop procedure has another value | pass `0`, `1` or `NULL` |
 | `batch size must be at least 1` | the batch size given to the keyset helper of `partition_data_proc` and `undo_partition_proc` is 0, negative or NULL | pass a batch size of 1 or more |
 | `option max_threads_running must be an integer from 1 to 2147483647 or null` | option `max_threads_running` is zero, negative, or not an integer | pass a positive integer, or null |
 | `option max_history_length must be an integer from 1 to 2147483647 or null` | option `max_history_length` is zero, negative, or not an integer | pass a positive integer, or null |
