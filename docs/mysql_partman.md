@@ -574,7 +574,7 @@ CALL partman.run_maintenance();
 ```
 
 Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
-A failure while maintaining one table does not raise: it is logged as a `maintenance` row with status `error` (`errno N: message`), `maintenance_last_run` becomes NULL for that table, and the run continues with the next one. An error outside the per-table work, such as a failed lock or cursor statement, is raised to the caller after the lock is released. A server that is skipped (read-only, non-primary member) or a run that finds another one in progress does not raise either; it logs `skipped` or `skip` and returns. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables. Returns
+A failure while maintaining one table does not raise: it is logged as a `maintenance` row with status `error` (`errno N: message`), `maintenance_last_run` becomes NULL for that table, and the run continues with the next one. An error outside the per-table work, such as a failed lock or cursor statement, is raised to the caller after the lock is released. A server that is skipped (read-only, non-primary member) or a run that finds another one in progress does not raise either; it logs `skipped` or `skip` and returns. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables (a larger value counts as 3600). Returns
 immediately when the server is read-only (`read_only`, `super_read_only` or `innodb_read_only`, as on an Aurora
 reader), or is a Group Replication member whose role in `performance_schema.replication_group_members` is not
 `PRIMARY` (nothing is decided when that table is empty or unreadable), and the setting `skip_read_only` is `on`, logging one `skipped` row, or when another run is in progress (`skip`). A table is skipped, with a
@@ -612,7 +612,7 @@ and then the setting `analyze`. A run of one table does not purge `part_log`.
 CALL partman.run_maintenance_proc(p_wait, p_analyze);
 ```
 
-Same as `run_maintenance()` with explicit seconds to wait between tables (`p_wait` NULL = setting `maintenance_wait`, 0 = no pause, negative = 0) and an
+Same as `run_maintenance()` with explicit seconds to wait between tables (`p_wait` NULL = setting `maintenance_wait`, 0 = no pause, negative = 0, a larger value counts as 3600) and an
 analyze override (as in `run_maintenance_table`). It purges `part_log` at the end, like `run_maintenance()`. Name kept for pg_partman familiarity.
 
 ### run_maintenance_schema
@@ -625,7 +625,7 @@ CALL partman.run_maintenance_schema(p_schema);
 
 Same as `run_maintenance()`, limited to the tables of one schema that have `automatic_maintenance = 1`
 (`p_schema` is the `table_schema` of `part_config`, compared as stored). Pause, lock, read-only checks, logging and the
-`part_log` purge are those of `run_maintenance()`. A schema without managed tables is not an error: nothing runs and
+`part_log` purge are those of `run_maintenance()`. It purges `part_log` rows older than `log_retention_days` at the end, at most 10000 rows per call. A schema without managed tables is not an error: nothing runs and
 nothing is logged. `NULL` raises `partman: schema must not be NULL`. The events built by
 `maintenance_event_definition` call it.
 
@@ -1222,11 +1222,11 @@ applies to partitions created from then on. Do not change `control_column`,
 
 | name | default | meaning |
 |---|---|---|
-| `maintenance_wait` | `0` | seconds between tables |
-| `analyze` | `off` | `on` = `ANALYZE TABLE` after maintenance creates a partition |
+| `maintenance_wait` | `0` | seconds between tables; a larger value counts as 3600 |
+| `analyze` | `off` | `on` = analyze the partition that has just stopped being current (`ALTER TABLE ... ANALYZE PARTITION`) after maintenance creates partitions; `part_config.analyze_new_partition` and the `p_analyze` argument override it |
 | `skip_read_only` | `on` | do nothing on read-only servers and on Group Replication members that are not PRIMARY |
-| `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
-| `default_premake` | `4` | |
+| `log_retention_days` | `90` | purge horizon for `part_log`, at most 10000 rows per call; `0` keeps everything; whole number 0 to 36500, a larger value counts as 36500, anything else counts as 0 and logs an `alert` row |
+| `default_premake` | `4` | used when `premake` is NULL; whole number, a value above 8000 counts as 8000, a negative or non-numeric value counts as 4 |
 | `test_hooks` | `off` | `on` makes `_load_check` honour the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` in place of the server load; for the test suite only (0.9.0). With `off` the variables are ignored, so a session that only has `EXECUTE` cannot fake a low load to get past a throttle limit. Only an account that can write `part_settings` can turn it on; leave it `off` in production |
 | `schema_lock_wait` | `60` | seconds `run_maintenance_schema` (and the per-schema events) waits for `partman.maintenance` while another run holds it, before it logs `skip`; `0` skips at once, a value that is not a whole number of seconds counts as `60`, and a value above `3600` (one hour) counts as `3600` (0.9.0). `run_maintenance` and `run_maintenance_table` never wait |
 

@@ -245,7 +245,7 @@ table with `has_pmax = 0` has a `MAXVALUE` partition).
 
 **Fix.** Look up the message in [log_and_errors.md](log_and_errors.md#part_log-actions-and-statuses) and fix its
 cause. Then run `CALL partman.run_maintenance_table('app.events', NULL, 0);` for the table. A successful run sets
-`maintenance_last_run` again. Rows older than `log_retention_days` (90 by default) are purged by `run_maintenance()` (not in a dry run, and not for `run_maintenance_table`).
+`maintenance_last_run` again. Rows older than `log_retention_days` (90 by default) are purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them), not in a dry run and not for `run_maintenance_table`.
 
 See [cookbook.md](cookbook.md#9-read-part_log-for-failures) and [monitoring.md](monitoring.md#queries).
 

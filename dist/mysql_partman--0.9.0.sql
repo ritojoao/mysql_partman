@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS part_settings (
 
 INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('maintenance_wait',   '0',   'seconds to sleep between tables during run_maintenance'),
-  ('analyze',            'off', 'on = ANALYZE TABLE after maintenance creates a partition'),
+  ('analyze',            'off', 'on = analyze the partition that has just stopped being current (ALTER TABLE ... ANALYZE PARTITION) after maintenance creates partitions; part_config.analyze_new_partition and the p_analyze argument override it'),
   ('skip_read_only',     'on',  'on = maintenance does nothing while the server is read only'),
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
   ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given'),
@@ -1371,7 +1371,7 @@ main: BEGIN
   DECLARE v_keys, v_val JSON;
   DECLARE v_key VARCHAR(64);
   DECLARE v_jt VARCHAR(16);
-  DECLARE v_premake INT DEFAULT COALESCE(CAST(_setting('default_premake') AS UNSIGNED), 4);
+  DECLARE v_premake INT DEFAULT IF(_setting('default_premake') REGEXP '^[0-9]{1,9}$', LEAST(CAST(_setting('default_premake') AS UNSIGNED), 8000), 4);
   DECLARE v_n, v_rn, v_k, v_i, v_nk, v_nparts, v_offset, v_start_i, v_order BIGINT;
   DECLARE v_i_first, v_i_cur, v_i_ref, v_i_target BIGINT;
   DECLARE v_allow_copy TINYINT DEFAULT 0;
@@ -1415,7 +1415,7 @@ main: BEGIN
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
-                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE = 'BASE TABLE') THEN
+                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')) THEN
     CALL _fail(CONCAT('table not found: ', p_table));
   END IF;
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
@@ -1955,7 +1955,7 @@ main: BEGIN
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
             v_sm, v_sx, v_sn, v_dd, v_dts, v_enc, v_dec);
     SET v_id = LAST_INSERT_ID();
-    SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
+    SET SESSION lock_wait_timeout = (SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600) FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
     SET v_by = CASE v_pm
                  WHEN 'range_unix_timestamp' THEN
@@ -2616,6 +2616,7 @@ BEGIN
          retention_keep_index, retention_schema, lock_wait_timeout, sub_partitions
     INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt, v_sn
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use drop_partition_', v_ptype));
   END IF;
@@ -2778,7 +2779,7 @@ DROP PROCEDURE IF EXISTS _exec;
 DELIMITER $$
 
 -- Run one DDL statement, retrying on lock wait timeout and deadlock.
--- The caller sets lock_wait_timeout. Every attempt is logged.
+-- The caller sets lock_wait_timeout. Every attempt is logged. p_msg is NULL when p_ok.
 CREATE PROCEDURE _exec(IN p_id INT UNSIGNED, IN p_action VARCHAR(32), IN p_sql LONGTEXT,
                        IN p_dry_run BOOL, OUT p_ok BOOL, OUT p_msg TEXT)
 BEGIN
@@ -2788,22 +2789,28 @@ BEGIN
   DECLARE v_sleep INT UNSIGNED;
 
   SET p_ok = FALSE, p_msg = NULL;
-  SET v_retries = COALESCE((SELECT lock_retries FROM part_config WHERE id = p_id), 3),
-      v_sleep = COALESCE((SELECT lock_retry_sleep FROM part_config WHERE id = p_id), 2);
+  -- Capped so a typo cannot stall the run: at most 100 retries, at most 3600 s between two attempts.
+  SET v_retries = LEAST(COALESCE((SELECT lock_retries FROM part_config WHERE id = p_id), 3), 100),
+      v_sleep = LEAST(COALESCE((SELECT lock_retry_sleep FROM part_config WHERE id = p_id), 2), 3600);
 
   IF p_dry_run THEN
     CALL _log(p_id, p_action, 'dry_run', p_sql, NULL);
     SET p_ok = TRUE;
   ELSE
     attempt: LOOP
-      SET v_try = v_try + 1, v_errno = 0;
+      SET v_try = v_try + 1, v_errno = 0, p_msg = NULL;
       BEGIN
         DECLARE EXIT HANDLER FOR SQLEXCEPTION
           GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, p_msg = MESSAGE_TEXT;
         SET @partman_ddl = p_sql;
         PREPARE partman_ddl FROM @partman_ddl;
         EXECUTE partman_ddl;
+      END;
+      -- Runs after success and after failure; a failed PREPARE leaves nothing to deallocate, so errors are ignored.
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
         DEALLOCATE PREPARE partman_ddl;
+        SET @partman_ddl = NULL;
       END;
       IF v_errno = 0 THEN
         CALL _log(p_id, p_action, 'ok', p_sql, NULL);
@@ -3050,6 +3057,7 @@ proc: BEGIN
          v_pmax_limit, v_trx, v_keepidx, v_haspmax,
          v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
   SET SESSION lock_wait_timeout = v_lwt;
@@ -3826,7 +3834,7 @@ DELIMITER $$
 -- The engine behind run_maintenance, run_maintenance_table and run_maintenance_proc.
 --   p_table    'schema.table', quoted or not (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
 --   p_analyze  1/0 or NULL = follow the setting
---   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
+--   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait; a larger value counts as 3600
 --   p_schema   with p_table NULL: only the tables of this schema (NULL = every schema); a schema without managed
 --              tables is no error, the run has nothing to do
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
@@ -3849,7 +3857,7 @@ proc: BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_run BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
-  DECLARE v_wait DECIMAL(10,3) DEFAULT GREATEST(COALESCE(p_wait, CAST(_setting('maintenance_wait') AS DECIMAL(10,3)), 0), 0);
+  DECLARE v_wait DECIMAL(10,3) DEFAULT LEAST(GREATEST(COALESCE(p_wait, CAST(_setting('maintenance_wait') AS DECIMAL(10,3)), 0), 0), 3600);
   DECLARE v_days BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -3962,7 +3970,12 @@ proc: BEGIN
       BEGIN
         -- a failed purge must not fail the run
         DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
-        SET v_days = COALESCE(CAST(_setting('log_retention_days') AS UNSIGNED), 0);
+        IF _setting('log_retention_days') REGEXP '^[0-9]{1,6}$' THEN
+          SET v_days = LEAST(CAST(_setting('log_retention_days') AS UNSIGNED), 36500);
+        ELSE
+          SET v_days = 0;
+          CALL _log(NULL, 'maintenance', 'alert', NULL, 'setting log_retention_days is not a whole number from 0 to 36500; part_log is not purged');
+        END IF;
         IF v_days > 0 THEN
           DELETE FROM part_log WHERE logged_at < NOW(3) - INTERVAL v_days DAY ORDER BY logged_at LIMIT 10000;
         END IF;
@@ -4253,7 +4266,7 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
-  SELECT lock_wait_timeout INTO v_lwt FROM part_config WHERE id = v_id;
+  SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600) INTO v_lwt FROM part_config WHERE id = v_id;
   IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
     CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
   END IF;
@@ -5615,6 +5628,7 @@ BEGIN
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
          v_sn, v_dd, v_dts
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
 
@@ -6177,7 +6191,7 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
-  SELECT lock_wait_timeout INTO v_lwt FROM part_config WHERE id = v_id;
+  SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600) INTO v_lwt FROM part_config WHERE id = v_id;
 
   IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
     CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');

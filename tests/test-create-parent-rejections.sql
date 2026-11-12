@@ -1,5 +1,5 @@
 -- create_parent rejects what it cannot manage
-CALL tap.plan(17);
+CALL tap.plan(18);
 
 CREATE TABLE t.full (id INT PRIMARY KEY);
 INSERT INTO t.full VALUES (1);
@@ -46,5 +46,12 @@ CREATE TABLE t.nullable_part (id INT NOT NULL, created_at DATETIME NULL)
                                            PARTITION pmax VALUES LESS THAN (MAXVALUE));
 CALL tap.throws_ok('CALL partman.create_parent(''t.nullable_part'', ''created_at'', ''time'', ''1 day'', 1)',
                    'must be NOT NULL', 'nullable control column of a partitioned table');
+
+-- MariaDB system-versioned table (PARTITION BY SYSTEM_TIME) is refused; MySQL has no such table, so one skip there
+CALL tap.exec_mariadb('CREATE TABLE t.sysver (id INT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at)) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME (PARTITION p0 HISTORY, PARTITION pn CURRENT)');
+SET @sysver_call = 'CALL partman.create_parent(''t.sysver'', ''created_at'', ''time'', ''1 day'', 1)';
+CALL tap.exec_mariadb('CALL tap.throws_ok(@sysver_call, ''^partman: tables partitioned by SYSTEM_TIME'', ''a table partitioned by SYSTEM_TIME is refused'')');
+CALL tap.exec_mysql('CALL tap.skip(''a table partitioned by SYSTEM_TIME is refused'', ''mysql has no system versioning'')');
+DROP TABLE IF EXISTS t.sysver;
 
 CALL tap.finish();

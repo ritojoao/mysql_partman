@@ -30,7 +30,9 @@ Columns: `id`, `logged_at`, `config_id`, `table_schema`, `table_name`, `action`,
 - `logged_at` has millisecond precision and is written in the time zone of the caller.
 - A run over every table or every table of a schema (`run_maintenance_schema`; not a dry run, and not
   `run_maintenance_table`) ends by deleting the oldest `part_log` rows beyond
-  `log_retention_days` (at most 10000 per run). A failed purge does not fail the run.
+  `log_retention_days` (a whole number from 0 to 36500, at most 10000 rows per run; 0 keeps
+  everything). A value that is negative or not a number keeps everything and writes one `alert`
+  row. A failed purge does not fail the run.
 
 ## part_log actions and statuses
 

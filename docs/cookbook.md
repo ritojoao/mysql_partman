@@ -326,7 +326,7 @@ SELECT table_schema, table_name, last_status, errors_24h, alerts_24h, seconds_si
 
 A table with `skipped` rows naming a session is waiting for a long transaction (`long_trx_threshold`).
 A `retry` followed by `ok` was a lock wait that passed; many of them: raise `lock_retries` or `lock_wait_timeout`
-for the table. Rows older than `log_retention_days` (90) are purged by `run_maintenance()` (not in a dry run, and not for `run_maintenance_table`).
+for the table. Rows older than `log_retention_days` (90) are purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them), not in a dry run and not for `run_maintenance_table`.
 See [monitoring.md](monitoring.md).
 
 ## 10. Uninstall but keep the partitions

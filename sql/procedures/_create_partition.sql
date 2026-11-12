@@ -33,7 +33,7 @@ main: BEGIN
   DECLARE v_keys, v_val JSON;
   DECLARE v_key VARCHAR(64);
   DECLARE v_jt VARCHAR(16);
-  DECLARE v_premake INT DEFAULT COALESCE(CAST(_setting('default_premake') AS UNSIGNED), 4);
+  DECLARE v_premake INT DEFAULT IF(_setting('default_premake') REGEXP '^[0-9]{1,9}$', LEAST(CAST(_setting('default_premake') AS UNSIGNED), 8000), 4);
   DECLARE v_n, v_rn, v_k, v_i, v_nk, v_nparts, v_offset, v_start_i, v_order BIGINT;
   DECLARE v_i_first, v_i_cur, v_i_ref, v_i_target BIGINT;
   DECLARE v_allow_copy TINYINT DEFAULT 0;
@@ -77,7 +77,7 @@ main: BEGIN
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
-                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE = 'BASE TABLE') THEN
+                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')) THEN
     CALL _fail(CONCAT('table not found: ', p_table));
   END IF;
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
@@ -617,7 +617,7 @@ main: BEGIN
             v_retention, v_keep_table, v_keep_index, v_rschema, v_auto, v_order,
             v_sm, v_sx, v_sn, v_dd, v_dts, v_enc, v_dec);
     SET v_id = LAST_INSERT_ID();
-    SET SESSION lock_wait_timeout = (SELECT lock_wait_timeout FROM part_config WHERE id = v_id);
+    SET SESSION lock_wait_timeout = (SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600) FROM part_config WHERE id = v_id);
     -- UNIX_TIMESTAMP of a TIMESTAMP(n) column is a DECIMAL, which partitioning refuses: FLOOR makes it an integer
     SET v_by = CASE v_pm
                  WHEN 'range_unix_timestamp' THEN

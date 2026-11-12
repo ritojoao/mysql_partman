@@ -258,14 +258,14 @@ File names mirror pg_partman where the case is the same.
 | file | covers | status |
 |---|---|---|
 | `test-install.sql` | objects exist, `version()`, reinstall keeps data | done |
-| `test-create-parent-rejections.sql` | every validation error | done |
+| `test-create-parent-rejections.sql` (18) | every validation error, including a MariaDB table partitioned by `SYSTEM_TIME` (one skip on MySQL) | done |
 | `test-adopt-range-columns.sql` | adopting an existing layout | done |
 | `test-pmax-repair.sql` | rows in `pmax`: alert, repair, threshold, far-future guard | done |
 | `test-dry-run.sql` | plan logged, nothing changed | done |
 | `test-max-partitions.sql` | 8192 and per-run limits | done |
 | `test-time-boundaries.sql` | month end, leap day, year end, week start | done |
 | `test-maintenance-order.sql` | order and error isolation | done |
-| `test-log-purge.sql` | `log_retention_days` | done |
+| `test-log-purge.sql` | `log_retention_days`: run_maintenance, _proc, _schema, dry run, one table | done |
 | `test-instant-column.sql` | EXCHANGE refused, alert logged | done |
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | done |
 | `shell/test-examples.sh` | every script under `examples/` runs without error and cleans up | 0.9.0 |
@@ -277,7 +277,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-throttle-script.sh` (20) | `bin/throttle_on_replica_lag.sh` with a stub client, no server: lag rules over several channels, odd lag text kept out of the SQL, the flag owned only when its reason starts with `throttle_on_replica_lag: `, client error on stderr, `SHOW SLAVE STATUS` fallback, `--dry-run`, option file order | 0.9.0 |
 | `shell/test-long-trx.sh` | pre-check skips the table | done |
 | `shell/test-concurrent-run.sh` | second run skips | done |
-| `shell/test-schema-lock-wait.sh` (14) | while another session holds `partman.maintenance`, `run_maintenance` skips at once but `run_maintenance_schema` waits, then runs with no `skip` row; with `schema_lock_wait` 0 it skips at once; `999999` and `99999999` are accepted (capped at 3600 s) | 0.9.0 |
+| `shell/test-schema-lock-wait.sh` (16) | while another session holds `partman.maintenance`, `run_maintenance` skips at once but `run_maintenance_schema` waits, then runs with no `skip` row; with `schema_lock_wait` 0 it skips at once; `999999` and `99999999` are accepted (capped at 3600 s); `maintenance_wait` 999999 returns without waiting | 0.9.0 |
 | `shell/test-concurrent-data.sh` (11) | a second `partition_data_proc` or `undo_partition_proc` is refused while one runs; the running copy finishes, marker cleared, lock released; `partition_data_async` is refused while another session holds the async queue lock | done |
 | `shell/test-stage-concurrent.sh` (8) | the stage drain of `pmax` runs while a second session inserts single rows: no row lost or duplicated, staging table dropped, late rows left in `pmax` are drained by one more call, no `error` in `part_log` | 0.8.0 |
 | `test-create-partition-allow-copy.sql` (37) | `allow_copy`: first and last partition, premake, 8191 limit, pmax false, list, uuid7, epoch, refusals | done |
@@ -309,7 +309,7 @@ File names mirror pg_partman where the case is the same.
 | `test-subpart-text-uuid.sql` (28) | HASH subpartitions on the text, UUID v7 and v1 binary, and UUID v7 text layouts: creation, subpartition count per partition, premake, retention | 0.7.0 |
 | `shell/test-upgrade-functional.sh` (216) | managed tables still work after the update chain from fixtures 0.2.0 to 0.8.0: config rows, premake, retention, views, `part_log`, row counts; on every layout the 0.9.0 objects work (settings `test_hooks` and `schema_lock_wait`, `throttle_set` and `throttle_clear` on `part_throttle`, columns `time_encoder` and `time_decoder` NULL) | 0.7.0 |
 | `test-text-time.sql` (18) | `text_format`: bounds of the four formats, maintenance, retention, refusals, dump, adoption check | 0.7.0 |
-| `test-custom-encoder.sql` (48) | custom time encoder (`time_encoder`, `time_decoder`, method `range_columns_custom`): snowflake `BIGINT` and base 36 `VARCHAR` tables, create-time checks and their refusals (including a value that does not fit the column and functions that return NULL, bad text, a non-integer or an invalid datetime), names longer than 40 characters, `show_partition_name`, `check_default`, premake and maintenance, `partition_data_proc`, adoption with the bound check, views `partitions` and `status` | 0.9.0 |
+| `test-custom-encoder.sql` (49) | custom time encoder (`time_encoder`, `time_decoder`, method `range_columns_custom`): snowflake `BIGINT` and base 36 `VARCHAR` tables, create-time checks and their refusals (including a value that does not fit the column, a text that grows past 40 characters once quoted, the exact error of the exclusive options, and functions that return NULL, bad text, a non-integer or an invalid datetime), names longer than 40 characters, `show_partition_name`, `check_default`, premake and maintenance, `partition_data_proc`, adoption with the bound check, views `partitions` and `status` | 0.9.0 |
 | `test-server-flavor.sql` (7) | `_server_flavor`, `_server_version` (and its parsing rule on literals, with the `5.5.5-` prefix), `information_schema_stats_expiry` left unchanged by `run_maintenance` | 0.7.0 |
 | `shell/test-upgrade-script.sh` (15) | `bin/upgrade.sh`: `--dry-run` order and no change, real upgrade 0.5.0 to current, "already at", exit 2 when not installed | 0.7.0 |
 | `test-innodb-name.sql` (9) | `_innodb_name`: a name in InnoDB's filename encoding (plain, case kept, space `@0020`, dash `@002d`, `$ . #`, a BMP character `@20ac`; NULL for accented letters and characters outside the BMP), used by the instant-column check of retention | gap vs pg_partman |
@@ -341,8 +341,9 @@ File names mirror pg_partman where the case is the same.
 | `test-cov-calendar-functions.sql` (28) | `_time_trunc`, `_time_steps`, `_time_add`: Monday weeks across New Year, quarters, month-end clamp, leap days, range overflow | 0.9.0 |
 | `test-cov-bin-bound-hex.sql` (12) | `_bin_bound_hex`: NULL, `_binary 0x` and `X''` hex, the MariaDB quoted string with `\0`, `\n`, `\r`, `\\` and a doubled quote, short and MAXVALUE input; bounds read back (one with a two-byte utf8 character) from `information_schema` | 0.9.0 |
 | `test-cov-grid-and-names.sql` (20) | `_time_floor` grid per unit, `_time_name` patterns, `_time_literal` | 0.9.0 |
-| `test-cov-plain-helpers.sql` (40) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval` | 0.9.0 |
-| `test-cov-exec-log.sql` (28) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, run id, clock | 0.9.0 |
+| `test-cov-plain-helpers.sql` (43) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval`, `default_premake` clamp | 0.9.0 |
+| `test-exec-retry-cap.sql` (8) | `_exec` with `lock_retries` 0 and `lock_retry_sleep` 4000000000 returns at once, a failed statement is deallocated, `lock_wait_timeout` 4000000000 still lets maintenance and `config_cleanup` run | 0.9.0 |
+| `test-cov-exec-log.sql` (30) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, p_msg NULL after success, run id, clock | 0.9.0 |
 | `test-scale-id-and-gap-fill.sql` (86) | volume on the id side and in `partition_gap_fill`: `create_partition_id` for 700 partitions (two statements), rows at the edges, maintenance after a high id, id retention dropping 500 partitions, `max_partitions_per_run` error and alert, id retention skipped with it; a 300-day and a 4-day partition split by `partition_gap_fill` (dry run, real run, no hole left, second run) | 0.9.0 |
 | `test-custom-encoder-null-bound.sql` (8) | custom time encoder that returns `NULL` for a later bound: `run_maintenance_table` logs the error, `create_partition_time` and `partition_gap_fill` raise `time encoder returned NULL for a partition bound`, no partition is added or split, the rows stay | 0.9.0 |
 | `test-gap-fill-text-uuid.sql` (69) | `partition_gap_fill` on a `text_format` table and on UUIDv7 tables (`BINARY(16)` and `CHAR(36)`): a four-day partition split into daily pieces, dry run statement, names, bounds in the column's format, contiguous bounds, rows per piece, second run changes nothing; the uuid assertions are reported as skipped on MariaDB | 0.9.0 |
@@ -353,6 +354,7 @@ File names mirror pg_partman where the case is the same.
 | `test-session-restore.sql` (17) | a statement that fails inside maintenance, a manual drop, gap fill or adoption leaves `lock_wait_timeout`, `group_concat_max_len` and the lock `partman.maintenance` as they were | 0.9.0 |
 | `test-skip-reason.sql` (14) | `_skip_reason`: when scheduled maintenance must not run (read only, Group Replication secondary), with the inputs as parameters | 0.9.0 |
 | `shell/test-build-definer.sh` (8) | `build.sh --definer` refuses an account that would break `sed` or the generated SQL, before it writes anything; needs no server | 0.9.0 |
+| `shell/test-async-busy-retry.sh` (8) | async worker and a table busy with a manual run (another session holds `partman_data_<id>`): the job returns to `pending` with a message that says it will retry, `runs` is 1, `part_log` has the `ok` row 'waits: the table is busy', and after the lock is released the next run sets it `done` | 0.9.0 |
 | `shell/test-manual-lock.sh` (27) | `drop_partition_*`, `partition_gap_fill`, `undo_partition` and `config_cleanup` take `partman.maintenance`: while another session holds it they wait `lock_wait_timeout` and raise an error, changing nothing; a dry run takes no lock; the lock is released; `undo_partition` is also refused while another session holds `partman_data_<id>`, the table stays partitioned and managed | 0.9.0 |
 
 Every new feature lands with its test file in the same change, and a bug fix

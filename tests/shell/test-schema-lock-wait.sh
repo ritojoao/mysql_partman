@@ -9,7 +9,7 @@ source "$(dirname "$0")/../lib.sh"
 # wait until the background session really holds the lock (a fixed sleep is too short under load)
 held_lock() { for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" = 0 ] && return; sleep 0.1; done; }
 
-tap_plan 14
+tap_plan 16
 q "CREATE TABLE t.slw (id INT NOT NULL PRIMARY KEY)"
 do_sql "create_parent" "CALL partman.create_parent('t.slw', 'id', 'id', '10', 1)"
 q "UPDATE partman.part_config SET premake = 3 WHERE table_name = 'slw'"
@@ -50,4 +50,12 @@ do_sql "run_maintenance_schema with schema_lock_wait 999999" "CALL partman.run_m
 q "UPDATE partman.part_settings SET value = '99999999' WHERE name = 'schema_lock_wait'"
 do_sql "run_maintenance_schema with schema_lock_wait 99999999" "CALL partman.run_maintenance_schema('t')"
 q "UPDATE partman.part_settings SET value = '60' WHERE name = 'schema_lock_wait'"
+
+# maintenance_wait above 3600 is capped; with one managed table there is no pause between tables at all
+q "UPDATE partman.part_settings SET value = '999999' WHERE name = 'maintenance_wait'"
+t0=$(date +%s)
+do_sql "run_maintenance with maintenance_wait 999999" "CALL partman.run_maintenance()"
+elapsed=$(( $(date +%s) - t0 ))
+eq "maintenance_wait 999999 returns without waiting" "$([ "$elapsed" -lt 60 ] && echo fast || echo slow)" "fast"
+q "UPDATE partman.part_settings SET value = '0' WHERE name = 'maintenance_wait'"
 tap_finish

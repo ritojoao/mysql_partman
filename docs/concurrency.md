@@ -38,6 +38,12 @@ failed call does not leave your session with the changed value *(code)*. `_run_m
 timeout) or 1213 (deadlock) is retried `lock_retries` times, with `lock_retry_sleep` seconds between attempts,
 and each retry is logged with status `retry` (`_exec`).
 
+Three caps keep a typo from stalling the run. `lock_retries` above 100 counts as 100, and `lock_retry_sleep`
+above 3600 counts as 3600 seconds. `lock_wait_timeout` is clamped to 1..3600: a larger value counts as 3600
+and 0 counts as 1. The clamp applies to the `SESSION lock_wait_timeout` and to the `GET_LOCK` wait of
+`partition_gap_fill`, the manual drops, `undo_partition` and `config_cleanup`. `_exec` also deallocates its
+prepared statement when the DDL fails, so a failed call leaves nothing prepared in the session.
+
 ### Metadata locks
 
 `ALTER TABLE ... ADD PARTITION`, `DROP PARTITION`, `REORGANIZE PARTITION` and `EXCHANGE PARTITION` need an

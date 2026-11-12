@@ -105,11 +105,11 @@ Global key/value defaults, the counterpart of the `pg_partman_bgw.*` GUCs.
 
 | name | default | meaning |
 |---|---|---|
-| `maintenance_wait` | `0` | seconds to sleep between tables in `run_maintenance()` |
-| `analyze` | `off` | `on` = `ANALYZE TABLE` after maintenance creates a partition |
+| `maintenance_wait` | `0` | seconds to sleep between tables in `run_maintenance()`; a larger value counts as 3600 |
+| `analyze` | `off` | `on` = analyze the partition that has just stopped being current (`ALTER TABLE ... ANALYZE PARTITION`) after maintenance creates partitions; `part_config.analyze_new_partition` and the `p_analyze` argument override it |
 | `skip_read_only` | `on` | do nothing when the server is read-only |
-| `log_retention_days` | `90` | `part_log` rows older than this are purged by maintenance |
-| `default_premake` | `4` | used when `premake` is NULL at creation |
+| `log_retention_days` | `90` | `part_log` rows older than this are purged by maintenance, at most 10000 rows per call; whole number 0 to 36500 (0 keeps all), anything else counts as 0 and logs an `alert` row |
+| `default_premake` | `4` | used when `premake` is NULL at creation; at most 8000, a negative or non-numeric value counts as 4 |
 | `test_hooks` | `off` | `on` = `_load_check` honours the `@partman_test_*` session variables (tests only); read by `_test_hooks_on()` |
 | `schema_lock_wait` | `60` | seconds `run_maintenance_schema` waits for another run's lock before it logs `skip`; `0` = skip at once; capped at `3600` |
 
@@ -253,7 +253,7 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
 8. Set `maintenance_last_run`. On error it is set to NULL, which monitoring picks up.
 
 Every DDL goes through `_exec`, which applies `lock_wait_timeout`, retries on
-errors 1205 and 1213 up to `lock_retries` times sleeping `lock_retry_sleep`, and
+errors 1205 and 1213 up to `lock_retries` times (at most 100) sleeping `lock_retry_sleep` (at most 3600 s), and
 logs each attempt. In a dry run `_exec` logs the statement with status `dry_run`
 and runs nothing; the planner continues as if it had succeeded, so the log is the
 complete plan.

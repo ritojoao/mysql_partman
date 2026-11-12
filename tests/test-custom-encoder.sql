@@ -5,7 +5,7 @@
 -- existing bounds and every refusal of the validation (pair, name, DETERMINISTIC, one parameter, round trip,
 -- strictly increasing, exclusive options, column type, value does not fit the column), names longer than 40
 -- characters, partition_data_proc method stage, show_partition_name and check_default.
-CALL tap.plan(48);
+CALL tap.plan(49);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tcus;
@@ -38,6 +38,8 @@ CREATE FUNCTION tcus.rev_dec(p_v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
 -- run-time failures of the user functions
 CREATE FUNCTION tcus.null_enc(p_t DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL RETURN NULL;
 CREATE FUNCTION tcus.long_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN REPEAT('a', 39);
+-- 38 characters, one of them a quote: QUOTE() turns it into 41 characters with the two outer quotes
+CREATE FUNCTION tcus.quote_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN CONCAT(REPEAT('a', 37), '''');
 CREATE FUNCTION tcus.space_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN 'a b';
 CREATE FUNCTION tcus.pct_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN 'a%b';
 CREATE FUNCTION tcus.junk_enc(p_t DATETIME) RETURNS VARCHAR(60) DETERMINISTIC NO SQL RETURN '12abc';
@@ -83,7 +85,7 @@ CALL partman.create_partition('tcus.t_ret', 'ts', '1 day',
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc"}'')',
                    'go together', 'an encoder without a decoder');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec", "epoch": "seconds"}'')',
-                   'exclusive', 'time_encoder with epoch');
+                   '^partman: options time_encoder, text_format, epoch and uuid are exclusive$', 'time_encoder with epoch');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.nope", "time_decoder": "tcus.snow_dec"}'')',
                    'is not a function', 'a function that does not exist');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.bad_nd", "time_decoder": "tcus.snow_dec"}'')',
@@ -117,6 +119,8 @@ CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 da
                    '^partman: time_encoder returned NULL', 'an encoder that returns NULL');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.long_enc", "time_decoder": "tcus.b36_dec"}'')',
                    '^partman: time_encoder returned more than 38 characters', 'a text encoder that returns 39 characters');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.quote_enc", "time_decoder": "tcus.b36_dec"}'')',
+                   '^partman: time_encoder text does not fit 40 characters once quoted$', 'a text encoder whose 38 characters grow past 40 once quoted');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.space_enc", "time_decoder": "tcus.b36_dec"}'')',
                    '^partman: time_encoder text must be 1-38', 'a text encoder that returns a space');
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rejs'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.pct_enc", "time_decoder": "tcus.b36_dec"}'')',

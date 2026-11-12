@@ -47,6 +47,7 @@ BEGIN
          retention_keep_index, retention_schema, lock_wait_timeout, sub_partitions
     INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt, v_sn
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use drop_partition_', v_ptype));
   END IF;

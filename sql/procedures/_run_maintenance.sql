@@ -5,7 +5,7 @@ DELIMITER $$
 -- The engine behind run_maintenance, run_maintenance_table and run_maintenance_proc.
 --   p_table    'schema.table', quoted or not (ignores automatic_maintenance), or NULL = every table with automatic_maintenance = 1
 --   p_analyze  1/0 or NULL = follow the setting
---   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait
+--   p_wait     seconds to sleep between tables; NULL = setting maintenance_wait; a larger value counts as 3600
 --   p_schema   with p_table NULL: only the tables of this schema (NULL = every schema); a schema without managed
 --              tables is no error, the run has nothing to do
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
@@ -28,7 +28,7 @@ proc: BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_run BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
-  DECLARE v_wait DECIMAL(10,3) DEFAULT GREATEST(COALESCE(p_wait, CAST(_setting('maintenance_wait') AS DECIMAL(10,3)), 0), 0);
+  DECLARE v_wait DECIMAL(10,3) DEFAULT LEAST(GREATEST(COALESCE(p_wait, CAST(_setting('maintenance_wait') AS DECIMAL(10,3)), 0), 0), 3600);
   DECLARE v_days BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
@@ -141,7 +141,12 @@ proc: BEGIN
       BEGIN
         -- a failed purge must not fail the run
         DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
-        SET v_days = COALESCE(CAST(_setting('log_retention_days') AS UNSIGNED), 0);
+        IF _setting('log_retention_days') REGEXP '^[0-9]{1,6}$' THEN
+          SET v_days = LEAST(CAST(_setting('log_retention_days') AS UNSIGNED), 36500);
+        ELSE
+          SET v_days = 0;
+          CALL _log(NULL, 'maintenance', 'alert', NULL, 'setting log_retention_days is not a whole number from 0 to 36500; part_log is not purged');
+        END IF;
         IF v_days > 0 THEN
           DELETE FROM part_log WHERE logged_at < NOW(3) - INTERVAL v_days DAY ORDER BY logged_at LIMIT 10000;
         END IF;

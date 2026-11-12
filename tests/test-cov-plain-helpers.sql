@@ -1,5 +1,5 @@
 -- plain helpers: _qi, _text_format, _epoch_factor, _part_place, _setting, _parse_interval
-CALL tap.plan(40);
+CALL tap.plan(43);
 
 -- _qi
 CALL tap.`is`(partman._qi('events'), '`events`', 'qi: plain name');
@@ -61,4 +61,19 @@ CALL tap.throws_ok('CALL partman._parse_interval(''id'', ''1 day'', @n, @u)', '^
 CALL tap.throws_ok('CALL partman._parse_interval(''id'', ''-5'', @n, @u)', '^partman: invalid id interval: -5$', 'parse: id type refuses a negative');
 CALL tap.throws_ok('CALL partman._parse_interval(''time'', ''100000'', @n, @u)', '^partman: invalid time interval: 100000$', 'parse: time type refuses bare digits');
 CALL tap.throws_ok('CALL partman._parse_interval(''time'', NULL, @n, @u)', '^partman: invalid time interval: NULL$', 'parse: NULL text');
+
+-- default_premake is clamped to 8000; a negative or non-numeric value falls back to 4
+CREATE TABLE t.pm1 (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CREATE TABLE t.pm2 (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CREATE TABLE t.pm3 (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+UPDATE partman.part_settings SET value = '100000' WHERE name = 'default_premake';
+CALL partman.create_partition('t.pm1', 'created_at', '1 day', NULL);
+CALL tap.query_is('SELECT premake FROM partman.part_config WHERE table_name = ''pm1''', '8000', 'default_premake 100000 is clamped to 8000');
+UPDATE partman.part_settings SET value = '-1' WHERE name = 'default_premake';
+CALL partman.create_partition('t.pm2', 'created_at', '1 day', NULL);
+CALL tap.query_is('SELECT premake FROM partman.part_config WHERE table_name = ''pm2''', '4', 'default_premake -1 falls back to 4');
+UPDATE partman.part_settings SET value = 'abc' WHERE name = 'default_premake';
+CALL partman.create_partition('t.pm3', 'created_at', '1 day', NULL);
+CALL tap.query_is('SELECT premake FROM partman.part_config WHERE table_name = ''pm3''', '4', 'default_premake abc falls back to 4');
+UPDATE partman.part_settings SET value = '4' WHERE name = 'default_premake';
 CALL tap.finish();

@@ -1,5 +1,5 @@
--- part_log purge: setting log_retention_days, at the end of run_maintenance and run_maintenance_proc, one bounded DELETE
-CALL tap.plan(13);
+-- part_log purge: setting log_retention_days, at the end of run_maintenance, run_maintenance_proc and run_maintenance_schema, one bounded DELETE
+CALL tap.plan(16);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -40,6 +40,11 @@ INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maint
 CALL partman.run_maintenance_table('t.events', NULL, TRUE);
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-40''', '1', 'dry run does not purge');
 
+-- run_maintenance_schema purges too
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maintenance', 'ok', 'old-schema', NOW(3) - INTERVAL 50 DAY);
+CALL partman.run_maintenance_schema('t');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-schema''', '0', 'run_maintenance_schema purges');
+
 -- one DELETE of at most 10000 rows per run
 CALL tap.set_recursion_depth(20000);
 INSERT INTO partman.part_log (action, status, message, logged_at)
@@ -51,5 +56,12 @@ CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''bulk'
 CALL partman.run_maintenance();
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''bulk''', '0', 'second run finishes');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-10''', '1', 'recent rows survive');
+
+-- an invalid value keeps everything and logs one alert
+UPDATE partman.part_settings SET value = '-1' WHERE name = 'log_retention_days';
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maintenance', 'ok', 'old-neg', NOW(3) - INTERVAL 400 DAY);
+CALL partman.run_maintenance();
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-neg''', '1', 'log_retention_days -1 purges nothing');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''alert'' AND message LIKE ''setting log_retention_days%''', '1', 'log_retention_days -1 logs an alert');
 
 CALL tap.finish();

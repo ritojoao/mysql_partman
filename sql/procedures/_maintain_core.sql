@@ -51,6 +51,7 @@ proc: BEGIN
          v_pmax_limit, v_trx, v_keepidx, v_haspmax,
          v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   SET v_analyze = COALESCE(p_analyze, v_anp, _setting('analyze') = 'on');
 
   SET SESSION lock_wait_timeout = v_lwt;

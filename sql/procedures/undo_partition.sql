@@ -36,7 +36,7 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
-  SELECT lock_wait_timeout INTO v_lwt FROM part_config WHERE id = v_id;
+  SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600) INTO v_lwt FROM part_config WHERE id = v_id;
 
   IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
     CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');

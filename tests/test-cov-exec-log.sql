@@ -1,6 +1,6 @@
 -- _exec and _log called directly: ok, dry_run and error rows, no retry for other errors, OUT values reset,
 -- unknown config id, run id, NULL statement and message, log time follows the session clock
-CALL tap.plan(28);
+CALL tap.plan(30);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -44,6 +44,12 @@ CALL tap.log_count_is('t.events', 'cov', 'error', 2, 'syntax error: second error
 CALL partman._exec(@id, 'cov', 'DO 1', FALSE, @ok, @msg);
 CALL tap.`is`(@ok, '1', 'after an error: p_ok is back to 1');
 CALL tap.ok(@msg IS NULL, 'after an error: p_msg is cleared');
+
+-- p_msg is NULL after every successful call, dry run or real
+CALL partman._exec(@id, 'cov', 'DO 1', TRUE, @ok, @msg);
+CALL tap.ok(@ok = 1 AND @msg IS NULL, 'dry run: p_ok is 1 and p_msg is NULL');
+CALL partman._exec(@id, 'cov', 'DO 1', FALSE, @ok, @msg);
+CALL tap.ok(@ok = 1 AND @msg IS NULL, 'real call: p_ok is 1 and p_msg is NULL');
 
 -- config id that is not in part_config: runs with the default retry settings, row has no table name
 CALL partman._exec(999999, 'cov', 'DO 1', FALSE, @ok, @msg);
