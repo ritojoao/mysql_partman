@@ -6,6 +6,9 @@
 C="${1:?usage: test-long-trx.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
 
+# Ends the holding session now; a long sleep keeps it alive under a loaded host, and a kill keeps the test short.
+release() { local id; id=$(q "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%SLEEP($1)%' AND INFO NOT LIKE '%PROCESSLIST%'"); [[ -n "$id" ]] && q "KILL CONNECTION $id" >/dev/null 2>&1; }
+
 skipped() { q "SELECT COUNT(*) FROM partman.part_log WHERE table_name = 'lt' AND status = 'skipped'"; }
 
 ps_on=$(q "SELECT @@performance_schema")
@@ -23,7 +26,7 @@ q "UPDATE partman.part_config SET premake = 3, long_trx_threshold = 2, lock_wait
     WHERE table_name = 'lt'"
 
 # Session A: a transaction that read the table and then sits there.
-q "BEGIN; SELECT COUNT(*) FROM t.lt; DO SLEEP(11); COMMIT;" >/dev/null 2>&1 &
+q "BEGIN; SELECT COUNT(*) FROM t.lt; DO SLEEP(40); COMMIT;" >/dev/null 2>&1 &
 holder=$!
 
 sleep 1
@@ -31,7 +34,7 @@ do_sql "maintenance while the transaction is still young" "CALL partman.run_main
 eq "young transaction: not skipped" "$(skipped)" "0"
 
 sleep 2
-holder_id=$(q "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%SLEEP(11)%' AND INFO NOT LIKE '%PROCESSLIST%'")
+holder_id=$(q "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%SLEEP(40)%' AND INFO NOT LIKE '%PROCESSLIST%'")
 [[ -n "$holder_id" ]] && pass "found the holding session ($holder_id)" || fail "found the holding session"
 
 do_sql "run_maintenance_table with an old transaction" "CALL partman.run_maintenance_table('t.lt', NULL, FALSE)"
@@ -52,7 +55,8 @@ do_sql "run_maintenance_table with the check off" "CALL partman.run_maintenance_
 eq "not skipped" "$(skipped)" "2"
 eq "the ALTER hit the lock instead" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE table_name = 'lt' AND status = 'error' AND message LIKE '%errno 1205%'")" "1"
 
-wait "$holder"
+release 40
+wait "$holder" 2>/dev/null
 q "UPDATE partman.part_config SET long_trx_threshold = 2 WHERE table_name = 'lt'"
 do_sql "maintenance after the commit" "CALL partman.run_maintenance_table('t.lt', NULL, FALSE)"
 eq "layout applied" "$(parts t lt)" "p0,p10,p20,p30,pmax"

@@ -5,6 +5,9 @@
 # Usage: test-manual-lock.sh <container>   (PW in the environment)
 C="${1:?usage: test-manual-lock.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
+
+# Ends the holding session now; a long sleep keeps the lock under a loaded host, and a kill keeps the test short.
+release() { local id; id=$(q "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%SLEEP($1)%' AND INFO NOT LIKE '%PROCESSLIST%'"); [[ -n "$id" ]] && q "KILL CONNECTION $id" >/dev/null 2>&1; }
 # wait until the background session really holds the lock (a fixed sleep is too short under load)
 held_lock() { for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" = 0 ] && return; sleep 0.1; done; }
 
@@ -20,7 +23,7 @@ q "ALTER TABLE t.mgf REORGANIZE PARTITION p10, p20 INTO (PARTITION p10 VALUES LE
 eq "layouts" "$(parts t mlk) $(parts t mgf)" "p0,p10,p20,p30,pmax p0,p10,p30,pmax"
 
 # Session A plays a maintenance run that is in progress.
-q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(9); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
+q "SELECT GET_LOCK('partman.maintenance', 10); DO SLEEP(40); SELECT RELEASE_LOCK('partman.maintenance');" >/dev/null 2>&1 &
 holder=$!
 held_lock
 eq "session A holds the lock" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "0"
@@ -54,13 +57,14 @@ if (( rc != 0 )) && grep -q "partman: .*holds the lock" <<< "$out"; then pass "c
 else fail "config_cleanup refused while the lock is held" "exit $rc" "$out"; fi
 eq "still managed after the refused config_cleanup" "$(q "SELECT COUNT(*) FROM partman.part_config WHERE table_name = 'mgf'")" "1"
 
-wait "$holder"
+release 40
+wait "$holder" 2>/dev/null
 eq "the lock is free" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "1"
 
 # Session B plays a partition_data_proc / undo_partition_proc run: it holds partman_data_<id>.
 mid=$(q "SELECT id FROM partman.part_config WHERE table_name = 'mlk'")
 gid=$(q "SELECT id FROM partman.part_config WHERE table_name = 'mgf'")
-q "SELECT GET_LOCK('partman_data_$mid', 10), GET_LOCK('partman_data_$gid', 10); DO SLEEP(8); SELECT RELEASE_LOCK('partman_data_$mid'), RELEASE_LOCK('partman_data_$gid');" >/dev/null 2>&1 &
+q "SELECT GET_LOCK('partman_data_$mid', 10), GET_LOCK('partman_data_$gid', 10); DO SLEEP(41); SELECT RELEASE_LOCK('partman_data_$mid'), RELEASE_LOCK('partman_data_$gid');" >/dev/null 2>&1 &
 holder=$!
 for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman_data_$mid')")" = 0 ] && break; sleep 0.1; done
 out=$(q "CALL partman.undo_partition('t.mlk', 0)" 2>&1); rc=$?
@@ -86,7 +90,8 @@ if (( rc != 0 )) && grep -q "$DATA_MSG" <<< "$out"; then pass "create_partition_
 else fail "create_partition_id refused while partman_data_<id> is held" "exit $rc" "$out"; fi
 eq "nothing created after the data-lock refusal" "$(parts t mlk)" "p0,p10,p20,p30,pmax"
 eq "the refused create_partition_id left partman.maintenance free" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "1"
-wait "$holder"
+release 41
+wait "$holder" 2>/dev/null
 # one session: the calls return, and the lock is not left behind
 eq "drop_partition_id, then the lock is free in the same session" \
    "$(q "CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, FALSE); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
