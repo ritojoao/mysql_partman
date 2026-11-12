@@ -12,6 +12,9 @@ Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 
+Measured locally on `mariadb:11.8` (2026-11-12, Docker): all 148 SQL files and all 27 shell files pass. The lock-timing tests
+`test-concurrent-data.sh` and `test-long-trx.sh` can fail under the load of a full run and pass when run alone.
+
 In `.github/workflows/test.yml` the MariaDB images are in the same matrix as the MySQL images: a failure on any of
 them fails the build.
 
