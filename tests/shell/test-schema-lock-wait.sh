@@ -9,7 +9,7 @@ source "$(dirname "$0")/../lib.sh"
 # wait until the background session really holds the lock (a fixed sleep is too short under load)
 held_lock() { for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" = 0 ] && return; sleep 0.1; done; }
 
-tap_plan 13
+tap_plan 14
 q "CREATE TABLE t.slw (id INT NOT NULL PRIMARY KEY)"
 do_sql "create_parent" "CALL partman.create_parent('t.slw', 'id', 'id', '10', 1)"
 q "UPDATE partman.part_config SET premake = 3 WHERE table_name = 'slw'"
@@ -47,5 +47,7 @@ wait "$holder"
 # a huge value is accepted (the wait is capped at 3600 s in _run_maintenance); the lock is free, so the run starts
 q "UPDATE partman.part_settings SET value = '999999' WHERE name = 'schema_lock_wait'"
 do_sql "run_maintenance_schema with schema_lock_wait 999999" "CALL partman.run_maintenance_schema('t')"
+q "UPDATE partman.part_settings SET value = '99999999' WHERE name = 'schema_lock_wait'"
+do_sql "run_maintenance_schema with schema_lock_wait 99999999" "CALL partman.run_maintenance_schema('t')"
 q "UPDATE partman.part_settings SET value = '60' WHERE name = 'schema_lock_wait'"
 tap_finish

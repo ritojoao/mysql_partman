@@ -106,7 +106,7 @@ Global key/value defaults, the counterpart of the `pg_partman_bgw.*` GUCs.
 | name | default | meaning |
 |---|---|---|
 | `maintenance_wait` | `0` | seconds to sleep between tables in `run_maintenance()` |
-| `analyze` | `off` | default for analyzing the newly current partition |
+| `analyze` | `off` | `on` = `ANALYZE TABLE` after maintenance creates a partition |
 | `skip_read_only` | `on` | do nothing when the server is read-only |
 | `log_retention_days` | `90` | `part_log` rows older than this are purged by maintenance |
 | `default_premake` | `4` | used when `premake` is NULL at creation |

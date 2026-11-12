@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# drop_partition_* and partition_gap_fill take GET_LOCK('partman.maintenance') like scheduled maintenance:
+# drop_partition_*, partition_gap_fill, undo_partition and config_cleanup take GET_LOCK('partman.maintenance') like scheduled maintenance:
 # while another session holds it they wait for lock_wait_timeout and raise an error, changing nothing; a dry run
 # takes no lock; the lock is released afterwards.
 # Usage: test-manual-lock.sh <container>   (PW in the environment)
@@ -8,7 +8,7 @@ source "$(dirname "$0")/../lib.sh"
 # wait until the background session really holds the lock (a fixed sleep is too short under load)
 held_lock() { for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" = 0 ] && return; sleep 0.1; done; }
 
-tap_plan 18
+tap_plan 27
 q "CREATE TABLE t.mlk (id INT NOT NULL PRIMARY KEY)"
 q "CREATE TABLE t.mgf (id INT NOT NULL PRIMARY KEY)"
 do_sql "create_parent mlk" "CALL partman.create_parent('t.mlk', 'id', 'id', '10', 1)"
@@ -40,8 +40,31 @@ eq "the lock is still session A's" "$(q "SELECT IS_FREE_LOCK('partman.maintenanc
 eq "dry run drop_partition_id while the lock is held" "$(q "SET @partman_quiet = 0; CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, TRUE)" | grep -c 'DROP PARTITION')" "1"
 eq "dry run gap fill while the lock is held" "$(q "SET @partman_quiet = 0; CALL partman.partition_gap_fill('t.mgf', 1)" | grep -c 'REORGANIZE PARTITION')" "1"
 
+out=$(q "CALL partman.undo_partition('t.mlk', 0)" 2>&1); rc=$?
+if (( rc != 0 )) && grep -q "partman: .*holds the lock" <<< "$out"; then pass "undo_partition refused while the lock is held"
+else fail "undo_partition refused while the lock is held" "exit $rc" "$out"; fi
+eq "still partitioned and managed after the refused undo" \
+   "$(parts t mlk) $(q "SELECT COUNT(*) FROM partman.part_config WHERE table_name = 'mlk'")" "p0,p10,p20,p30,pmax 1"
+out=$(q "CALL partman.config_cleanup('t.mgf')" 2>&1); rc=$?
+if (( rc != 0 )) && grep -q "partman: .*holds the lock" <<< "$out"; then pass "config_cleanup refused while the lock is held"
+else fail "config_cleanup refused while the lock is held" "exit $rc" "$out"; fi
+eq "still managed after the refused config_cleanup" "$(q "SELECT COUNT(*) FROM partman.part_config WHERE table_name = 'mgf'")" "1"
+
 wait "$holder"
 eq "the lock is free" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "1"
+
+# Session B plays a partition_data_proc / undo_partition_proc run: it holds partman_data_<id>.
+mid=$(q "SELECT id FROM partman.part_config WHERE table_name = 'mlk'")
+q "SELECT GET_LOCK('partman_data_$mid', 10); DO SLEEP(6); SELECT RELEASE_LOCK('partman_data_$mid');" >/dev/null 2>&1 &
+holder=$!
+for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman_data_$mid')")" = 0 ] && break; sleep 0.1; done
+out=$(q "CALL partman.undo_partition('t.mlk', 0)" 2>&1); rc=$?
+if (( rc != 0 )) && grep -q "partman: .*another partition_data_proc or undo_partition_proc is running" <<< "$out"; then pass "undo_partition refused while partman_data_<id> is held"
+else fail "undo_partition refused while partman_data_<id> is held" "exit $rc" "$out"; fi
+eq "still partitioned and managed after the data-lock refusal" \
+   "$(parts t mlk) $(q "SELECT COUNT(*) FROM partman.part_config WHERE table_name = 'mlk'")" "p0,p10,p20,p30,pmax 1"
+eq "the refused undo left partman.maintenance free" "$(q "SELECT IS_FREE_LOCK('partman.maintenance')")" "1"
+wait "$holder"
 # one session: the calls return, and the lock is not left behind
 eq "drop_partition_id, then the lock is free in the same session" \
    "$(q "CALL partman.drop_partition_id('t.mlk', '10', 0, NULL, FALSE); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
@@ -49,4 +72,8 @@ eq "expired partitions dropped" "$(parts t mlk)" "p20,p30,pmax"
 eq "partition_gap_fill, then the lock is free in the same session" \
    "$(q "CALL partman.partition_gap_fill('t.mgf', 0); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
 eq "wide partition split" "$(parts t mgf)" "p0,p10,p20,p30,pmax"
+eq "undo_partition, then the lock is free in the same session" \
+   "$(q "CALL partman.undo_partition('t.mlk', 0); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
+eq "config_cleanup, then the lock is free in the same session" \
+   "$(q "CALL partman.config_cleanup('t.mgf'); SELECT IS_USED_LOCK('partman.maintenance')")" "NULL"
 tap_finish

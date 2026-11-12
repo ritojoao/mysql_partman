@@ -94,12 +94,18 @@ BEGIN
     IF v_ptype = 'time' THEN
       -- Nothing to split when one interval reaches the upper bound, or when the first piece ends at the
       -- same bound as the partition (the rest would be zero-width: the hour skipped in spring)
+      IF _time_add(v_t_lo, v_n, v_unit) IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
       IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi THEN
         ITERATE pos_loop;
       END IF;
       -- encoded only after the test above: a bound past the range of the method is an error
       CALL _encode_time(v_id, _time_add(v_t_lo, v_n, v_unit), v_b_lo);
       CALL _encode_time(v_id, v_t_hi, v_b_hi);
+      IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+        CALL _fail('time encoder returned NULL for a partition bound');
+      END IF;
       IF v_b_lo = v_b_hi THEN
         ITERATE pos_loop;
       END IF;
@@ -139,6 +145,9 @@ BEGIN
           -- a zero-width piece (both ends give the same bound) is left out
           CALL _encode_time(v_id, _time_add(v_t_lo, v_j * v_n, v_unit), v_b_lo);
           CALL _encode_time(v_id, v_t_next, v_b_hi);
+          IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+            CALL _fail('time encoder returned NULL for a partition bound');
+          END IF;
           IF v_b_lo <> v_b_hi THEN
             SET v_list = CONCAT(v_list, IF(v_list = '', '', ', '), 'PARTITION ',
                                 _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),

@@ -11,7 +11,8 @@ pg_partman names were not re-checked against a newer pg_partman release; names t
 listed.
 
 Status values: `done`, `partial` (works with a narrower scope, stated), `in progress`, `open` (not built, wanted),
-`not planned` (no MySQL equivalent or decided against, with the reason).
+`not planned` (no MySQL equivalent or decided against, with the reason). `done, differs: <reason>` means the item is
+built and tested but behaves differently from pg_partman, for the stated reason; filter on it to list those rows.
 
 ## 1. Functions and procedures
 
@@ -22,10 +23,10 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `create_partition` | `create_partition(table, control, interval, options)` | done |
 | `create_parent` | `create_parent(table, control, type, interval, premake)`, wrapper over `create_partition` | done |
 | `create_sub_partition` | `create_partition` options `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | done (0.7.0), partial: HASH and KEY only, one level; RANGE or LIST subpartitions do not exist in MySQL |
-| `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done (0.6.0), resumable, batches by rows instead of by interval; `p_analyze` is option `analyze` (0.9.0, default false); `p_batch_interval` and `p_batch_count` are option `batch_interval` (one partition interval per batch, skipping empty ones) with `batches` (0.9.0) |
-| `partition_data_async` | `partition_data_async(table, options)`, `partition_data_async_cancel(job_id)`, `partition_data_async_run()`, table `part_async_queue`, event `partition_data_async_event` | done (0.9.0), differs: there is no background worker process, so a job is a row in a queue that the event (created disabled, every minute) or a call of `partition_data_async_run` works off, one run of `partition_data_proc` per tick, resuming a run that stopped early (`batches`, `max_wait`). The pmax drain itself is as in `partition_data_proc`: blocking `REORGANIZE` slices of `batch_size` rows (default), or opt-in `"method": "stage"` (0.8.0) through a staging table with row locks only |
+| `partition_data_time`, `partition_data_id`, `partition_data_proc` | `partition_data_proc(table, source_table, options)` | done, differs: batches by rows instead of by interval (0.6.0), resumable; `p_analyze` is option `analyze` (0.9.0, default false); `p_batch_interval` and `p_batch_count` are option `batch_interval` (one partition interval per batch, skipping empty ones) with `batches` (0.9.0) |
+| `partition_data_async` | `partition_data_async(table, options)`, `partition_data_async_cancel(job_id)`, `partition_data_async_run()`, table `part_async_queue`, event `partition_data_async_event` | done, differs: there is no background worker process (0.9.0), so a job is a row in a queue that the event (created disabled, every minute) or a call of `partition_data_async_run` works off, one run of `partition_data_proc` per tick, resuming a run that stopped early (`batches`, `max_wait`). The pmax drain itself is as in `partition_data_proc`: blocking `REORGANIZE` slices of `batch_size` rows (default), or opt-in `"method": "stage"` (0.8.0) through a staging table with row locks only |
 | `create_partition_time`, `create_partition_id` | same names | done |
-| `run_maintenance`, `run_maintenance_proc` | `run_maintenance()`, `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)` | done |
+| `run_maintenance`, `run_maintenance_proc` | `run_maintenance()`, `run_maintenance_table(table, analyze, dry_run)`, `run_maintenance_proc(wait, analyze)` | done, differs: always procedures, never functions, because stored functions cannot run DDL |
 | `run_analyze` | `run_analyze` | done |
 | `check_default` | `check_default(exact_count)`, counts rows in `pmax` | done |
 | `show_partitions`, `show_partition_name`, `show_partition_info` | same names, plus view `partitions` | done |
@@ -67,14 +68,15 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 |---|---|---|
 | `p_time_encoder`, `p_time_decoder` | options `time_encoder` and `time_decoder` (0.9.0, `schema.function` names, integer or `CHAR`/`VARCHAR` column), plus the fixed sets `text_format`, `epoch`, `uuid` (`v1`, `v7`) | done (0.9.0): procedures call the functions by name through dynamic SQL; the views `partitions` and `status` cannot, so `partitions` shows stored bounds and `status.premade` is NULL, see [design_time_encoder.md](design_time_encoder.md) |
 | `p_control_not_null` | nullable control columns are refused | not planned: MySQL puts NULL in the lowest partition |
-| `p_default_table` | option `pmax` | done |
+| `p_default_table` | option `pmax` | done, differs: the default partition is `pmax VALUES LESS THAN (MAXVALUE)` on RANGE layouts, `"pmax": false` gives none, LIST layouts have none |
 | `p_template_table`, `p_constraint_cols`, `p_jobmon` | none | not planned |
 | `p_interval` of one second or more | units `second`, `minute`, `hour`, `day`, `week`, `month`, `year` | done (0.7.0): seconds on `DATETIME` and `TIMESTAMP` |
 | `p_keep_index` of `drop_partition_time` and `drop_partition_id` | option `keep_index` of `drop_partition` | done (0.9.0): per call; absent means the `retention_keep_index` column |
 | `p_reference_timestamp` of `drop_partition_time` | option `reference_timestamp` of `drop_partition` | done (0.9.0): time tables only, wall clock in the time zone of the table |
 | `p_order` (`ASC` or `DESC`) of `partition_data_*` | option `order` of `partition_data_proc` | done (0.7.0); `DESC` needs a source table |
 | `partition_data` of rows already in the default without a blocking move | option `method` `stage` of `partition_data_proc` (pmax drain through a staging table, row locks only) | done (0.8.0), opt-in; the rows are out of the table until phase `in` |
-| `p_ignored_columns`, `p_override_system_value` | `_move_columns` skips generated columns by itself | partial (`test-generated-column`): there is no user list of columns to ignore, and apart from generated columns both tables must have identical columns (`_move_columns` fails with `same columns needed`) |
+| `p_ignored_columns` | option `ignored_columns` (JSON array of names) of `partition_data_proc` (with a source table) and `undo_partition_proc`; generated columns are skipped by `_move_columns` by itself | done (0.9.0, `test-partition-data-ignored-columns`): the listed columns are not copied and the destination column takes its default; without the option both tables must still have identical columns (`same columns needed`); the control column, a primary key column and a name found on neither table are refused |
+| `p_override_system_value` | none | not planned: no option; `_move_columns` skips generated columns by itself (`test-generated-column`) |
 | `p_ignore_infinity` | none | not planned: no `infinity` dates in MySQL |
 | `p_lock_wait`, `p_lock_wait_tries`, `p_wait`, `p_quiet`, `p_loop_count` | `lock_wait_timeout`, `lock_retries`, `sleep`, `@partman_quiet`, `batches` | done |
 | `p_parent_table`, `p_analyze` of `run_maintenance` | `run_maintenance_table`, `analyze` argument | done |
@@ -91,11 +93,13 @@ Status values: `done`, `partial` (works with a narrower scope, stated), `in prog
 | `parent_table` | `table_schema`, `table_name` | done |
 | `control` | `control_column`, `control_type` | done |
 | `time_encoder`, `time_decoder` | `time_encoder`, `time_decoder` (0.9.0); see 1.4 | done |
-| `partition_interval`, `partition_type`, `premake`, `automatic_maintenance`, `retention`, `retention_schema`, `retention_keep_index`, `retention_keep_table`, `epoch`, `infinite_time_partitions` (default 1 here), `date_trunc_interval`, `maintenance_order`, `maintenance_last_run` | same names | done |
+| `partition_interval`, `partition_type`, `premake`, `automatic_maintenance`, `retention`, `retention_schema`, `retention_keep_index`, `epoch`, `date_trunc_interval`, `maintenance_order`, `maintenance_last_run` | same names | done |
+| `retention_keep_table` | same name | done, differs: default 1, and the partition is exchanged (`EXCHANGE PARTITION`) into a plain table instead of detached; `detach_before_drop` has no counterpart (see below) |
+| `infinite_time_partitions` | same name | done, differs: default 1 here, because an outgrown `pmax` is expensive; the pg_partman default is false |
 | `datetime_string` | `datetime_string` | done (0.7.0): a pattern of `%Y %m %d %H %i %s` and `_`, not free text |
 | `undo_in_progress` | same | done |
 | `async_partitioning_in_progress` | `partition_data_in_progress`, `partition_data_position` | done |
-| `ignore_default_data` | none; rows in `pmax` are alerted and repaired (`pmax_repair_max_rows`) | done, differs |
+| `ignore_default_data` | none; rows in `pmax` are alerted and repaired (`pmax_repair_max_rows`) | done, differs: no column; rows in `pmax` are alerted by `check_default` and small amounts are split out by maintenance |
 | `template_table`, `constraint_cols`, `optimize_constraint`, `constraint_valid`, `inherit_privileges`, `jobmon`, `sub_partition_set_full`, `retention_keep_publication`, `subscription_refresh`, `detach_before_drop`, `maintenance_role` | none | not planned: see scope.md. `subscription_refresh` and `retention_keep_publication` have no MySQL object to act on |
 
 `part_config_sub` (28 columns) has no counterpart table. The subpartition settings are the columns
@@ -139,7 +143,7 @@ re-counted for this version.
 | managed-services checklist on real RDS and Aurora | open | |
 | 1.0.0 API freeze | open | includes the names of the 0.7.0 options (`datetime_string`, `text_format`, `uuid` values) and whether UUID methods stay experimental |
 | license | open | no `LICENSE` file |
-| `ignored_columns` option of `partition_data_proc` and `undo_partition_proc` (pg_partman `p_ignored_columns`) | open | a column on one side only is an error today; only generated columns are skipped |
+| `ignored_columns` option of `partition_data_proc` and `undo_partition_proc` (pg_partman `p_ignored_columns`) | done (0.9.0) | not for a pmax drain (no source table), where both sides are the same table; without the option a column on one side only is still an error |
 
 ## 5. MySQL-only extras
 

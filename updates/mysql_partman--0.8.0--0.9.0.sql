@@ -107,7 +107,8 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('test_hooks', 'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only'),
   ('schema_lock_wait', '60', 'seconds run_maintenance_schema waits for another maintenance run before it skips');
 
--- Two older rows get the wording of a fresh install (the values stay as the administrator set them).
+-- Three older rows get the wording of a fresh install (the values stay as the administrator set them).
+UPDATE part_settings SET description = 'on = ANALYZE TABLE after maintenance creates a partition' WHERE name = 'analyze';
 UPDATE part_settings SET description = 'seconds to sleep between tables during run_maintenance' WHERE name = 'maintenance_wait';
 UPDATE part_settings SET description = 'premake used by create_parent and create_partition when none is given' WHERE name = 'default_premake';
 

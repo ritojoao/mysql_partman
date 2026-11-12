@@ -2,7 +2,7 @@
 -- _pt_osc_cmd and _spirit_cmd are tested as functions (the dry-run result set cannot be read from TAP; the shell test
 -- tests/shell/test-dry-run-commands.sh reads the real result set). Expected values with a quote, a backslash
 -- or a newline are written as HEX or with CHAR(39) to avoid escape counting.
-CALL tap.plan(23);
+CALL tap.plan(24);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tdc;
@@ -51,6 +51,15 @@ CALL tap.query_is('SELECT partman._spirit_cmd(''tdr'', ''a,b'', ''X'') LIKE ''%-
 CREATE TABLE tdc.`my t` (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
 CALL tap.lives_ok('CALL partman.create_partition(''`tdc`.`my t`'', ''created_at'', ''1 day'', ''{"premake": 2, "dry_run": true}'')',
                   'dry run on a table whose names need quoting');
+
+-- a dry run keeps the error of a broken table in its run (the result set lists status dry_run, error and alert)
+CREATE TABLE tdc.gone (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CALL partman.create_parent('tdc.gone', 'created_at', 'time', '1 day', 2);
+DROP TABLE tdc.gone;
+CALL partman.run_maintenance_table('tdc.gone', NULL, TRUE);
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''gone'' AND action = ''maintenance'' AND status = ''error''
+                    AND run_id IS NOT NULL AND (message LIKE ''%errno%'' OR message LIKE ''%unexpected layout%'')',
+                  '1', 'dry run of a broken table: error row in the run, listed by the result set');
 
 -- cleanup
 DELETE FROM partman.part_config WHERE table_schema = 'tdc';

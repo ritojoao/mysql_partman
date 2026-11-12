@@ -4,7 +4,7 @@ DELIMITER $$
 
 -- Check an options object: it must be a JSON object and every key must be in p_allowed (comma list).
 -- NULL options are fine. Keys match case sensitively; a key with a comma is never allowed. Raises "partman: unknown option <key>" otherwise.
-CREATE PROCEDURE _option_keys(IN p_options JSON, IN p_allowed VARCHAR(200))
+CREATE PROCEDURE _option_keys(IN p_options JSON, IN p_allowed VARCHAR(400))
 BEGIN
   DECLARE v_keys JSON;
   DECLARE v_key VARCHAR(64);

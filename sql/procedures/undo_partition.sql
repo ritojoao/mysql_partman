@@ -6,6 +6,9 @@ DELIMITER $$
 -- whole table (use undo_partition_proc for a big one). The table stays, with all its rows.
 -- Deletes the part_config row unless p_keep_config = 1 (then the row stays, for a table that is partitioned
 -- again by hand). Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
+-- Holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's lock_wait_timeout,
+-- then raising an error), so it never overlaps a maintenance run. Also takes GET_LOCK('partman_data_<id>', 0), the
+-- lock of partition_data_proc and undo_partition_proc, and raises an error at once if one of them runs.
 CREATE PROCEDURE undo_partition(IN p_table VARCHAR(261), IN p_keep_config TINYINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -13,10 +16,18 @@ BEGIN
   DECLARE v_pd, v_undo TINYINT;
   DECLARE v_lwt, v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_ok BOOL;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dlocked BOOL DEFAULT FALSE;
   DECLARE v_msg TEXT;
-  -- a statement that fails (a part_log insert refused) must not leave the table's lock_wait_timeout
+  -- a statement that fails (a part_log insert refused) must not leave the table's lock_wait_timeout or the locks
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    END IF;
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     RESIGNAL;
   END;
@@ -25,8 +36,21 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
-  SELECT table_schema, table_name, lock_wait_timeout, partition_data_in_progress, undo_in_progress
-    INTO v_schema, v_name, v_lwt, v_pd, v_undo
+  SELECT lock_wait_timeout INTO v_lwt FROM part_config WHERE id = v_id;
+
+  IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+    CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+  END IF;
+  SET v_locked = TRUE;
+  -- the same lock partition_data_proc and undo_partition_proc hold for a whole run
+  IF COALESCE(GET_LOCK(CONCAT('partman_data_', v_id), 0), 0) <> 1 THEN
+    CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+  END IF;
+  SET v_dlocked = TRUE;
+
+  -- read the flags and the layout under both locks
+  SELECT table_schema, table_name, partition_data_in_progress, undo_in_progress
+    INTO v_schema, v_name, v_pd, v_undo
     FROM part_config WHERE id = v_id;
   IF v_pd OR v_undo THEN
     CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
@@ -49,6 +73,10 @@ BEGIN
     CALL _log(v_id, 'undo', 'ok', NULL, 'partitioning removed; removed from part_config');
     DELETE FROM part_config WHERE id = v_id;
   END IF;
+  DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+  SET v_dlocked = FALSE;
+  DO RELEASE_LOCK('partman.maintenance');
+  SET v_locked = FALSE;
 END$$
 
 DELIMITER ;

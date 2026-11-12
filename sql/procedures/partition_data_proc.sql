@@ -38,6 +38,9 @@ DELIMITER $$
 --                   non-empty intervals. The control column must be DATE, DATETIME or TIMESTAMP, or the table must be
 --                   partitioned by id. Rows whose control value is NULL are not moved. The position records the next
 --                   interval, so a run resumes only with the same option)
+--                   ignored_columns (NULL = none; a JSON array of column names, needs a source table: these columns are not copied,
+--                   so the managed table's column takes its default, and they may exist on only one of the two tables. Refused: a
+--                   name found on neither table, the control column and any primary key column. pg_partman's p_ignored_columns)
 --                   max_threads_running (NULL = off; a positive integer: before each batch the server status Threads_running is
 --                   read, and while it is greater than the value the run sleeps 1 second and reads it again),
 --                   max_history_length (NULL = off; the same on the InnoDB history list length, metric trx_rseg_history_len;
@@ -101,6 +104,9 @@ BEGIN
   DECLARE v_vi BIGINT;
   DECLARE v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pause VARCHAR(255);
+  DECLARE v_ign, v_ig_name TEXT;
+  DECLARE v_ig_arr JSON;
+  DECLARE v_ig_i INT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -127,7 +133,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -139,6 +145,27 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.ignored_columns') THEN
+    SET v_ig_arr = JSON_EXTRACT(p_options, '$.ignored_columns');
+    IF JSON_TYPE(v_ig_arr) = 'ARRAY' THEN
+      SET v_ig_i = 0;
+      WHILE v_ig_i < JSON_LENGTH(v_ig_arr) DO
+        IF JSON_TYPE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']'))) <> 'STRING' THEN
+          CALL _fail('option ignored_columns must be a JSON array of column names');
+        END IF;
+        SET v_ig_name = JSON_UNQUOTE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']')));
+        IF v_ig_name = '' OR LOCATE(',', v_ig_name) > 0 OR CHAR_LENGTH(v_ig_name) > 64 THEN
+          CALL _fail(CONCAT('invalid ignored column name: ', LEFT(v_ig_name, 40)));
+        END IF;
+        SET v_ign = CONCAT_WS(',', v_ign, v_ig_name), v_ig_i = v_ig_i + 1;
+      END WHILE;
+    ELSEIF JSON_TYPE(v_ig_arr) <> 'NULL' THEN
+      CALL _fail('option ignored_columns must be a JSON array of column names');
+    END IF;
+  END IF;
+  IF p_source_table IS NULL AND v_ign IS NOT NULL THEN
+    CALL _fail('option ignored_columns needs a source table');
+  END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -222,7 +249,7 @@ BEGIN
     SET v_srcname = CONCAT(v_src_schema, '.', v_src_table),
         v_src_fq = CONCAT(_qi(v_src_schema), '.', _qi(v_src_table));
     CALL _pk_columns(v_src_schema, v_src_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
-    CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_cols);
+    CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_ign, v_cols);
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   ELSEIF NOT v_haspmax THEN
     CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
@@ -336,7 +363,7 @@ BEGIN
         CALL _fail(v_msg);
       END IF;
     END IF;
-    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, v_cols);
+    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, NULL, v_cols);
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   END IF;
 

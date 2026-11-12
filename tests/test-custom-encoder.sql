@@ -5,7 +5,7 @@
 -- existing bounds and every refusal of the validation (pair, name, DETERMINISTIC, one parameter, round trip,
 -- strictly increasing, exclusive options, column type, value does not fit the column), names longer than 40
 -- characters, partition_data_proc method stage, show_partition_name and check_default.
-CALL tap.plan(45);
+CALL tap.plan(48);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS tcus;
@@ -107,6 +107,11 @@ CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_short'', ''ts'', ''1 
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_int'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec"}'')',
                    'does not fit the column', 'an encoder whose integer is outside the range of an INT column');
 
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": 5, "time_decoder": "tcus.snow_dec"}'')',
+                   '^partman: option time_encoder must be a string schema.function', 'time_encoder given as a number');
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": true}'')',
+                   '^partman: option time_decoder must be a string schema.function', 'time_decoder given as a boolean');
+
 -- user functions that misbehave at run time
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_rej'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.null_enc", "time_decoder": "tcus.snow_dec"}'')',
                    '^partman: time_encoder returned NULL', 'an encoder that returns NULL');
@@ -147,6 +152,13 @@ CREATE TABLE tcus.t_bad (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, 
     PARTITION pmax VALUES LESS THAN (MAXVALUE));
 CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_bad'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec"}'')',
                    'does not match time_encoder', 'adoption refuses a bound the encoder does not give');
+CREATE TABLE tcus.t_sub (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts))
+  PARTITION BY RANGE COLUMNS (ts)
+  SUBPARTITION BY HASH (id) SUBPARTITIONS 2 (
+    PARTITION p1 VALUES LESS THAN (362387865600),
+    PARTITION pmax VALUES LESS THAN (MAXVALUE));
+CALL tap.throws_ok('CALL partman.create_partition(''tcus.t_sub'', ''ts'', ''1 day'', ''{"time_encoder": "tcus.snow_enc", "time_decoder": "tcus.snow_dec"}'')',
+                   '^partman: a table with subpartitions cannot be adopted with options time_encoder and time_decoder', 'adoption of a subpartitioned table is refused');
 
 -- maintenance and retention
 CALL tap.set_now('2026-11-15 12:00:00');

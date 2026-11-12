@@ -1,7 +1,7 @@
 -- option text_format: a CHAR/VARCHAR control column that holds a time as fixed-width text, RANGE COLUMNS on the
 -- string. Formats datetime, yyyymmdd, compact, iso8601: bounds written, maintenance, rows in the right
 -- partition, retention, the refusals, the dump and the adoption check of existing bounds.
-CALL tap.plan(17);
+CALL tap.plan(18);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 DROP DATABASE IF EXISTS ttxt;
@@ -54,6 +54,8 @@ CALL tap.throws_ok('CALL partman.create_partition(''ttxt.t_rej'', ''ts'', ''1 ho
                    'text_format date cannot be partitioned by hours', 'date with HOUR');
 CALL tap.throws_ok('CALL partman.create_partition(''ttxt.t_rej'', ''ts'', ''1 day'', ''{"text_format": "datetime", "epoch": "seconds"}'')',
                    'exclusive', 'text_format with epoch');
+CALL tap.throws_ok('CALL partman.create_partition(''ttxt.t_rej'', ''ts'', ''1 day'', ''{"text_format": "datetime", "uuid": "v7"}'')',
+                   '^partman: options text_format, epoch and uuid are exclusive', 'text_format with uuid');
 CALL tap.throws_ok('CALL partman.create_partition(''ttxt.t_rej'', ''ts'', ''1 day'', ''{"text_format": "rfc"}'')',
                    'must be one of datetime', 'unknown value');
 CALL tap.throws_ok('CALL partman.create_partition(''ttxt.t_rej'', ''ts'', ''1 day'', NULL)',

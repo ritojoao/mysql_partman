@@ -908,6 +908,7 @@ it.
 | `allow_triggers` | false | `method` `stage` refuses a table with triggers, because they would fire for every row moved out and back; `true` accepts that |
 | `analyze` | false | `true` runs `ANALYZE TABLE` on the managed table once, when the run has finished (*since 0.9.0*). It is not run when the run stopped by `batches` or failed; a later run that finishes does it. A failed `ANALYZE` is logged (`analyze`, `error`) and does not fail the move. Accepts `true`, `false`, `1` and `0`; anything else is refused. pg_partman's `p_analyze` defaults to true; here the default is false, so calls that do not pass the key behave as before |
 | `batch_interval` | false | source table only (*since 0.9.0*; pg_partman's `p_batch_interval`). `true` makes one batch of all the source rows whose control value falls into one partition of the managed table (one time interval, or one id step), instead of `batch_size` rows. The oldest interval that still has rows goes first, or with `order` `'DESC'` the newest; an interval without rows is skipped and is not a batch, so `batches` counts intervals with rows (with it, pg_partman's `p_batch_count`). The partitions an interval needs are created first. `batch_size` is not used: passing it together with `batch_interval` is refused. Refused without a source table, with `method` `stage`, and on a time table whose control column is not `DATE`, `DATETIME` or `TIMESTAMP` (epoch, text and uuid columns). Rows whose control value is `NULL` are not moved. Accepts `true`, `false`, `1` and `0`. The position records the start of the next interval, not a key, so a run resumes only with the same option: the other mode is refused |
+| `ignored_columns` | NULL (none) | source table only (*since 0.9.0*; pg_partman's `p_ignored_columns`). A JSON array of column names, for example `["audit_user"]`. These columns are not copied, so the column of the managed table takes its default, and they may exist on one table only. Refused: a name found on neither table, the control column, a primary key column, and a value that is not an array of strings. Without the option both tables must have the same columns (`same columns needed`) |
 | `max_threads_running` | NULL (off) | positive integer (*since 0.9.0*). Before each batch the server status `Threads_running` is read (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB); while it is greater than the value the run sleeps 1 second and reads it again. A value that cannot be read counts as not exceeded |
 | `max_history_length` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the InnoDB history list length (`information_schema.INNODB_METRICS`, `trx_rseg_history_len`). A value that cannot be read (no row) counts as not exceeded |
 | `max_applier_queue` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the Group Replication applier queue: the largest `COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE` in `performance_schema.replication_group_member_stats`, visible from the primary. MySQL only: on MariaDB the value is not read, and on a MySQL server without Group Replication the table is empty; both count as not exceeded |
@@ -1085,6 +1086,7 @@ partitioning.
 | option | default | meaning |
 |---|---|---|
 | `batch_size`, `batches`, `sleep`, `lock_wait_timeout` | as in `partition_data_proc` | |
+| `ignored_columns` | NULL (none) | *since 0.9.0*. As in `partition_data_proc`: a JSON array of column names that are not moved, so the target's column takes its default. No effect when the table has no rows |
 | `delete_source` | true | the only accepted value: undo moves the rows out |
 | `keep_partitions` | false | true: do not drop the emptied partitions or remove the partitioning; the table stays partitioned and empty, only unmanaged |
 | `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait` | as in `partition_data_proc` | *since 0.9.0*. The load is read before each batch; a pause longer than `max_wait` stops the run before the batch, as `batches` does, keeps `undo_in_progress` and logs `paused: ...` (`undo`, `ok`); call again to resume. The external throttle flag (see `throttle_set`) also pauses the run; `max_wait` is valid without a limit |
@@ -1221,7 +1223,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | name | default | meaning |
 |---|---|---|
 | `maintenance_wait` | `0` | seconds between tables |
-| `analyze` | `off` | analyze the partition that just stopped being current |
+| `analyze` | `off` | `on` = `ANALYZE TABLE` after maintenance creates a partition |
 | `skip_read_only` | `on` | do nothing on read-only servers and on Group Replication members that are not PRIMARY |
 | `log_retention_days` | `90` | purge horizon for `part_log`; `0` keeps everything |
 | `default_premake` | `4` | |

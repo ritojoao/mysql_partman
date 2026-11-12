@@ -11,6 +11,9 @@ DELIMITER $$
 --   p_options JSON  batch_size (10000), batches (NULL = until done), sleep (0 seconds between batches),
 --                   keep_partitions (false: true = leave the emptied table partitioned, only unmanage it),
 --                   delete_source (true, the only value: the rows leave the table), lock_wait_timeout,
+--                   ignored_columns (NULL = none; a JSON array of column names: these columns are not moved, so the target's
+--                   column takes its default, and they may exist on only one of the two tables; refused: a name found on neither
+--                   table, the control column and any primary key column; has no effect without rows to move),
 --                   max_threads_running, max_history_length, max_applier_queue and max_wait: the load limits of
 --                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds). Before each
 --                   batch the load and the external throttle flag (partman.throttle_set) are read; a pause longer than max_wait
@@ -33,6 +36,9 @@ BEGIN
   DECLARE v_upper JSON;
   DECLARE v_cmax VARCHAR(64);
   DECLARE v_pause VARCHAR(255);
+  DECLARE v_ign, v_ig_name TEXT;
+  DECLARE v_ig_arr JSON;
+  DECLARE v_ig_i INT;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -59,7 +65,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -70,6 +76,24 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.ignored_columns') THEN
+    SET v_ig_arr = JSON_EXTRACT(p_options, '$.ignored_columns');
+    IF JSON_TYPE(v_ig_arr) = 'ARRAY' THEN
+      SET v_ig_i = 0;
+      WHILE v_ig_i < JSON_LENGTH(v_ig_arr) DO
+        IF JSON_TYPE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']'))) <> 'STRING' THEN
+          CALL _fail('option ignored_columns must be a JSON array of column names');
+        END IF;
+        SET v_ig_name = JSON_UNQUOTE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']')));
+        IF v_ig_name = '' OR LOCATE(',', v_ig_name) > 0 OR CHAR_LENGTH(v_ig_name) > 64 THEN
+          CALL _fail(CONCAT('invalid ignored column name: ', LEFT(v_ig_name, 40)));
+        END IF;
+        SET v_ign = CONCAT_WS(',', v_ign, v_ig_name), v_ig_i = v_ig_i + 1;
+      END WHILE;
+    ELSEIF JSON_TYPE(v_ig_arr) <> 'NULL' THEN
+      CALL _fail('option ignored_columns must be a JSON array of column names');
+    END IF;
+  END IF;
   IF NOT v_delete THEN
     CALL _fail('option delete_source cannot be false: undo moves the rows out of the table');
   END IF;
@@ -125,7 +149,7 @@ BEGIN
     SET v_tgt_fq = CONCAT(_qi(v_tgt_schema), '.', _qi(v_tgt_table));
     IF NOT v_empty THEN
       CALL _pk_columns(v_schema, v_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
-      CALL _move_columns(v_schema, v_table, v_tgt_schema, v_tgt_table, v_cols);
+      CALL _move_columns(v_schema, v_table, v_tgt_schema, v_tgt_table, v_ign, v_cols);
     END IF;
   END IF;
 

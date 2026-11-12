@@ -126,6 +126,9 @@ proc: BEGIN
         -- in a TIMESTAMP zone): no partition is made for it
         CALL _encode_time(p_id, v_t_lo, v_b_lo);
         CALL _encode_time(p_id, v_t_hi, v_b_hi);
+        IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+          CALL _fail('time encoder returned NULL for a partition bound');
+        END IF;
         IF v_b_lo <> v_b_hi THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                               v_b_hi, ')',

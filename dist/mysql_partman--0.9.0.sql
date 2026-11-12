@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS part_settings (
 
 INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('maintenance_wait',   '0',   'seconds to sleep between tables during run_maintenance'),
-  ('analyze',            'off', 'on = ANALYZE TABLE after maintenance changes a table'),
+  ('analyze',            'off', 'on = ANALYZE TABLE after maintenance creates a partition'),
   ('skip_read_only',     'on',  'on = maintenance does nothing while the server is read only'),
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
   ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given'),
@@ -2330,6 +2330,9 @@ proc: BEGIN
         -- in a TIMESTAMP zone): no partition is made for it
         CALL _encode_time(p_id, v_t_lo, v_b_lo);
         CALL _encode_time(p_id, v_t_hi, v_b_hi);
+        IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+          CALL _fail('time encoder returned NULL for a partition bound');
+        END IF;
         IF v_b_lo <> v_b_hi THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                               v_b_hi, ')',
@@ -3337,18 +3340,51 @@ DELIMITER $$
 -- The column list for moving rows from an origin table into a destination table: the destination's
 -- columns without generated ones (DEFAULT_GENERATED columns are writable and stay), quoted, in table order. Raises an error when a column exists on only one
 -- side (rows would be lost or the insert would fail): the two tables must have the same columns.
+-- p_ignored (comma list of column names, or NULL): these columns are left out of both checks and of the list, so the
+-- destination column takes its default. A name that exists in neither table, the control column and a primary key
+-- column of either table are refused. NULL changes nothing.
 CREATE PROCEDURE _move_columns(IN p_o_schema VARCHAR(64), IN p_o_table VARCHAR(64),
-                               IN p_d_schema VARCHAR(64), IN p_d_table VARCHAR(64), OUT p_cols TEXT)
+                               IN p_d_schema VARCHAR(64), IN p_d_table VARCHAR(64), IN p_ignored TEXT, OUT p_cols TEXT)
 BEGIN
   DECLARE v_missing VARCHAR(64);
+  DECLARE v_ign TEXT DEFAULT COALESCE(p_ignored, '');
+  DECLARE v_name VARCHAR(64);
+  DECLARE v_ctl VARCHAR(64);
+  DECLARE v_i, v_n INT DEFAULT 0;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+
+  IF v_ign <> '' THEN
+    SET v_n = CHAR_LENGTH(v_ign) - CHAR_LENGTH(REPLACE(v_ign, ',', '')) + 1;
+    SET v_ctl = (SELECT MIN(control_column) FROM part_config
+                  WHERE (table_schema = p_o_schema AND table_name = p_o_table)
+                     OR (table_schema = p_d_schema AND table_name = p_d_table));
+    WHILE v_i < v_n DO
+      SET v_i = v_i + 1, v_name = SUBSTRING_INDEX(SUBSTRING_INDEX(v_ign, ',', v_i), ',', -1);
+      IF NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS AS c
+                      WHERE c.COLUMN_NAME = v_name
+                        AND ((c.TABLE_SCHEMA = p_o_schema AND c.TABLE_NAME = p_o_table)
+                          OR (c.TABLE_SCHEMA = p_d_schema AND c.TABLE_NAME = p_d_table))) THEN
+        CALL _fail(CONCAT('ignored column ', v_name, ' exists in neither ', p_o_table, ' nor ', p_d_table));
+      END IF;
+      IF v_ctl IS NOT NULL AND v_name = v_ctl THEN
+        CALL _fail(CONCAT('ignored column ', v_name, ' is the control column'));
+      END IF;
+      IF EXISTS (SELECT 1 FROM information_schema.COLUMNS AS c
+                  WHERE c.COLUMN_NAME = v_name AND c.COLUMN_KEY = 'PRI'
+                    AND ((c.TABLE_SCHEMA = p_o_schema AND c.TABLE_NAME = p_o_table)
+                      OR (c.TABLE_SCHEMA = p_d_schema AND c.TABLE_NAME = p_d_table))) THEN
+        CALL _fail(CONCAT('ignored column ', v_name, ' is part of the primary key'));
+      END IF;
+    END WHILE;
+  END IF;
 
   SET v_missing = (SELECT MIN(d.COLUMN_NAME)
                      FROM information_schema.COLUMNS AS d
                     WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND d.EXTRA NOT LIKE '%STORED GENERATED%'
                       AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS AS o
                                        WHERE o.TABLE_SCHEMA = p_o_schema AND o.TABLE_NAME = p_o_table
-                                         AND o.COLUMN_NAME = d.COLUMN_NAME));
+                                         AND o.COLUMN_NAME = d.COLUMN_NAME)
+                      AND FIND_IN_SET(d.COLUMN_NAME, v_ign) = 0);
   IF v_missing IS NOT NULL THEN
     CALL _fail(CONCAT('column ', v_missing, ' of ', p_d_table, ' is missing in ', p_o_table, '; same columns needed'));
   END IF;
@@ -3357,14 +3393,16 @@ BEGIN
                     WHERE o.TABLE_SCHEMA = p_o_schema AND o.TABLE_NAME = p_o_table AND o.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND o.EXTRA NOT LIKE '%STORED GENERATED%'
                       AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS AS d
                                        WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table
-                                         AND d.COLUMN_NAME = o.COLUMN_NAME));
+                                         AND d.COLUMN_NAME = o.COLUMN_NAME)
+                      AND FIND_IN_SET(o.COLUMN_NAME, v_ign) = 0);
   IF v_missing IS NOT NULL THEN
     CALL _fail(CONCAT('column ', v_missing, ' of ', p_o_table, ' is missing in ', p_d_table, '; same columns needed'));
   END IF;
   SET SESSION group_concat_max_len = 1048576;
   SET p_cols = (SELECT GROUP_CONCAT(_qi(d.COLUMN_NAME) ORDER BY d.ORDINAL_POSITION SEPARATOR ', ')
                   FROM information_schema.COLUMNS AS d
-                 WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND d.EXTRA NOT LIKE '%STORED GENERATED%');
+                 WHERE d.TABLE_SCHEMA = p_d_schema AND d.TABLE_NAME = p_d_table AND d.EXTRA NOT LIKE '%VIRTUAL GENERATED%' AND d.EXTRA NOT LIKE '%STORED GENERATED%'
+                   AND FIND_IN_SET(d.COLUMN_NAME, v_ign) = 0);
   SET SESSION group_concat_max_len = v_old_gcml;
 END$$
 
@@ -3429,7 +3467,7 @@ DELIMITER $$
 
 -- Check an options object: it must be a JSON object and every key must be in p_allowed (comma list).
 -- NULL options are fine. Keys match case sensitively; a key with a comma is never allowed. Raises "partman: unknown option <key>" otherwise.
-CREATE PROCEDURE _option_keys(IN p_options JSON, IN p_allowed VARCHAR(200))
+CREATE PROCEDURE _option_keys(IN p_options JSON, IN p_allowed VARCHAR(400))
 BEGIN
   DECLARE v_keys JSON;
   DECLARE v_key VARCHAR(64);
@@ -3765,7 +3803,8 @@ DELIMITER $$
 --   p_schema   with p_table NULL: only the tables of this schema (NULL = every schema); a schema without managed
 --              tables is no error, the run has nothing to do
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
--- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
+-- carries one run_id. A dry run returns the plan as a result set (action, statement, message); the errors and
+-- alerts of the run are listed too (statement is NULL, message has the text), so a table that will do nothing shows why.
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
@@ -3855,7 +3894,7 @@ proc: BEGIN
   END IF;
 
   IF p_schema IS NOT NULL THEN
-    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', LEAST(CAST(_setting('schema_lock_wait') AS UNSIGNED), 3600), 60);
+    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,18}$', LEAST(CAST(_setting('schema_lock_wait') AS UNSIGNED), 3600), 60);
   END IF;
   IF COALESCE(GET_LOCK('partman.maintenance', v_lock_wait), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
@@ -3910,7 +3949,7 @@ proc: BEGIN
   IF v_dry THEN
     SELECT action, statement, message
       FROM part_log
-     WHERE v_run IS NOT NULL AND run_id = v_run AND status = 'dry_run'
+     WHERE v_run IS NOT NULL AND run_id = v_run AND status IN ('dry_run', 'error', 'alert')
      ORDER BY id;
   END IF;
 END$$
@@ -4168,16 +4207,34 @@ DELIMITER $$
 -- Stop managing a table: delete its part_config row. The table, its partitions and its data are not
 -- touched, and part_log rows stay. Logged (action config_cleanup) before the row goes.
 -- Raises an error when the table is not managed.
+-- Holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's lock_wait_timeout,
+-- then raising an error), so the row never goes while a maintenance run works on the table.
 CREATE PROCEDURE config_cleanup(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
+  DECLARE v_lwt INT UNSIGNED;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    RESIGNAL;
+  END;
 
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
+  SELECT lock_wait_timeout INTO v_lwt FROM part_config WHERE id = v_id;
+  IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+    CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+  END IF;
+  SET v_locked = TRUE;
   CALL _log(v_id, 'config_cleanup', 'ok', NULL, 'removed from part_config; table and partitions untouched');
   DELETE FROM part_config WHERE id = v_id;
+  DO RELEASE_LOCK('partman.maintenance');
+  SET v_locked = FALSE;
 END$$
 
 DELIMITER ;
@@ -4825,6 +4882,9 @@ DELIMITER $$
 --                   non-empty intervals. The control column must be DATE, DATETIME or TIMESTAMP, or the table must be
 --                   partitioned by id. Rows whose control value is NULL are not moved. The position records the next
 --                   interval, so a run resumes only with the same option)
+--                   ignored_columns (NULL = none; a JSON array of column names, needs a source table: these columns are not copied,
+--                   so the managed table's column takes its default, and they may exist on only one of the two tables. Refused: a
+--                   name found on neither table, the control column and any primary key column. pg_partman's p_ignored_columns)
 --                   max_threads_running (NULL = off; a positive integer: before each batch the server status Threads_running is
 --                   read, and while it is greater than the value the run sleeps 1 second and reads it again),
 --                   max_history_length (NULL = off; the same on the InnoDB history list length, metric trx_rseg_history_len;
@@ -4888,6 +4948,9 @@ BEGIN
   DECLARE v_vi BIGINT;
   DECLARE v_max_thr, v_max_hist, v_max_app, v_max_wait BIGINT;
   DECLARE v_pause VARCHAR(255);
+  DECLARE v_ign, v_ig_name TEXT;
+  DECLARE v_ig_arr JSON;
+  DECLARE v_ig_i INT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errmsg = MESSAGE_TEXT;
@@ -4914,7 +4977,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -4926,6 +4989,27 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.ignored_columns') THEN
+    SET v_ig_arr = JSON_EXTRACT(p_options, '$.ignored_columns');
+    IF JSON_TYPE(v_ig_arr) = 'ARRAY' THEN
+      SET v_ig_i = 0;
+      WHILE v_ig_i < JSON_LENGTH(v_ig_arr) DO
+        IF JSON_TYPE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']'))) <> 'STRING' THEN
+          CALL _fail('option ignored_columns must be a JSON array of column names');
+        END IF;
+        SET v_ig_name = JSON_UNQUOTE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']')));
+        IF v_ig_name = '' OR LOCATE(',', v_ig_name) > 0 OR CHAR_LENGTH(v_ig_name) > 64 THEN
+          CALL _fail(CONCAT('invalid ignored column name: ', LEFT(v_ig_name, 40)));
+        END IF;
+        SET v_ign = CONCAT_WS(',', v_ign, v_ig_name), v_ig_i = v_ig_i + 1;
+      END WHILE;
+    ELSEIF JSON_TYPE(v_ig_arr) <> 'NULL' THEN
+      CALL _fail('option ignored_columns must be a JSON array of column names');
+    END IF;
+  END IF;
+  IF p_source_table IS NULL AND v_ign IS NOT NULL THEN
+    CALL _fail('option ignored_columns needs a source table');
+  END IF;
   IF p_source_table IS NULL AND v_delete THEN
     CALL _fail('option delete_source needs a source table');
   END IF;
@@ -5009,7 +5093,7 @@ BEGIN
     SET v_srcname = CONCAT(v_src_schema, '.', v_src_table),
         v_src_fq = CONCAT(_qi(v_src_schema), '.', _qi(v_src_table));
     CALL _pk_columns(v_src_schema, v_src_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
-    CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_cols);
+    CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_ign, v_cols);
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   ELSEIF NOT v_haspmax THEN
     CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
@@ -5123,7 +5207,7 @@ BEGIN
         CALL _fail(v_msg);
       END IF;
     END IF;
-    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, v_cols);
+    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, NULL, v_cols);
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   END IF;
 
@@ -5540,12 +5624,18 @@ BEGIN
     IF v_ptype = 'time' THEN
       -- Nothing to split when one interval reaches the upper bound, or when the first piece ends at the
       -- same bound as the partition (the rest would be zero-width: the hour skipped in spring)
+      IF _time_add(v_t_lo, v_n, v_unit) IS NULL THEN
+        CALL _fail('partition boundary is past the supported DATETIME range');
+      END IF;
       IF _time_add(v_t_lo, v_n, v_unit) >= v_t_hi THEN
         ITERATE pos_loop;
       END IF;
       -- encoded only after the test above: a bound past the range of the method is an error
       CALL _encode_time(v_id, _time_add(v_t_lo, v_n, v_unit), v_b_lo);
       CALL _encode_time(v_id, v_t_hi, v_b_hi);
+      IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+        CALL _fail('time encoder returned NULL for a partition bound');
+      END IF;
       IF v_b_lo = v_b_hi THEN
         ITERATE pos_loop;
       END IF;
@@ -5585,6 +5675,9 @@ BEGIN
           -- a zero-width piece (both ends give the same bound) is left out
           CALL _encode_time(v_id, _time_add(v_t_lo, v_j * v_n, v_unit), v_b_lo);
           CALL _encode_time(v_id, v_t_next, v_b_hi);
+          IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
+            CALL _fail('time encoder returned NULL for a partition bound');
+          END IF;
           IF v_b_lo <> v_b_hi THEN
             SET v_list = CONCAT(v_list, IF(v_list = '', '', ', '), 'PARTITION ',
                                 _qi(_time_name(_time_add(v_t_lo, v_j * v_n, v_unit), v_unit, v_dts)),
@@ -6027,6 +6120,9 @@ DELIMITER $$
 -- whole table (use undo_partition_proc for a big one). The table stays, with all its rows.
 -- Deletes the part_config row unless p_keep_config = 1 (then the row stays, for a table that is partitioned
 -- again by hand). Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
+-- Holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's lock_wait_timeout,
+-- then raising an error), so it never overlaps a maintenance run. Also takes GET_LOCK('partman_data_<id>', 0), the
+-- lock of partition_data_proc and undo_partition_proc, and raises an error at once if one of them runs.
 CREATE PROCEDURE undo_partition(IN p_table VARCHAR(261), IN p_keep_config TINYINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -6034,10 +6130,18 @@ BEGIN
   DECLARE v_pd, v_undo TINYINT;
   DECLARE v_lwt, v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_ok BOOL;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dlocked BOOL DEFAULT FALSE;
   DECLARE v_msg TEXT;
-  -- a statement that fails (a part_log insert refused) must not leave the table's lock_wait_timeout
+  -- a statement that fails (a part_log insert refused) must not leave the table's lock_wait_timeout or the locks
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    END IF;
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     RESIGNAL;
   END;
@@ -6046,8 +6150,21 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
-  SELECT table_schema, table_name, lock_wait_timeout, partition_data_in_progress, undo_in_progress
-    INTO v_schema, v_name, v_lwt, v_pd, v_undo
+  SELECT lock_wait_timeout INTO v_lwt FROM part_config WHERE id = v_id;
+
+  IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+    CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+  END IF;
+  SET v_locked = TRUE;
+  -- the same lock partition_data_proc and undo_partition_proc hold for a whole run
+  IF COALESCE(GET_LOCK(CONCAT('partman_data_', v_id), 0), 0) <> 1 THEN
+    CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+  END IF;
+  SET v_dlocked = TRUE;
+
+  -- read the flags and the layout under both locks
+  SELECT table_schema, table_name, partition_data_in_progress, undo_in_progress
+    INTO v_schema, v_name, v_pd, v_undo
     FROM part_config WHERE id = v_id;
   IF v_pd OR v_undo THEN
     CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
@@ -6070,6 +6187,10 @@ BEGIN
     CALL _log(v_id, 'undo', 'ok', NULL, 'partitioning removed; removed from part_config');
     DELETE FROM part_config WHERE id = v_id;
   END IF;
+  DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+  SET v_dlocked = FALSE;
+  DO RELEASE_LOCK('partman.maintenance');
+  SET v_locked = FALSE;
 END$$
 
 DELIMITER ;
@@ -6086,6 +6207,9 @@ DELIMITER $$
 --   p_options JSON  batch_size (10000), batches (NULL = until done), sleep (0 seconds between batches),
 --                   keep_partitions (false: true = leave the emptied table partitioned, only unmanage it),
 --                   delete_source (true, the only value: the rows leave the table), lock_wait_timeout,
+--                   ignored_columns (NULL = none; a JSON array of column names: these columns are not moved, so the target's
+--                   column takes its default, and they may exist on only one of the two tables; refused: a name found on neither
+--                   table, the control column and any primary key column; has no effect without rows to move),
 --                   max_threads_running, max_history_length, max_applier_queue and max_wait: the load limits of
 --                   partition_data_proc, with the same meaning and messages (NULL = off; max_wait 60 seconds). Before each
 --                   batch the load and the external throttle flag (partman.throttle_set) are read; a pause longer than max_wait
@@ -6108,6 +6232,9 @@ BEGIN
   DECLARE v_upper JSON;
   DECLARE v_cmax VARCHAR(64);
   DECLARE v_pause VARCHAR(255);
+  DECLARE v_ign, v_ig_name TEXT;
+  DECLARE v_ig_arr JSON;
+  DECLARE v_ig_i INT;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -6134,7 +6261,7 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
@@ -6145,6 +6272,24 @@ BEGIN
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
   CALL _option_int(p_options, 'max_wait', 60, 0, 86400, FALSE, v_max_wait);
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.ignored_columns') THEN
+    SET v_ig_arr = JSON_EXTRACT(p_options, '$.ignored_columns');
+    IF JSON_TYPE(v_ig_arr) = 'ARRAY' THEN
+      SET v_ig_i = 0;
+      WHILE v_ig_i < JSON_LENGTH(v_ig_arr) DO
+        IF JSON_TYPE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']'))) <> 'STRING' THEN
+          CALL _fail('option ignored_columns must be a JSON array of column names');
+        END IF;
+        SET v_ig_name = JSON_UNQUOTE(JSON_EXTRACT(v_ig_arr, CONCAT('$[', v_ig_i, ']')));
+        IF v_ig_name = '' OR LOCATE(',', v_ig_name) > 0 OR CHAR_LENGTH(v_ig_name) > 64 THEN
+          CALL _fail(CONCAT('invalid ignored column name: ', LEFT(v_ig_name, 40)));
+        END IF;
+        SET v_ign = CONCAT_WS(',', v_ign, v_ig_name), v_ig_i = v_ig_i + 1;
+      END WHILE;
+    ELSEIF JSON_TYPE(v_ig_arr) <> 'NULL' THEN
+      CALL _fail('option ignored_columns must be a JSON array of column names');
+    END IF;
+  END IF;
   IF NOT v_delete THEN
     CALL _fail('option delete_source cannot be false: undo moves the rows out of the table');
   END IF;
@@ -6200,7 +6345,7 @@ BEGIN
     SET v_tgt_fq = CONCAT(_qi(v_tgt_schema), '.', _qi(v_tgt_table));
     IF NOT v_empty THEN
       CALL _pk_columns(v_schema, v_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
-      CALL _move_columns(v_schema, v_table, v_tgt_schema, v_tgt_table, v_cols);
+      CALL _move_columns(v_schema, v_table, v_tgt_schema, v_tgt_table, v_ign, v_cols);
     END IF;
   END IF;
 

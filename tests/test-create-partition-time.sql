@@ -1,6 +1,6 @@
 -- create_partition_time: create every partition up to the one that holds a value, by splitting pmax,
 -- with the rules of maintenance (pmax empty or within pmax_repair_max_rows, max_partitions_per_run).
-CALL tap.plan(28);
+CALL tap.plan(30);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -66,8 +66,15 @@ CALL partman.create_partition_time('t.m', '2027-02-10 00:00:00');
 CALL tap.has_partition('t', 'm', 'p202702', 'monthly partition');
 CALL tap.partition_bound_is('t', 'm', 'p202702', '''2027-03-01''', 'DATE literal');
 
+-- a value at the end of the DATETIME range: clear error, nothing created
+SET @np = (SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'events');
+CALL tap.throws_ok('CALL partman.create_partition_time(''t.events'', ''9999-12-31 00:00:00'')',
+                   '^partman: partition boundary is past the supported DATETIME range', 'value near 9999-12-31 refused');
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''events''', @np,
+                  'nothing created past the DATETIME range');
+
 -- errors
-CREATE TABLE t.o (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
+CREATE TABLE t.o(id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
 CALL partman.create_partition('t.o', 'id', '1000', '{"premake": 2}');
 CALL tap.throws_ok('CALL partman.create_partition_time(''t.o'', ''2026-11-20 00:00:00'')',
                    '^partman: table is partitioned by id, use create_partition_id', 'id table refused');

@@ -9,7 +9,8 @@ DELIMITER $$
 --   p_schema   with p_table NULL: only the tables of this schema (NULL = every schema); a schema without managed
 --              tables is no error, the run has nothing to do
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
--- carries one run_id. A dry run returns the plan as a result set (action, statement, message).
+-- carries one run_id. A dry run returns the plan as a result set (action, statement, message); the errors and
+-- alerts of the run are listed too (statement is NULL, message has the text), so a table that will do nothing shows why.
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
@@ -99,7 +100,7 @@ proc: BEGIN
   END IF;
 
   IF p_schema IS NOT NULL THEN
-    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', LEAST(CAST(_setting('schema_lock_wait') AS UNSIGNED), 3600), 60);
+    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,18}$', LEAST(CAST(_setting('schema_lock_wait') AS UNSIGNED), 3600), 60);
   END IF;
   IF COALESCE(GET_LOCK('partman.maintenance', v_lock_wait), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
@@ -154,7 +155,7 @@ proc: BEGIN
   IF v_dry THEN
     SELECT action, statement, message
       FROM part_log
-     WHERE v_run IS NOT NULL AND run_id = v_run AND status = 'dry_run'
+     WHERE v_run IS NOT NULL AND run_id = v_run AND status IN ('dry_run', 'error', 'alert')
      ORDER BY id;
   END IF;
 END$$
