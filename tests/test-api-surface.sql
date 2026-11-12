@@ -87,7 +87,7 @@ CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEP
 CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR '','') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ''partman'' AND TABLE_NAME = ''part_settings''',
                   'name,value,description', 'columns of part_settings');
 CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR '','') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ''partman'' AND TABLE_NAME = ''part_async_queue''',
-                  'id,table_schema,table_name,options,status,requested_at,started_at,finished_at,runs,message', 'columns of part_async_queue');
+                  'id,table_schema,table_name,options,status,requested_at,started_at,finished_at,runs,resumes,message', 'columns of part_async_queue');
 CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR '','') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ''partman'' AND TABLE_NAME = ''part_throttle''',
                   'id,reason,set_at,expires_at,set_by', 'columns of part_throttle');
 

@@ -980,7 +980,10 @@ Who works the queue:
 
 One tick takes `GET_LOCK('partman.async_worker', 0)` (and returns at once when another worker holds it), picks the
 `pending` job with the fewest `runs`, the oldest first on a tie (or a `running` one left by a worker that died), marks it `running`, adds 1 to `runs` and calls
-`partition_data_proc` on the table with the stored options. When `partition_data_proc` returns with
+`partition_data_proc` on the table with the stored options. Taking over a `running` job adds 1 to `resumes`; a
+`running` job found with `resumes` at 3 (a worker stopped during it 4 times: server restart, killed session) is set
+`failed` without a new run, with the reason in `message` and an `error` row in `part_log`, so a job that brings the
+server down is not run forever. Queue it again with `partition_data_async` once the cause is fixed. When `partition_data_proc` returns with
 `partition_data_in_progress` still 1 (it stopped by `batches` or `max_wait`) the job goes back to `pending` and the next
 tick resumes it; when the flag is 0 (`pmax` is empty) the job is `done` and `finished_at` is set. An error sets the job
 `failed` with the error text in `message` (and an `error` row in `part_log`); the lock is released on every path. One
@@ -1253,6 +1256,7 @@ finished jobs with a plain `DELETE`.
 | `requested_at` | when the job was queued |
 | `started_at`, `finished_at` | first start of the worker on the job; end of the job (`done`, `failed` or `cancelled`), NULL while it is not over |
 | `runs` | how many times the worker started the job (more than 1 when runs stopped early or a worker died) |
+| `resumes` | how many times a worker took the job over from a worker that stopped during the run; at 3 the next take-over sets the job `failed` |
 | `message` | the last outcome: the error text of a failed job, `pmax is empty` when done |
 
 The index `ix_status` is on `(status, id)`.

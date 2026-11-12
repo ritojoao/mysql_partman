@@ -440,6 +440,9 @@ the matrix on GitHub Actions. Layout, library reference and roadmap: [docs/testi
 - A table with rows is partitioned only on request: `allow_copy` (one blocking copy) or an empty partitioned table filled by `partition_data_proc`. See [docs/migrate_to_partman.md](migrate_to_partman.md).
 - `id` maintenance reads `MAX(column)`, so the column should lead an index.
 - Checking `pmax` counts at most `pmax_repair_max_rows + 1` of its rows, which is cheap while it stays small.
+- `part_config` keys tables by schema and name in the default collation, which ignores case. On a server with
+  `lower_case_table_names = 0`, two tables whose names differ only in case (`app.Orders` and `app.orders`) cannot
+  both be managed.
 - `time` boundaries follow `NOW()` in the session time zone (the stored `time_zone` for a `TIMESTAMP` table, UTC for an epoch table).
 
 ## Later
