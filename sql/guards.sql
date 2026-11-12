@@ -1,10 +1,25 @@
--- Refuse to continue on a part_config from an older release: run the update script first.
+-- Refuse an unsupported server version, and a part_config from an older release (run the update script first).
 DROP PROCEDURE IF EXISTS _guard;
 
 DELIMITER $$
 
 CREATE PROCEDURE _guard()
 BEGIN
+  DECLARE v_ver VARCHAR(100);
+  DECLARE v_major INT;
+  DECLARE v_minor INT;
+  -- Parsed inline: _server_version() does not exist yet on a fresh install.
+  SET v_ver = VERSION();
+  IF v_ver LIKE '5.5.5-%' THEN
+    SET v_ver = SUBSTRING(v_ver, 7);
+  END IF;
+  SET v_major = CAST(SUBSTRING_INDEX(v_ver, '.', 1) AS UNSIGNED);
+  SET v_minor = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(v_ver, '.', 2), '.', -1) AS UNSIGNED);
+  IF (VERSION() LIKE '%MariaDB%' AND (v_major < 10 OR (v_major = 10 AND v_minor < 11)))
+     OR (VERSION() NOT LIKE '%MariaDB%' AND v_major < 8) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: requires MySQL 8.0+ or MariaDB 10.11+';
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.TABLES
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')
      AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS

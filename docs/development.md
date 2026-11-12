@@ -149,7 +149,7 @@ Status: 7.1, 7.2 and 7.4 are done and already in the 0.6.0 tree (`bin/create_def
 
 ### M8 — 0.9.0 and 1.0.0
 
-Status: MariaDB 10.11 and 11.4 run the whole suite in CI (the MariaDB jobs may still fail the job without failing the build). `_server_flavor()` and `_server_version()` exist. Open: `CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`, the upgrade test from every release, 1.0.0 items.
+Status: MariaDB 10.11 and 11.4 run the whole suite in CI (the MariaDB jobs are in the same matrix as the MySQL jobs and a failure fails the build; see [mariadb.md](mariadb.md)). `_server_flavor()` and `_server_version()` exist. Open: `CONVERT PARTITION ... TO TABLE`, `DROP PARTITION IF EXISTS`, the upgrade test from every release, 1.0.0 items.
 
 | # | task |
 |---|---|

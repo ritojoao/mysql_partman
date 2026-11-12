@@ -8,9 +8,9 @@ until 1.0.0: expect gaps on MariaDB that MySQL does not have (see "Known differe
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- 118 test files run; 3190 assertions pass and 0 fail. On MySQL 8.0.39, 8.4 and latest the same 118 files give 3206
-  passing assertions and 0 failures. The difference is assertions that are skipped on MariaDB (see "What the suite
-  skips on MariaDB").
+- every test file runs (159 files: 136 in `tests/*.sql` and 23 in `tests/shell/*.sh`) and 0 assertions fail. The same
+  files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
+  "What the suite skips on MariaDB").
 
 In `.github/workflows/test.yml` the MariaDB images are in the same matrix as the MySQL images: a failure on any of
 them fails the build.
@@ -108,6 +108,10 @@ reason`. The plan counts are the same on MySQL and MariaDB.
 `_server_flavor()` exists (`sql/functions/_server_flavor.sql`). It returns `'mariadb'` when `VERSION()` contains
 `MariaDB` and `'mysql'` otherwise. `_server_version()` (`sql/functions/_server_version.sql`) returns the server version
 as an integer: 8.0.39 gives 80039, 11.4.2-MariaDB gives 110402.
+
+The install refuses to run on an unsupported server: `_guard()` in `sql/guards.sql` reads `VERSION()` inline and fails
+with `partman: requires MySQL 8.0+ or MariaDB 10.11+` on MariaDB below 10.11 and on MySQL below 8.0. It cannot call
+`_server_version()`, which does not exist yet on a fresh install.
 
 There is one install file. Where a server lacks something, the code branches at run time on `_server_flavor()`:
 

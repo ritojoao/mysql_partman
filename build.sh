@@ -37,8 +37,8 @@ emit_dir() {
 
 {
   emit "$ROOT/sql/header.sql"
-  emit "$ROOT/sql/tables/part_config.sql"
   emit "$ROOT/sql/guards.sql"
+  emit "$ROOT/sql/tables/part_config.sql"
   for t in part_log part_settings part_async_queue part_throttle; do emit "$ROOT/sql/tables/$t.sql"; done
   emit_dir "$ROOT/sql/functions" '*.sql'
   emit_dir "$ROOT/sql/procedures" '_*.sql'

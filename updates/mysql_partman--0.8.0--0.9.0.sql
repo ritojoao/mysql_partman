@@ -1,4 +1,4 @@
--- mysql_partman 0.8.0 -> 0.9.0: three comment changes, two new columns, two new tables, one new setting and one new
+-- mysql_partman 0.8.0 -> 0.9.0: three comment changes, two new columns, two new tables, two new settings and one new
 -- index. Apply once, then install dist/mysql_partman--0.9.0.sql.
 --   mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
 -- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config gains
@@ -9,7 +9,8 @@
 -- lists all eleven actions the code writes (metadata only) and the new index ix_config_run serves the status view
 -- (see below). The new
 -- table part_async_queue holds the jobs of partition_data_async, the new table part_throttle holds the external
--- throttle flag, and the new setting test_hooks (off) gates the test hooks;
+-- throttle flag, the new setting test_hooks (off) gates the test hooks, and the new setting schema_lock_wait (60) is the number of
+-- seconds run_maintenance_schema waits before it skips;
 -- the routines come with the install file.
 -- The guard below refuses a second run, with 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh
 -- looks for that name). It looks at the index, which is the last step: a run that stopped before it can be repeated,
@@ -105,6 +106,10 @@ CREATE TABLE IF NOT EXISTS part_throttle (
 INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('test_hooks', 'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only'),
   ('schema_lock_wait', '60', 'seconds run_maintenance_schema waits for another maintenance run before it skips');
+
+-- Two older rows get the wording of a fresh install (the values stay as the administrator set them).
+UPDATE part_settings SET description = 'seconds to sleep between tables during run_maintenance' WHERE name = 'maintenance_wait';
+UPDATE part_settings SET description = 'premake used by create_parent and create_partition when none is given' WHERE name = 'default_premake';
 
 -- Last step, and the one the guard looks at. The status view looks up part_log by config_id (latest run_id, and rows of
 -- one status in the last 24 hours); no index began with config_id, so each lookup read the whole table. One index

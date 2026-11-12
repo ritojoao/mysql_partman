@@ -6,56 +6,28 @@
 CREATE DATABASE IF NOT EXISTS partman;
 USE partman;
 
-CREATE TABLE IF NOT EXISTS part_config (
-  id                       INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  table_schema             VARCHAR(64)  NOT NULL,
-  table_name               VARCHAR(64)  NOT NULL,
-  control_column           VARCHAR(64)  NOT NULL,
-  control_type             VARCHAR(64)  NOT NULL COMMENT 'DATA_TYPE of control_column',
-  partition_type           ENUM('time','id') NOT NULL,
-  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, range_columns_custom, list_columns',
-  partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (second, minute, hour, day, week, month, year) or an integer for id',
-  epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds; text_<format> for range_columns_text',
-  offset_id                BIGINT       NOT NULL DEFAULT 0 COMMENT 'id partitions: shift of the first boundary',
-  date_trunc_interval      VARCHAR(16)  NULL COMMENT 'time partitions: truncate the first boundary to this unit',
-  has_pmax                 TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE); 0 = no catch-all, grown by ADD PARTITION (option pmax false, LIST)',
-  time_zone                VARCHAR(64)  NULL COMMENT 'TIMESTAMP tables: session time_zone the boundaries were computed in; maintenance uses it',
-  premake                  INT UNSIGNED NOT NULL DEFAULT 4 COMMENT 'partitions kept ahead of the current one',
-  infinite_time_partitions TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = keep creating partitions when there are no new rows',
-  pmax_repair_max_rows     BIGINT UNSIGNED NOT NULL DEFAULT 100000 COMMENT 'largest pmax that maintenance repairs by itself',
-  retention                VARCHAR(32)  NULL COMMENT 'same format as partition_interval; NULL keeps everything',
-  retention_keep_table     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = EXCHANGE expired partitions into archive tables instead of dropping the data',
-  retention_keep_index     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0 = drop the indexes of archive tables',
-  retention_schema         VARCHAR(64)  NULL COMMENT 'schema for archive tables; NULL = same schema as the parent',
-  max_partitions_per_run   INT UNSIGNED NOT NULL DEFAULT 100 COMMENT 'refuse to create more partitions than this in one run',
-  lock_wait_timeout        INT UNSIGNED NOT NULL DEFAULT 5 COMMENT 'seconds, applied to every statement maintenance runs',
-  lock_retries             INT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'extra attempts after a lock wait timeout',
-  lock_retry_sleep         INT UNSIGNED NOT NULL DEFAULT 2 COMMENT 'seconds between attempts',
-  long_trx_threshold       INT UNSIGNED NOT NULL DEFAULT 60 COMMENT 'seconds; transactions open longer than this make maintenance skip the table',
-  automatic_maintenance    TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0 = skipped by run_maintenance()',
-  maintenance_order        INT          NULL COMMENT 'lower runs first; NULL runs last',
-  analyze_new_partition    TINYINT(1)   NULL COMMENT 'NULL = follow the analyze setting',
-  maintenance_last_run     DATETIME     NULL,
-  undo_in_progress         TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '1 = undo_partition_proc has not finished; maintenance skips the table',
-  partition_data_in_progress TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = partition_data_proc has not finished; maintenance skips the table',
-  partition_data_position  JSON         NULL COMMENT 'partition_data_proc: source table and last copied key, for resume',
-  sub_partition_method     VARCHAR(8)   NULL COMMENT 'hash or key: SUBPARTITION BY this; NULL = no subpartitions',
-  sub_partition_expr       VARCHAR(255) NULL COMMENT 'expression for hash, column list for key',
-  sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
-  partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
-  datetime_string          VARCHAR(32)  NULL COMMENT 'DATE_FORMAT pattern for time partition names; NULL = default per interval',
-  time_encoder             VARCHAR(140) NULL COMMENT 'schema.function: instant to bound text (range_columns_custom); NULL = built-in',
-  time_decoder             VARCHAR(140) NULL COMMENT 'schema.function: bound text to instant (range_columns_custom); NULL = built-in',
-  created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uk_table (table_schema, table_name)
-) ENGINE = InnoDB;
--- Refuse to continue on a part_config from an older release: run the update script first.
+-- Refuse an unsupported server version, and a part_config from an older release (run the update script first).
 DROP PROCEDURE IF EXISTS _guard;
 
 DELIMITER $$
 
 CREATE PROCEDURE _guard()
 BEGIN
+  DECLARE v_ver VARCHAR(100);
+  DECLARE v_major INT;
+  DECLARE v_minor INT;
+  -- Parsed inline: _server_version() does not exist yet on a fresh install.
+  SET v_ver = VERSION();
+  IF v_ver LIKE '5.5.5-%' THEN
+    SET v_ver = SUBSTRING(v_ver, 7);
+  END IF;
+  SET v_major = CAST(SUBSTRING_INDEX(v_ver, '.', 1) AS UNSIGNED);
+  SET v_minor = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(v_ver, '.', 2), '.', -1) AS UNSIGNED);
+  IF (VERSION() LIKE '%MariaDB%' AND (v_major < 10 OR (v_major = 10 AND v_minor < 11)))
+     OR (VERSION() NOT LIKE '%MariaDB%' AND v_major < 8) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: requires MySQL 8.0+ or MariaDB 10.11+';
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.TABLES
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')
      AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
@@ -104,6 +76,49 @@ DELIMITER ;
 
 CALL _guard();
 DROP PROCEDURE _guard;
+CREATE TABLE IF NOT EXISTS part_config (
+  id                       INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  table_schema             VARCHAR(64)  NOT NULL,
+  table_name               VARCHAR(64)  NOT NULL,
+  control_column           VARCHAR(64)  NOT NULL,
+  control_type             VARCHAR(64)  NOT NULL COMMENT 'DATA_TYPE of control_column',
+  partition_type           ENUM('time','id') NOT NULL,
+  partition_method         VARCHAR(32)  NOT NULL DEFAULT 'range_columns' COMMENT 'range_columns, range_unix_timestamp, range_int_epoch, range_to_days, range_to_seconds, range_year, range_columns_uuid7, range_columns_uuid7_text, range_columns_uuid1, range_columns_text, range_columns_custom, list_columns',
+  partition_interval       VARCHAR(32)  NOT NULL COMMENT '''<n> <unit>'' (second, minute, hour, day, week, month, year) or an integer for id',
+  epoch                    VARCHAR(16)  NOT NULL DEFAULT 'none' COMMENT 'none, seconds, milliseconds, microseconds, nanoseconds; text_<format> for range_columns_text',
+  offset_id                BIGINT       NOT NULL DEFAULT 0 COMMENT 'id partitions: shift of the first boundary',
+  date_trunc_interval      VARCHAR(16)  NULL COMMENT 'time partitions: truncate the first boundary to this unit',
+  has_pmax                 TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = the last partition is pmax VALUES LESS THAN (MAXVALUE); 0 = no catch-all, grown by ADD PARTITION (option pmax false, LIST)',
+  time_zone                VARCHAR(64)  NULL COMMENT 'TIMESTAMP tables: session time_zone the boundaries were computed in; maintenance uses it',
+  premake                  INT UNSIGNED NOT NULL DEFAULT 4 COMMENT 'partitions kept ahead of the current one',
+  infinite_time_partitions TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = keep creating partitions when there are no new rows',
+  pmax_repair_max_rows     BIGINT UNSIGNED NOT NULL DEFAULT 100000 COMMENT 'largest pmax that maintenance repairs by itself',
+  retention                VARCHAR(32)  NULL COMMENT 'same format as partition_interval; NULL keeps everything',
+  retention_keep_table     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1 = EXCHANGE expired partitions into archive tables instead of dropping the data',
+  retention_keep_index     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0 = drop the indexes of archive tables',
+  retention_schema         VARCHAR(64)  NULL COMMENT 'schema for archive tables; NULL = same schema as the parent',
+  max_partitions_per_run   INT UNSIGNED NOT NULL DEFAULT 100 COMMENT 'refuse to create more partitions than this in one run',
+  lock_wait_timeout        INT UNSIGNED NOT NULL DEFAULT 5 COMMENT 'seconds, applied to every statement maintenance runs',
+  lock_retries             INT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'extra attempts after a lock wait timeout',
+  lock_retry_sleep         INT UNSIGNED NOT NULL DEFAULT 2 COMMENT 'seconds between attempts',
+  long_trx_threshold       INT UNSIGNED NOT NULL DEFAULT 60 COMMENT 'seconds; transactions open longer than this make maintenance skip the table',
+  automatic_maintenance    TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0 = skipped by run_maintenance()',
+  maintenance_order        INT          NULL COMMENT 'lower runs first; NULL runs last',
+  analyze_new_partition    TINYINT(1)   NULL COMMENT 'NULL = follow the analyze setting',
+  maintenance_last_run     DATETIME     NULL,
+  undo_in_progress         TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '1 = undo_partition_proc has not finished; maintenance skips the table',
+  partition_data_in_progress TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = partition_data_proc has not finished; maintenance skips the table',
+  partition_data_position  JSON         NULL COMMENT 'partition_data_proc: source table and last copied key, for resume',
+  sub_partition_method     VARCHAR(8)   NULL COMMENT 'hash or key: SUBPARTITION BY this; NULL = no subpartitions',
+  sub_partition_expr       VARCHAR(255) NULL COMMENT 'expression for hash, column list for key',
+  sub_partitions           INT UNSIGNED NULL COMMENT 'SUBPARTITIONS n, the same in every partition',
+  partition_data_directory VARCHAR(255) NULL COMMENT 'DATA DIRECTORY clause of new partitions; NULL = none',
+  datetime_string          VARCHAR(32)  NULL COMMENT 'DATE_FORMAT pattern for time partition names; NULL = default per interval',
+  time_encoder             VARCHAR(140) NULL COMMENT 'schema.function: instant to bound text (range_columns_custom); NULL = built-in',
+  time_decoder             VARCHAR(140) NULL COMMENT 'schema.function: bound text to instant (range_columns_custom); NULL = built-in',
+  created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_table (table_schema, table_name)
+) ENGINE = InnoDB;
 CREATE TABLE IF NOT EXISTS part_log (
   id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   logged_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -2513,8 +2528,13 @@ BEGIN
       IF @partman_cd IS NULL THEN
         CALL _fail('time_decoder returned NULL');
       END IF;
-      SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
-      IF p_t IS NULL THEN
+      -- A zero or partial date ('0000-00-00 ...') raises 1292 under strict mode; it is an invalid datetime here too.
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1292, 1411 SET p_t = NULL;
+        SET p_t = NULL;
+        SET p_t = TIMESTAMPADD(MICROSECOND, -MICROSECOND(@partman_cd), @partman_cd);
+      END;
+      IF p_t IS NULL OR YEAR(p_t) = 0 OR MONTH(p_t) = 0 OR DAYOFMONTH(p_t) = 0 THEN
         CALL _fail('time_decoder returned an invalid datetime');
       END IF;
     END IF;

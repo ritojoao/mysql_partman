@@ -143,7 +143,7 @@ Steps 4 to 6 shipped in 0.9.0. What was decided while writing them, and where it
   same bounds. It runs after the `part_config` row exists, and a failure removes the row.
 - **Refusals in the first version:** adoption of a table with subpartitions, `partition_data_proc` with method
   `stage`. Instants are UTC (the method behaves like the epoch and UUID methods in `_time_now`).
-- **Test file** is `tests/test-custom-encoder.sql` (39 assertions), not the name in the test plan below. It uses a
+- **Test file** is `tests/test-custom-encoder.sql` (45 assertions), not the name in the test plan below. It uses a
   snowflake-style BIGINT and a base 36 VARCHAR instead of the `D` plus `YYYYMMDDHHMMSS` example. Routine count 78 to
   82; `part_config` has 40 columns.
 
