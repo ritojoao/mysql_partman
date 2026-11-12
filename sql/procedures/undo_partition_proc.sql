@@ -241,6 +241,8 @@ BEGIN
     CALL _log(v_id, 'undo', 'ok', NULL,
               CONCAT('done: ', v_total, ' rows moved in this run; ', IF(v_keep, 'partitions kept', 'partitioning removed'),
                      '; removed from part_config'));
+    UPDATE part_async_queue SET status = 'cancelled', finished_at = NOW(), message = 'table no longer managed'
+     WHERE table_schema = v_schema AND table_name = v_table AND status IN ('pending', 'running');
     DELETE FROM part_config WHERE id = v_id;
   END IF;
   SET SESSION lock_wait_timeout = v_old_lwt;

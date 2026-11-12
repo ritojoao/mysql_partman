@@ -5,7 +5,7 @@
 C="${1:?usage: test-concurrent-data.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
 
-tap_plan 11
+tap_plan 14
 q "CREATE TABLE t.src (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id))"
 q "INSERT INTO t.src VALUES (1, '2026-11-10 01:00:00'), (2, '2026-11-10 02:00:00'), (3, '2026-11-10 03:00:00')"
 q "CREATE TABLE t.dst (id BIGINT NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
@@ -55,4 +55,18 @@ else
 fi
 wait "$lock_holder"
 eq "nothing was queued" "$(q "SELECT COUNT(*) FROM partman.part_async_queue")" "0"
+
+# Scheduled maintenance and the data lock: session D holds partman_data_<id>; run_maintenance_table skips the table.
+cid=$(q "SELECT id FROM partman.part_config WHERE table_name = 'dst'")
+parts_before=$(q "SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'dst'")
+q "SELECT GET_LOCK('partman_data_${cid}', 0), SLEEP(6)" >/dev/null 2>&1 &
+data_holder=$!
+for _ in $(seq 100); do [ "$(q "SELECT IS_FREE_LOCK('partman_data_${cid}')")" = 0 ] && break; sleep 0.1; done
+q "CALL partman.run_maintenance_table('t.dst', NULL, FALSE)" >/dev/null 2>&1
+eq "maintenance logged a skipped row" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE config_id = ${cid} AND action = 'maintenance' AND status = 'skipped' AND message LIKE 'table skipped: partition_data_proc or undo_partition_proc is running%'")" "1"
+eq "no partition was added" "$(q "SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'dst'")" "$parts_before"
+wait "$data_holder"
+q "CALL partman.run_maintenance_table('t.dst', NULL, FALSE)" >/dev/null 2>&1
+# the table already holds its premake, so the proof that maintenance ran is that it no longer logs a skip
+eq "after the lock is free maintenance does not skip the table" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE config_id = ${cid} AND action = 'maintenance' AND status = 'skipped' AND message LIKE 'table skipped: partition_data_proc or undo_partition_proc is running%'")" "1"
 tap_finish

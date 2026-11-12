@@ -13,16 +13,21 @@ released when the session ends or on an error *(code)*.
 | `partman.maintenance` | `run_maintenance`, `run_maintenance_table` (through `_run_maintenance`); `run_maintenance_schema` waits setting `schema_lock_wait` | 0 s (`schema_lock_wait`, 60 s by default, for one schema) | Skips: logs one `skip` row ("another maintenance run holds the lock") and returns without error. |
 | `partman.maintenance` | `partition_gap_fill` (real run; a dry run takes no lock) | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
 | `partman.maintenance` | `drop_partition_time`, `drop_partition_id`, `drop_partition` | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual drop holds the lock partman.maintenance; try again later"). |
+| `partman.maintenance` | `create_partition_time`, `create_partition_id` (real run) | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
 | `partman.maintenance` | `undo_partition`, `config_cleanup` | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
 | `partman.async_queue` | `partition_data_async` | 5 s | Raises an error ("could not take the lock of the async queue; try again"). |
 | `partman.async_worker` | `_async_worker` (the async event) | 0 s | Returns silently: one worker tick runs per server at a time. |
-| `partman_data_<id>` (`<id>` is the `part_config.id`) | `partition_data_proc`, `undo_partition_proc`, `undo_partition` | 0 s | Raises an error ("another partition_data_proc or undo_partition_proc is running for this table"). |
+| `partman_data_<id>` (`<id>` is the `part_config.id`) | `partition_data_proc`, `undo_partition_proc`, `undo_partition`, `drop_partition_time`, `drop_partition_id`, `drop_partition`, `partition_gap_fill`, `create_partition_time`, `create_partition_id` (real runs; not the bulk call of `partition_data_proc`) | 0 s | Raises an error ("another partition_data_proc or undo_partition_proc is running for this table"). |
+| `partman_data_<id>` | `_maintain_one` (every table of `run_maintenance`, `run_maintenance_schema`, `run_maintenance_table`; a dry run only tests `IS_FREE_LOCK`) | 0 s | Skips the table with a `skipped` row in `part_log` ("table skipped: partition_data_proc or undo_partition_proc is running"); the next run picks it up. |
 
 The scheduled run takes the lock for the whole run, over every table. `partition_gap_fill` shares the name, so
 it also waits for a scheduled run, up to the table's `lock_wait_timeout`. The manual drops share it too, and so do `undo_partition` and `config_cleanup`: they block
-behind a scheduled run, and raise the error above when it lasts longer than the timeout. `undo_partition` also
-takes `partman_data_<id>` (after `partman.maintenance`), so it refuses at once while `partition_data_proc` or
-`undo_partition_proc` runs on the same table.
+behind a scheduled run, and raise the error above when it lasts longer than the timeout. `create_partition_time` and `create_partition_id` take it as well. All of these
+(`undo_partition`, the drops, `partition_gap_fill`, `create_partition_*`) also take `partman_data_<id>` (after
+`partman.maintenance`, 0 s wait). They refuse at once while `partition_data_proc` or `undo_partition_proc` runs on
+the same table ("another partition_data_proc or undo_partition_proc is running for this table"), and also when one
+of them is unfinished ("partition_data_proc or undo_partition_proc has not finished on this table"). The dry run of
+the drops and of `partition_gap_fill` takes no lock, but it still checks the in-progress flags.
 
 **Finding the holder.** `SELECT IS_USED_LOCK('partman.maintenance');` returns the connection id of the session
 that holds the lock, or `NULL` when it is free. Look that id up in `SHOW PROCESSLIST` to see whether it is a
@@ -86,6 +91,8 @@ A run for one schema (`run_maintenance_schema`, the per-schema event) waits up t
 seconds (60 by default) for the lock before it skips, so two schema events scheduled at the same minute both
 run, one after the other. Raise it when one schema's run takes longer than a minute; 0 makes it skip at once.
 The wait is capped at 3600 seconds: a larger value counts as 3600.
+A table whose `partman_data_<id>` lock is held (a `partition_data_proc` or `undo_partition_proc` is running) is
+skipped by the run with a `skipped` row, and picked up by the next run.
 
 ## Online schema change tools
 

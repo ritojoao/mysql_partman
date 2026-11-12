@@ -18,6 +18,16 @@ BEGIN
   DECLARE v_fq TEXT;
   DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+  -- an error that propagates must not leave partman_q prepared in the caller's session
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    BEGIN
+      -- 1243: unknown prepared statement (nothing was prepared)
+      DECLARE CONTINUE HANDLER FOR 1243 BEGIN END;
+      DEALLOCATE PREPARE partman_q;
+    END;
+    RESIGNAL;
+  END;
 
   IF p_exact_count IS NOT NULL AND p_exact_count NOT IN (0, 1) THEN
     CALL _fail('exact_count must be 0, 1 or NULL');
@@ -53,9 +63,8 @@ BEGIN
       PREPARE partman_q FROM @partman_q;
       IF NOT v_failed THEN
         EXECUTE partman_q;
-        IF NOT v_failed THEN
-          DEALLOCATE PREPARE partman_q;
-        END IF;
+        -- also after an EXECUTE that failed with a caught error
+        DEALLOCATE PREPARE partman_q;
       END IF;
     END;
     IF @partman_flag > 0 THEN

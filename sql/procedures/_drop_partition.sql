@@ -8,7 +8,9 @@ DELIMITER $$
 -- the time "now" stands for in the cut-off, NULL = the current time). Raises an error when no retention is configured or given, or when a
 -- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
 -- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
--- the same partitions at once; a dry run changes nothing and takes no lock. The session lock_wait_timeout,
+-- the same partitions at once; a dry run changes nothing and takes no lock. A real run also takes
+-- GET_LOCK('partman_data_<id>', 0) and, like a dry run, refuses a table where partition_data_proc or
+-- undo_partition_proc is unfinished. The session lock_wait_timeout,
 -- group_concat_max_len and time zone are restored also when a statement fails.
 -- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
@@ -30,9 +32,14 @@ BEGIN
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dlocked BOOL DEFAULT FALSE;
+  DECLARE v_pd, v_undo TINYINT;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    END IF;
     IF v_locked THEN
       DO RELEASE_LOCK('partman.maintenance');
     END IF;
@@ -79,6 +86,15 @@ BEGIN
       CALL _fail('a maintenance run or another manual drop holds the lock partman.maintenance; try again later');
     END IF;
     SET v_locked = TRUE;
+    -- the lock of partition_data_proc and undo_partition_proc
+    IF COALESCE(GET_LOCK(CONCAT('partman_data_', v_id), 0), 0) <> 1 THEN
+      CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+    END IF;
+    SET v_dlocked = TRUE;
+  END IF;
+  SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
+  IF v_pd OR v_undo THEN
+    CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
   END IF;
   IF v_ptype = 'id' THEN
     SET @partman_rows = NULL;
@@ -99,6 +115,10 @@ BEGIN
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
+  IF v_dlocked THEN
+    DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    SET v_dlocked = FALSE;
+  END IF;
   IF v_locked THEN
     DO RELEASE_LOCK('partman.maintenance');
     SET v_locked = FALSE;

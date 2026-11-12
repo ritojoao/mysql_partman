@@ -18,7 +18,7 @@ BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_job, v_other BIGINT UNSIGNED;
   DECLARE v_int BIGINT;
-  DECLARE v_flag, v_allow_trg, v_haspmax TINYINT;
+  DECLARE v_flag, v_allow_trg, v_haspmax, v_undo TINYINT;
   DECLARE v_mval, v_sval JSON;
   DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
   DECLARE v_pm VARCHAR(32);
@@ -71,8 +71,11 @@ BEGIN
     CALL _fail('option allow_triggers needs a pmax drain with option method stage');
   END IF;
 
-  SELECT table_schema, table_name, partition_method, has_pmax INTO v_schema, v_table, v_pm, v_haspmax
+  SELECT table_schema, table_name, partition_method, has_pmax, undo_in_progress INTO v_schema, v_table, v_pm, v_haspmax, v_undo
     FROM part_config WHERE id = v_id;
+  IF v_undo THEN
+    CALL _fail('undo_partition_proc has not finished on this table');
+  END IF;
   IF NOT v_haspmax THEN
     CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
   END IF;

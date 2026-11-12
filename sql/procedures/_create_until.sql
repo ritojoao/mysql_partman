@@ -11,6 +11,8 @@ DELIMITER $$
 -- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
 --   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
 --           pmax_repair_max_rows check do not apply; the 8192 limit still does
+-- Unless p_bulk, it holds GET_LOCK('partman.maintenance') and GET_LOCK('partman_data_<id>', 0) and raises an error when
+-- partition_data_proc or undo_partition_proc runs or is unfinished on the table.
 -- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch and UUID columns.
 CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT, IN p_bulk BOOL)
 proc: BEGIN
@@ -36,8 +38,16 @@ proc: BEGIN
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_b_lo, v_b_hi VARCHAR(40);
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE v_locked, v_dlocked BOOL DEFAULT FALSE;
+  DECLARE v_pd, v_undo TINYINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+    END IF;
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
@@ -45,7 +55,7 @@ proc: BEGIN
 
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax,
+         max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch, has_pmax,
          sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
          v_sn, v_dd, v_dts
@@ -59,6 +69,23 @@ proc: BEGIN
   END IF;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+
+  -- partition_data_proc (p_bulk) already holds the data lock and runs while its flag is set
+  IF NOT p_bulk THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+    -- the lock of partition_data_proc and undo_partition_proc
+    IF COALESCE(GET_LOCK(CONCAT('partman_data_', p_id), 0), 0) <> 1 THEN
+      CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+    END IF;
+    SET v_dlocked = TRUE;
+    SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = p_id;
+    IF v_pd OR v_undo THEN
+      CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
+    END IF;
+  END IF;
 
   -- bounds are read and written in the time zone of the table
   CALL _tz_enter(p_id);
@@ -77,6 +104,12 @@ proc: BEGIN
   IF p_kind = 'time' THEN
     IF p_t < v_t_last THEN
       CALL _tz_leave(v_old_tz);
+      IF v_dlocked THEN
+        DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+      END IF;
+      IF v_locked THEN
+        DO RELEASE_LOCK('partman.maintenance');
+      END IF;
       LEAVE proc;
     END IF;
     SET v_k = _time_steps(v_t_last, p_t, v_n, v_unit) + 1;
@@ -87,6 +120,12 @@ proc: BEGIN
   ELSE
     IF p_i < v_i_last THEN
       CALL _tz_leave(v_old_tz);
+      IF v_dlocked THEN
+        DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+      END IF;
+      IF v_locked THEN
+        DO RELEASE_LOCK('partman.maintenance');
+      END IF;
       LEAVE proc;
     END IF;
     SET v_k = (p_i - v_i_last) DIV v_n + 1;
@@ -164,6 +203,14 @@ proc: BEGIN
     END IF;
   END WHILE;
   CALL _tz_leave(v_old_tz);
+  IF v_dlocked THEN
+    DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+    SET v_dlocked = FALSE;
+  END IF;
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
+  END IF;
   IF NOT v_ok THEN
     CALL _fail(v_msg);
   END IF;

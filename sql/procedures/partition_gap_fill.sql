@@ -11,7 +11,9 @@ DELIMITER $$
 -- one ends at the old upper bound. Logged as gap_fill. Result set and partman.partman_result, one row
 -- per statement or refusal: action, statement, message (statement is NULL on a refusal).
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
--- lock_wait_timeout, then raising an error); a dry run takes no lock.
+-- lock_wait_timeout, then raising an error); a dry run takes no lock. A real run also takes
+-- GET_LOCK('partman_data_<id>', 0); a real or dry run is refused while partition_data_proc or
+-- undo_partition_proc is unfinished on the table.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
 -- A p_dry_run other than 0, 1 or NULL is refused before anything runs.
 CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run TINYINT)
@@ -39,8 +41,13 @@ BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dlocked BOOL DEFAULT FALSE;
+  DECLARE v_pd, v_undo TINYINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    END IF;
     IF v_locked THEN
       DO RELEASE_LOCK('partman.maintenance');
     END IF;
@@ -57,7 +64,7 @@ BEGIN
   END IF;
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch,
+         max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch,
          sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
          v_sn, v_dd, v_dts
@@ -71,6 +78,15 @@ BEGIN
       CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
     END IF;
     SET v_locked = TRUE;
+    -- the lock of partition_data_proc and undo_partition_proc
+    IF COALESCE(GET_LOCK(CONCAT('partman_data_', v_id), 0), 0) <> 1 THEN
+      CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+    END IF;
+    SET v_dlocked = TRUE;
+  END IF;
+  SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
+  IF v_pd OR v_undo THEN
+    CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
   END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
@@ -194,6 +210,9 @@ BEGIN
   END WHILE;
 
   CALL _tz_leave(v_old_tz);
+  IF v_dlocked THEN
+    DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+  END IF;
   IF v_locked THEN
     DO RELEASE_LOCK('partman.maintenance');
   END IF;

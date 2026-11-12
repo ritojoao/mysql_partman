@@ -2231,6 +2231,8 @@ DELIMITER $$
 -- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
 --   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
 --           pmax_repair_max_rows check do not apply; the 8192 limit still does
+-- Unless p_bulk, it holds GET_LOCK('partman.maintenance') and GET_LOCK('partman_data_<id>', 0) and raises an error when
+-- partition_data_proc or undo_partition_proc runs or is unfinished on the table.
 -- p_t is local time in the time zone of the table for DATE, DATETIME and TIMESTAMP columns, UTC for epoch and UUID columns.
 CREATE PROCEDURE _create_until(IN p_id INT UNSIGNED, IN p_kind VARCHAR(8), IN p_t DATETIME, IN p_i BIGINT, IN p_bulk BOOL)
 proc: BEGIN
@@ -2256,8 +2258,16 @@ proc: BEGIN
   DECLARE v_t_last, v_t_lo, v_t_hi DATETIME;
   DECLARE v_b_lo, v_b_hi VARCHAR(40);
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE v_locked, v_dlocked BOOL DEFAULT FALSE;
+  DECLARE v_pd, v_undo TINYINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+    END IF;
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     CALL _tz_leave(v_old_tz);
     RESIGNAL;
@@ -2265,7 +2275,7 @@ proc: BEGIN
 
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch, has_pmax,
+         max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch, has_pmax,
          sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
          v_sn, v_dd, v_dts
@@ -2279,6 +2289,23 @@ proc: BEGIN
   END IF;
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
+
+  -- partition_data_proc (p_bulk) already holds the data lock and runs while its flag is set
+  IF NOT p_bulk THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+    -- the lock of partition_data_proc and undo_partition_proc
+    IF COALESCE(GET_LOCK(CONCAT('partman_data_', p_id), 0), 0) <> 1 THEN
+      CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+    END IF;
+    SET v_dlocked = TRUE;
+    SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = p_id;
+    IF v_pd OR v_undo THEN
+      CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
+    END IF;
+  END IF;
 
   -- bounds are read and written in the time zone of the table
   CALL _tz_enter(p_id);
@@ -2297,6 +2324,12 @@ proc: BEGIN
   IF p_kind = 'time' THEN
     IF p_t < v_t_last THEN
       CALL _tz_leave(v_old_tz);
+      IF v_dlocked THEN
+        DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+      END IF;
+      IF v_locked THEN
+        DO RELEASE_LOCK('partman.maintenance');
+      END IF;
       LEAVE proc;
     END IF;
     SET v_k = _time_steps(v_t_last, p_t, v_n, v_unit) + 1;
@@ -2307,6 +2340,12 @@ proc: BEGIN
   ELSE
     IF p_i < v_i_last THEN
       CALL _tz_leave(v_old_tz);
+      IF v_dlocked THEN
+        DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+      END IF;
+      IF v_locked THEN
+        DO RELEASE_LOCK('partman.maintenance');
+      END IF;
       LEAVE proc;
     END IF;
     SET v_k = (p_i - v_i_last) DIV v_n + 1;
@@ -2384,6 +2423,14 @@ proc: BEGIN
     END IF;
   END WHILE;
   CALL _tz_leave(v_old_tz);
+  IF v_dlocked THEN
+    DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+    SET v_dlocked = FALSE;
+  END IF;
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
+  END IF;
   IF NOT v_ok THEN
     CALL _fail(v_msg);
   END IF;
@@ -2593,7 +2640,9 @@ DELIMITER $$
 -- the time "now" stands for in the cut-off, NULL = the current time). Raises an error when no retention is configured or given, or when a
 -- statement fails (it is in part_log). A real run holds GET_LOCK('partman.maintenance') like the scheduled
 -- run does (waiting up to the table's lock_wait_timeout, then raising an error), so the two never work on
--- the same partitions at once; a dry run changes nothing and takes no lock. The session lock_wait_timeout,
+-- the same partitions at once; a dry run changes nothing and takes no lock. A real run also takes
+-- GET_LOCK('partman_data_<id>', 0) and, like a dry run, refuses a table where partition_data_proc or
+-- undo_partition_proc is unfinished. The session lock_wait_timeout,
 -- group_concat_max_len and time zone are restored also when a statement fails.
 -- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
@@ -2615,9 +2664,14 @@ BEGIN
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dlocked BOOL DEFAULT FALSE;
+  DECLARE v_pd, v_undo TINYINT;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    END IF;
     IF v_locked THEN
       DO RELEASE_LOCK('partman.maintenance');
     END IF;
@@ -2664,6 +2718,15 @@ BEGIN
       CALL _fail('a maintenance run or another manual drop holds the lock partman.maintenance; try again later');
     END IF;
     SET v_locked = TRUE;
+    -- the lock of partition_data_proc and undo_partition_proc
+    IF COALESCE(GET_LOCK(CONCAT('partman_data_', v_id), 0), 0) <> 1 THEN
+      CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+    END IF;
+    SET v_dlocked = TRUE;
+  END IF;
+  SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
+  IF v_pd OR v_undo THEN
+    CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
   END IF;
   IF v_ptype = 'id' THEN
     SET @partman_rows = NULL;
@@ -2684,6 +2747,10 @@ BEGIN
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
+  IF v_dlocked THEN
+    DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    SET v_dlocked = FALSE;
+  END IF;
   IF v_locked THEN
     DO RELEASE_LOCK('partman.maintenance');
     SET v_locked = FALSE;
@@ -3072,7 +3139,7 @@ proc: BEGIN
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
-         pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax,
+         LEAST(pmax_repair_max_rows, 9223372036854775806), long_trx_threshold, retention_keep_index, has_pmax,
          sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,
@@ -3380,17 +3447,23 @@ DELIMITER $$
 -- group_concat_max_len (set by _maintain_core) are restored afterwards, also when the table fails.
 -- A table with partition_data_in_progress or undo_in_progress set (partition_data_proc or
 -- undo_partition_proc has not finished) is skipped: log row 'skipped', maintenance_last_run untouched.
+-- So is a table whose lock partman_data_<id> is held now (a copy that has not set its flag yet): a real run
+-- takes the lock with GET_LOCK for the whole table run, a dry run only tests IS_FREE_LOCK.
 --   p_analyze  1/0 or NULL = follow analyze_new_partition, then the setting
 CREATE PROCEDURE _maintain_one(IN p_id INT UNSIGNED, IN p_analyze TINYINT, IN p_dry_run BOOL)
 BEGIN
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_pd, v_undo TINYINT DEFAULT 0;
+  DECLARE v_locked, v_busy TINYINT DEFAULT 0;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
     CALL _tz_leave(v_old_tz);
+    IF v_locked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+    END IF;
     RESIGNAL;
   END;
 
@@ -3406,10 +3479,26 @@ BEGIN
               CONCAT('table skipped: ', IF(v_undo, 'undo_partition_proc', 'partition_data_proc'),
                      ' has not finished; run it again to completion'));
   ELSE
-    CALL _tz_enter(p_id);
-    CALL _maintain_core(p_id, p_analyze, p_dry_run);
-    SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
-    CALL _tz_leave(v_old_tz);
+    -- A copy takes partman_data_<id> before it sets its flag, so the flag alone can be stale: take the lock too.
+    IF p_dry_run THEN
+      SET v_busy = IS_FREE_LOCK(CONCAT('partman_data_', p_id)) = 0;
+    ELSE
+      SET v_locked = COALESCE(GET_LOCK(CONCAT('partman_data_', p_id), 0), 0);
+      SET v_busy = NOT v_locked;
+    END IF;
+    IF v_busy THEN
+      CALL _log(p_id, 'maintenance', 'skipped', NULL,
+                'table skipped: partition_data_proc or undo_partition_proc is running; will retry on the next run');
+    ELSE
+      CALL _tz_enter(p_id);
+      CALL _maintain_core(p_id, p_analyze, p_dry_run);
+      SET SESSION lock_wait_timeout = v_old_lwt, SESSION group_concat_max_len = v_old_gcml;
+      CALL _tz_leave(v_old_tz);
+      IF v_locked THEN
+        DO RELEASE_LOCK(CONCAT('partman_data_', p_id));
+        SET v_locked = 0;
+      END IF;
+    END IF;
   END IF;
 END$$
 
@@ -4238,6 +4327,16 @@ BEGIN
   DECLARE v_fq TEXT;
   DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+  -- an error that propagates must not leave partman_q prepared in the caller's session
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    BEGIN
+      -- 1243: unknown prepared statement (nothing was prepared)
+      DECLARE CONTINUE HANDLER FOR 1243 BEGIN END;
+      DEALLOCATE PREPARE partman_q;
+    END;
+    RESIGNAL;
+  END;
 
   IF p_exact_count IS NOT NULL AND p_exact_count NOT IN (0, 1) THEN
     CALL _fail('exact_count must be 0, 1 or NULL');
@@ -4273,9 +4372,8 @@ BEGIN
       PREPARE partman_q FROM @partman_q;
       IF NOT v_failed THEN
         EXECUTE partman_q;
-        IF NOT v_failed THEN
-          DEALLOCATE PREPARE partman_q;
-        END IF;
+        -- also after an EXECUTE that failed with a caught error
+        DEALLOCATE PREPARE partman_q;
       END IF;
     END;
     IF @partman_flag > 0 THEN
@@ -4374,6 +4472,7 @@ CREATE PROCEDURE config_cleanup(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_lwt INT UNSIGNED;
+  DECLARE v_schema, v_name VARCHAR(64);
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -4387,12 +4486,15 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SET @partman_run_id = NULL;
-  SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600) INTO v_lwt FROM part_config WHERE id = v_id;
+  SELECT LEAST(GREATEST(lock_wait_timeout, 1), 3600), table_schema, table_name INTO v_lwt, v_schema, v_name
+    FROM part_config WHERE id = v_id;
   IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
     CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
   END IF;
   SET v_locked = TRUE;
   CALL _log(v_id, 'config_cleanup', 'ok', NULL, 'removed from part_config; table and partitions untouched');
+  UPDATE part_async_queue SET status = 'cancelled', finished_at = NOW(), message = 'table no longer managed'
+   WHERE table_schema = v_schema AND table_name = v_name AND status IN ('pending', 'running');
   DELETE FROM part_config WHERE id = v_id;
   DO RELEASE_LOCK('partman.maintenance');
   SET v_locked = FALSE;
@@ -4865,7 +4967,7 @@ BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_job, v_other BIGINT UNSIGNED;
   DECLARE v_int BIGINT;
-  DECLARE v_flag, v_allow_trg, v_haspmax TINYINT;
+  DECLARE v_flag, v_allow_trg, v_haspmax, v_undo TINYINT;
   DECLARE v_mval, v_sval JSON;
   DECLARE v_method VARCHAR(12) DEFAULT 'reorganize';
   DECLARE v_pm VARCHAR(32);
@@ -4918,8 +5020,11 @@ BEGIN
     CALL _fail('option allow_triggers needs a pmax drain with option method stage');
   END IF;
 
-  SELECT table_schema, table_name, partition_method, has_pmax INTO v_schema, v_table, v_pm, v_haspmax
+  SELECT table_schema, table_name, partition_method, has_pmax, undo_in_progress INTO v_schema, v_table, v_pm, v_haspmax, v_undo
     FROM part_config WHERE id = v_id;
+  IF v_undo THEN
+    CALL _fail('undo_partition_proc has not finished on this table');
+  END IF;
   IF NOT v_haspmax THEN
     CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
   END IF;
@@ -4969,6 +5074,7 @@ CREATE PROCEDURE partition_data_async_cancel(IN p_job_id BIGINT UNSIGNED)
 BEGIN
   DECLARE v_status VARCHAR(16);
   DECLARE v_schema, v_table VARCHAR(64);
+  DECLARE v_cid INT UNSIGNED;
 
   SELECT status, table_schema, table_name INTO v_status, v_schema, v_table
     FROM part_async_queue WHERE id = p_job_id;
@@ -4984,8 +5090,11 @@ BEGIN
   IF ROW_COUNT() = 0 THEN
     CALL _fail(CONCAT('async job ', p_job_id, ' has just finished'));
   END IF;
-  CALL _log(_config_id(CONCAT(_qi(v_schema), '.', _qi(v_table))), 'partition_data', 'ok', NULL,
-            CONCAT('async job ', p_job_id, ' cancelled (was ', v_status, ')'));
+  SET v_cid = _config_id(CONCAT(_qi(v_schema), '.', _qi(v_table)));
+  -- a table that left part_config has no id: the message then carries the table
+  CALL _log(v_cid, 'partition_data', 'ok', NULL,
+            CONCAT('async job ', p_job_id, ' cancelled (was ', v_status, ')',
+                   IF(v_cid IS NULL, CONCAT(' for ', _qi(v_schema), '.', _qi(v_table), ', no longer managed'), '')));
 END$$
 
 DELIMITER ;
@@ -5710,7 +5819,9 @@ DELIMITER $$
 -- one ends at the old upper bound. Logged as gap_fill. Result set and partman.partman_result, one row
 -- per statement or refusal: action, statement, message (statement is NULL on a refusal).
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
--- lock_wait_timeout, then raising an error); a dry run takes no lock.
+-- lock_wait_timeout, then raising an error); a dry run takes no lock. A real run also takes
+-- GET_LOCK('partman_data_<id>', 0); a real or dry run is refused while partition_data_proc or
+-- undo_partition_proc is unfinished on the table.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
 -- A p_dry_run other than 0, 1 or NULL is refused before anything runs.
 CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run TINYINT)
@@ -5738,8 +5849,13 @@ BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dlocked BOOL DEFAULT FALSE;
+  DECLARE v_pd, v_undo TINYINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
+    IF v_dlocked THEN
+      DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+    END IF;
     IF v_locked THEN
       DO RELEASE_LOCK('partman.maintenance');
     END IF;
@@ -5756,7 +5872,7 @@ BEGIN
   END IF;
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
-         max_partitions_per_run, lock_wait_timeout, pmax_repair_max_rows, partition_method, epoch,
+         max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch,
          sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
          v_sn, v_dd, v_dts
@@ -5770,6 +5886,15 @@ BEGIN
       CALL _fail('a maintenance run or another manual call holds the lock partman.maintenance; try again later');
     END IF;
     SET v_locked = TRUE;
+    -- the lock of partition_data_proc and undo_partition_proc
+    IF COALESCE(GET_LOCK(CONCAT('partman_data_', v_id), 0), 0) <> 1 THEN
+      CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
+    END IF;
+    SET v_dlocked = TRUE;
+  END IF;
+  SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
+  IF v_pd OR v_undo THEN
+    CALL _fail('partition_data_proc or undo_partition_proc has not finished on this table');
   END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
@@ -5893,6 +6018,9 @@ BEGIN
   END WHILE;
 
   CALL _tz_leave(v_old_tz);
+  IF v_dlocked THEN
+    DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
+  END IF;
   IF v_locked THEN
     DO RELEASE_LOCK('partman.maintenance');
   END IF;
@@ -6370,6 +6498,8 @@ BEGIN
     CALL _log(v_id, 'undo', 'ok', NULL, 'partitioning removed; part_config row kept');
   ELSE
     CALL _log(v_id, 'undo', 'ok', NULL, 'partitioning removed; removed from part_config');
+    UPDATE part_async_queue SET status = 'cancelled', finished_at = NOW(), message = 'table no longer managed'
+     WHERE table_schema = v_schema AND table_name = v_name AND status IN ('pending', 'running');
     DELETE FROM part_config WHERE id = v_id;
   END IF;
   DO RELEASE_LOCK(CONCAT('partman_data_', v_id));
@@ -6622,6 +6752,8 @@ BEGIN
     CALL _log(v_id, 'undo', 'ok', NULL,
               CONCAT('done: ', v_total, ' rows moved in this run; ', IF(v_keep, 'partitions kept', 'partitioning removed'),
                      '; removed from part_config'));
+    UPDATE part_async_queue SET status = 'cancelled', finished_at = NOW(), message = 'table no longer managed'
+     WHERE table_schema = v_schema AND table_name = v_table AND status IN ('pending', 'running');
     DELETE FROM part_config WHERE id = v_id;
   END IF;
   SET SESSION lock_wait_timeout = v_old_lwt;

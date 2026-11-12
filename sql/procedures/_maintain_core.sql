@@ -43,7 +43,7 @@ proc: BEGIN
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
          offset_id, infinite_time_partitions, analyze_new_partition,
-         pmax_repair_max_rows, long_trx_threshold, retention_keep_index, has_pmax,
+         LEAST(pmax_repair_max_rows, 9223372036854775806), long_trx_threshold, retention_keep_index, has_pmax,
          sub_partitions, partition_data_directory, datetime_string
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_interval,
          v_pm, v_epoch, v_premake, v_retention, v_keep, v_rschema, v_maxrun, v_lwt,

@@ -561,7 +561,9 @@ when more are needed, when the table would pass 8192 partitions, when the layout
 `..., pmax VALUES LESS THAN (MAXVALUE)`, when the table is partitioned by the other
 kind, or when the statement fails. Logged as `create_partition`. A table that is not
 managed raises `partman: not managed: <table>`. A NULL `p_until` raises `partman: the value to create partitions
-up to is required`.
+up to is required`. The call holds `partman.maintenance` and `partman_data_<id>` while it runs, and raises
+`partman: partition_data_proc or undo_partition_proc has not finished on this table` when one of them is
+unfinished (or `another partition_data_proc or undo_partition_proc is running for this table` while one runs).
 
 ## Maintenance
 
@@ -777,7 +779,9 @@ partition. A failing statement raises an error.
 Output: one row per statement or refusal, `action, statement, message`. With
 `p_dry_run` 1 the rows are the statements that would run and nothing changes. Without
 it the result set is not sent; read the rows from `partman.partman_result` (see
-Conventions). Logged as `gap_fill`, with run_id NULL.
+Conventions). Logged as `gap_fill`, with run_id NULL. A real run also holds `partman_data_<id>`; a real or dry
+run raises `partman: partition_data_proc or undo_partition_proc has not finished on this table` while
+`partition_data_proc` or `undo_partition_proc` is unfinished on the table.
 
 ## Inspection
 
@@ -1115,6 +1119,9 @@ CALL partman.drop_partition_time(p_table, p_retention, p_keep_table, p_retention
 CALL partman.drop_partition_id(p_table, p_retention, p_keep_table, p_retention_schema, p_dry_run);
 ```
 
+A real run also holds `partman_data_<id>` and, like a dry run, raises `partman: partition_data_proc or
+undo_partition_proc has not finished on this table` while one of them is unfinished on the table.
+
 Apply retention once, now, with the given values, without storing them in
 `part_config`. A NULL argument means the configured value; with no retention
 configured and none given it raises `partman: no retention: ...`. The retention rules
@@ -1197,7 +1204,7 @@ One row per managed table.
 | `premake` | INT UNSIGNED | 4 | 0.1.0 | |
 | `infinite_time_partitions` | TINYINT(1) | 1 | 0.3.0 | |
 | `max_partitions_per_run` | INT UNSIGNED | 100 | 0.1.0 | |
-| `pmax_repair_max_rows` | BIGINT UNSIGNED | 100000 | 0.3.0 | above this, rows in `pmax` are only alerted |
+| `pmax_repair_max_rows` | BIGINT UNSIGNED | 100000 | 0.3.0 | above this, rows in `pmax` are only alerted; a value above 2^63-2 (9223372036854775806) behaves as 2^63-2 |
 | `retention` | VARCHAR(32) | NULL | 0.1.0 | |
 | `retention_keep_table` | TINYINT(1) | 1 (0 before 0.3.0) | 0.1.0 | |
 | `retention_keep_index` | TINYINT(1) | 1 | 0.3.0 | |
@@ -1258,7 +1265,8 @@ applies to partitions created from then on. Do not change `control_column`,
 ### part_async_queue
 
 *Since 0.9.0.* The jobs of [partition_data_async](#partition_data_async). Rows are kept until you delete them; delete
-finished jobs with a plain `DELETE`.
+finished jobs with a plain `DELETE`. A pending or running job is set `cancelled` (message `table no longer managed`)
+when its table leaves `part_config` through `config_cleanup`, `undo_partition` or `undo_partition_proc`.
 
 | column | meaning |
 |---|---|

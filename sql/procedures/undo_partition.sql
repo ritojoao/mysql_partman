@@ -74,6 +74,8 @@ BEGIN
     CALL _log(v_id, 'undo', 'ok', NULL, 'partitioning removed; part_config row kept');
   ELSE
     CALL _log(v_id, 'undo', 'ok', NULL, 'partitioning removed; removed from part_config');
+    UPDATE part_async_queue SET status = 'cancelled', finished_at = NOW(), message = 'table no longer managed'
+     WHERE table_schema = v_schema AND table_name = v_name AND status IN ('pending', 'running');
     DELETE FROM part_config WHERE id = v_id;
   END IF;
   DO RELEASE_LOCK(CONCAT('partman_data_', v_id));

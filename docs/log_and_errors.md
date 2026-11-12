@@ -67,6 +67,7 @@ Messages of `maintenance` rows:
 | `skipped` | `Group Replication member is not PRIMARY (role <role>; setting skip_read_only is on); nothing done` | the server is a Group Replication member that is not the primary |
 | `skipped` | `table skipped: session <id> holds a metadata lock on <table> in a transaction open for <n> s (long_trx_threshold <m> s)` | a long transaction would block the DDL; the table gets no premake and no retention in this run |
 | `skipped` | `table skipped: partition_data_proc has not finished; run it again to completion` (or `undo_partition_proc`) | an unfinished copy owns the table |
+| `skipped` | `table skipped: partition_data_proc or undo_partition_proc is running; will retry on the next run` | a manual or async run holds `partman_data_<id>` right now | nothing; the next scheduled run picks the table up, or check `IS_USED_LOCK('partman_data_<id>')` |
 | `skip` | `another maintenance run holds the lock` | `GET_LOCK('partman.maintenance')` was taken; no table, no `run_id` |
 
 `skip` and `skipped` are two different statuses and both exist. `skip` is the contended run, `skipped` is a
@@ -250,6 +251,9 @@ Adopting a table that is already partitioned (`create_parent` on a partitioned t
 | `<n> partitions needed, more than max_partitions_per_run (<n>); nothing created` | the value asked for needs more new partitions than `max_partitions_per_run` | raise the setting or ask for a nearer value |
 | `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created` | the table would pass the MySQL limit of 8192 partitions (times subpartitions) | ask for a nearer value, or drop old partitions first |
 | `pmax holds more than pmax_repair_max_rows (<n>) rows; drain it first` | the `REORGANIZE` would copy all rows of `pmax`, and there are more than `pmax_repair_max_rows` | drain with `partition_data_proc`, or raise the setting |
+| `a maintenance run or another manual call holds the lock partman.maintenance; try again later` | a real run could not take `GET_LOCK('partman.maintenance')` within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
+| `another partition_data_proc or undo_partition_proc is running for this table` | a real run could not take the table lock `partman_data_<id>` (not raised for the bulk call made by `partition_data_proc` itself) | wait, or check for a dead session |
+| `partition_data_proc or undo_partition_proc has not finished on this table` | an unfinished copy owns the table (not raised for the bulk call made by `partition_data_proc` itself) | finish it |
 | `partman: <server message>` | the `REORGANIZE` failed after the retries | read the `error` row in `part_log` |
 
 ### run_maintenance, run_maintenance_proc and the maintenance event
@@ -286,7 +290,11 @@ can still stop one table with `partition boundary is past the supported DATETIME
 | `p_keep_table needs EXCHANGE, which MySQL refuses on subpartitions; pass 0` | archive mode asked for on a subpartitioned table | pass 0 to drop the partitions |
 | `schema does not exist: <schema>` | the archive schema (`retention_schema`, or the table's own schema) does not exist | create it, or change `retention_schema` |
 | `a maintenance run or another manual drop holds the lock partman.maintenance; try again later` | `GET_LOCK('partman.maintenance')` could not be taken within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
+| `another partition_data_proc or undo_partition_proc is running for this table` | a real run could not take the table lock `partman_data_<id>` | wait, or check for a dead session |
+| `partition_data_proc or undo_partition_proc has not finished on this table` | an unfinished copy owns the table | finish it |
 | `retention failed: <message>` | a statement failed; `<message>` is the message of the first `error` row it wrote (`see part_log` when there is none) | read the `error` rows in `part_log` and fix the cause |
+
+The lock rows apply to real runs only. The in-progress check (`has not finished`) applies to dry runs too.
 
 ### drop_partition
 
@@ -307,7 +315,11 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 | message | cause | what to do |
 |---|---|---|
 | `a maintenance run or another manual call holds the lock partman.maintenance; try again later` | a real run (not a dry run) could not take `GET_LOCK('partman.maintenance')` within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
+| `another partition_data_proc or undo_partition_proc is running for this table` | a real run could not take the table lock `partman_data_<id>` | wait, or check for a dead session |
+| `partition_data_proc or undo_partition_proc has not finished on this table` | an unfinished copy owns the table | finish it |
 | `partman: <server message>` | the `REORGANIZE` failed after the retries | read the `error` row in `part_log` |
+
+The lock rows apply to real runs only. The in-progress check (`has not finished`) applies to dry runs too.
 
 ### partition_data_proc
 
@@ -385,6 +397,7 @@ is queued.
 | routine | message | cause | what to do |
 |---|---|---|---|
 | `partition_data_async` | `async job <id> is already pending or running for this table` | the table has a job that is not over | wait for it, or cancel it with `partition_data_async_cancel` |
+| `partition_data_async` | `undo_partition_proc has not finished on this table` | `undo_in_progress` is 1 for the table | run `undo_partition_proc` to the end first |
 | `partition_data_async` | `could not take the lock of the async queue; try again` | another call held `GET_LOCK('partman.async_queue')` for 5 seconds | try again |
 | `partition_data_async_cancel` | `no such async job: <id>` | no row with that id in `part_async_queue` | check the id |
 | `partition_data_async_cancel` | `async job <id> is already <status>` | the job is `done`, `failed` or `cancelled` | nothing to cancel; queue a new job if needed |

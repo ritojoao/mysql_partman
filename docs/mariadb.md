@@ -8,7 +8,7 @@ until 1.0.0: expect gaps on MariaDB that MySQL does not have (see "Known differe
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- every test file runs (169 files: 143 in `tests/*.sql` and 26 in `tests/shell/*.sh`) and 0 assertions fail. The same
+- every test file runs (173 files: 147 in `tests/*.sql` and 26 in `tests/shell/*.sh`) and 0 assertions fail. The same
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 

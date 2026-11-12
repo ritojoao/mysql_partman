@@ -1,6 +1,6 @@
 -- partition_data_async: the queue, the worker driven by partition_data_async_run, a run that stops early, cancel,
 -- a job that fails, a job left running by a dead worker, and the disabled event
-CALL tap.plan(59);
+CALL tap.plan(60);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -38,6 +38,9 @@ UPDATE partman.part_config SET partition_method = 'range_columns' WHERE table_sc
 UPDATE partman.part_config SET has_pmax = 0 WHERE table_schema = 't' AND table_name = 'o';
 CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', NULL)', '^partman: the table has no pmax partition', 'a table without pmax refused at enqueue');
 UPDATE partman.part_config SET has_pmax = 1 WHERE table_schema = 't' AND table_name = 'o';
+UPDATE partman.part_config SET undo_in_progress = 1 WHERE table_schema = 't' AND table_name = 'o';
+CALL tap.throws_ok('CALL partman.partition_data_async(''t.o'', NULL)', '^partman: undo_partition_proc has not finished on this table', 'a table with undo_in_progress refused at enqueue');
+UPDATE partman.part_config SET undo_in_progress = 0 WHERE table_schema = 't' AND table_name = 'o';
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_async_queue', '1', 'refused calls queued nothing');
 CALL tap.query_is('SELECT IS_FREE_LOCK(''partman.async_queue'')', '1', 'the enqueue lock is released after a refusal');
 
