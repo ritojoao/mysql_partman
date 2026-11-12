@@ -10,7 +10,7 @@ released when the session ends or on an error *(code)*.
 
 | Lock name | Taken by | Timeout | On timeout |
 |---|---|---|---|
-| `partman.maintenance` | `run_maintenance`, `run_maintenance_table` (through `_run_maintenance`); `run_maintenance_schema` waits 60 s | 0 s (60 s for one schema) | Skips: logs one `skip` row ("another maintenance run holds the lock") and returns without error. |
+| `partman.maintenance` | `run_maintenance`, `run_maintenance_table` (through `_run_maintenance`); `run_maintenance_schema` waits setting `schema_lock_wait` | 0 s (`schema_lock_wait`, 60 s by default, for one schema) | Skips: logs one `skip` row ("another maintenance run holds the lock") and returns without error. |
 | `partman.maintenance` | `partition_gap_fill` (real run; a dry run takes no lock) | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
 | `partman_data_<id>` (`<id>` is the `part_config.id`) | `partition_data_proc`, `undo_partition_proc` | 0 s | Raises an error ("another partition_data_proc or undo_partition_proc is running for this table"). |
 
@@ -57,8 +57,9 @@ The first takes `partman.maintenance` with a timeout of 0. The second does not w
 "another maintenance run holds the lock", and returns with no error *(code)*. Nothing is done twice. The
 `run_id` of a run is chosen under the lock, so two runs never share one. A manual call that you need to see
 finish must be repeated after the other run ends; check `partman.part_log` for the `skip` row.
-A run for one schema (`run_maintenance_schema`, the per-schema event) waits up to 60 s for the lock before it
-skips, so two schema events scheduled at the same minute both run, one after the other.
+A run for one schema (`run_maintenance_schema`, the per-schema event) waits up to setting `schema_lock_wait`
+seconds (60 by default) for the lock before it skips, so two schema events scheduled at the same minute both
+run, one after the other. Raise it when one schema's run takes longer than a minute; 0 makes it skip at once.
 
 ## Online schema change tools
 

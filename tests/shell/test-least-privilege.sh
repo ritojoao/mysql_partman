@@ -89,7 +89,7 @@ eq "the views are owned by the account" \
   "$(q "SELECT GROUP_CONCAT(DISTINCT DEFINER) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'partman'")" "$want_def"
 eq "the event is owned by the account" \
   "$(q "SELECT DEFINER FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman' AND EVENT_NAME = 'run_maintenance_event'")" "$want_def"
-eq "part_config is there with its defaults" "$(q "SELECT COUNT(*) FROM partman.part_settings")" "6"
+eq "part_config is there with its defaults" "$(q "SELECT COUNT(*) FROM partman.part_settings")" "7"
 
 # --- the application user ------------------------------------------------------------------------
 q "CREATE USER '$APP'@'$APP_HOST' IDENTIFIED BY '$APP_PW'; GRANT EXECUTE ON partman.* TO '$APP'@'$APP_HOST';

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Static check, no database: docs/mysql_partman.md names every public routine, part_config column,
 # part_log column, setting key, view and option key found in sql/, and documents no routine that is gone.
+# docs/testing.md names every test file in tests/ and tests/shell/.
 # Usage: test-docs-reference-complete.sh   (any argument is ignored)
 source "$(dirname "$0")/../lib.sh"
 
@@ -55,7 +56,7 @@ report() {
   if [[ $# -eq 0 ]]; then pass "$desc"; else fail "$desc" "missing: $*"; fi
 }
 
-tap_plan 8
+tap_plan 9
 
 # 1. Every public routine is documented.
 mapfile -t ROUTINES < <(routines)
@@ -120,5 +121,19 @@ bad=()
 (( ${#SETTINGS[@]} >= 5 )) || bad+=("settings=${#SETTINGS[@]}")
 (( ${#VIEWS[@]} >= 2 )) || bad+=("views=${#VIEWS[@]}")
 report "the extraction found routines, columns, settings and views" "${bad[@]}"
+
+# 9. docs/testing.md names every test file: by its name, or a family row such as `test-time-epoch-*.sql` with `-milliseconds`.
+TESTING_TEXT="$(tr -d '' < "$ROOT/docs/testing.md")"
+missing=()
+nfiles=0
+for f in "$MPM_TESTS_DIR"/test-*.sql "$MPM_TESTS_DIR"/shell/test-*.sh; do
+  nfiles=$((nfiles + 1))
+  b="${f##*/}"; ext="${b##*.}"; stem="${b%.*}"
+  [[ "$TESTING_TEXT" == *"$b"* ]] && continue
+  [[ "$TESTING_TEXT" == *"\`${stem%-*}-*.$ext\`"* && "$TESTING_TEXT" == *"\`-${stem##*-}\`"* ]] && continue
+  missing+=("$b")
+done
+(( nfiles >= 100 )) || missing+=("(only $nfiles test files found)")
+report "docs/testing.md names every test file ($nfiles)" "${missing[@]}"
 
 tap_finish

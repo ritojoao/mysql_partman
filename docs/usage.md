@@ -253,7 +253,8 @@ All per table, in `partman.part_config`:
 | `analyze_new_partition` | `NULL` | 1 or 0 overrides the `analyze` setting for this table |
 
 Global settings are in `partman.part_settings`: `maintenance_wait`, `analyze` (`off`),
-`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything), `default_premake` and `test_hooks` (`off`; tests only, see [testing.md](testing.md)).
+`skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything), `default_premake`, `test_hooks` (`off`; tests only, see [testing.md](testing.md)) and `schema_lock_wait` (60 s that
+`run_maintenance_schema` waits for another run before it skips; 0 skips at once).
 
 ### Monitoring
 

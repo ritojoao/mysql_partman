@@ -10,5 +10,6 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('skip_read_only',     'on',  'on = maintenance does nothing while the server is read only'),
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
   ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given'),
-  ('test_hooks',         'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only');
+  ('test_hooks',         'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only'),
+  ('schema_lock_wait',   '60',  'seconds run_maintenance_schema waits for another maintenance run before it skips');
 

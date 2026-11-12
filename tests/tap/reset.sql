@@ -17,4 +17,5 @@ INSERT INTO partman.part_settings (name, value) VALUES
   ('skip_read_only', 'on'),
   ('log_retention_days', '90'),
   ('default_premake', '4'),
-  ('test_hooks', 'on');
+  ('test_hooks', 'on'),
+  ('schema_lock_wait', '60');

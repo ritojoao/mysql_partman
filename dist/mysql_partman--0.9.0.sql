@@ -134,7 +134,8 @@ INSERT IGNORE INTO part_settings (name, value, description) VALUES
   ('skip_read_only',     'on',  'on = maintenance does nothing while the server is read only'),
   ('log_retention_days', '90',  'part_log rows older than this are purged'),
   ('default_premake',    '4',   'premake used by create_parent and create_partition when none is given'),
-  ('test_hooks',         'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only');
+  ('test_hooks',         'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only'),
+  ('schema_lock_wait',   '60',  'seconds run_maintenance_schema waits for another maintenance run before it skips');
 
 CREATE TABLE IF NOT EXISTS part_async_queue (
   id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -3749,7 +3750,8 @@ DELIMITER $$
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
 -- returns no rows). A run for all schemas or one table does not wait for the lock; a run for one schema (the
--- per-schema event) waits up to 60 s first, so one schema's event is not skipped because another one runs.
+-- per-schema event) waits up to setting schema_lock_wait seconds first (60 by default; 0 = skip at once, a value
+-- that is not a number or is missing = 60), so one schema's event is not skipped because another one runs.
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
@@ -3768,6 +3770,7 @@ proc: BEGIN
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE v_role VARCHAR(16) DEFAULT NULL;
   DECLARE v_skip VARCHAR(255) DEFAULT NULL;
+  DECLARE v_lock_wait INT DEFAULT 0;
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
@@ -3831,7 +3834,10 @@ proc: BEGIN
     LEAVE proc;
   END IF;
 
-  IF COALESCE(GET_LOCK('partman.maintenance', IF(p_schema IS NULL, 0, 60)), 0) <> 1 THEN
+  IF p_schema IS NOT NULL THEN
+    SET v_lock_wait = IF(_setting('schema_lock_wait') REGEXP '^[0-9]{1,6}$', CAST(_setting('schema_lock_wait') AS UNSIGNED), 60);
+  END IF;
+  IF COALESCE(GET_LOCK('partman.maintenance', v_lock_wait), 0) <> 1 THEN
     CALL _log(NULL, 'maintenance', 'skip', NULL, 'another maintenance run holds the lock');
   ELSE
     SET v_locked = TRUE;

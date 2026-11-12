@@ -96,6 +96,7 @@ reason`. The plan counts are the same on MySQL and MariaDB.
 | `tests/test-time-retention-schema.sql` | 1 assertion | the error number of CREATE TABLE in an unknown schema is not measured on MariaDB |
 | `tests/shell/test-read-only.sh` | 4 assertions | no `super_read_only` variable |
 | `tests/shell/test-view-privileges.sh` | 4 assertions | `information_schema.PARTITIONS` is not filtered by the caller's privileges |
+| `tests/shell/test-dry-run-commands.sh` | 3 assertions (the `spirit` command line) | the Spirit tool needs MySQL 8.0 or later |
 | `tests/shell/test-least-privilege.sh` | 2 assertions (the long-transaction pre-check) | the `mdl` instrument is off by default |
 | `tests/shell/test-long-trx.sh` | the file, when `performance_schema` or the `mdl` instrument is off (the check is on the instrument, not on the server) | the pre-check needs the instrument |
 | `tests/shell/test-upgrade.sh`, `test-upgrade-functional.sh`, `test-upgrade-script.sh` | the whole plan of each | the released fixtures are MySQL dumps and cannot load on MariaDB |

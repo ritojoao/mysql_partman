@@ -59,11 +59,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 152
+tap_plan 154
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 152; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 154; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -245,11 +245,13 @@ eq "update 0.8.0--0.9.0 created the check constraint ck_part_throttle_id" "$(q "
 eq "update 0.8.0--0.9.0 left: part_async_queue is empty" "$(q "SELECT COUNT(*) FROM partman.part_async_queue")" "0"
 eq "update 0.8.0--0.9.0 left: part_throttle is empty, as in a fresh install" "$(q "SELECT COUNT(*) FROM partman.part_throttle")" "0"
 eq "update 0.8.0--0.9.0 left: part_settings has test_hooks off, as in a fresh install" "$(q "SELECT COALESCE((SELECT value FROM partman.part_settings WHERE name = 'test_hooks'), 'missing')")" "off"
+eq "update 0.8.0--0.9.0 left: part_settings has schema_lock_wait 60, as in a fresh install" "$(q "SELECT COALESCE((SELECT value FROM partman.part_settings WHERE name = 'schema_lock_wait'), 'missing')")" "60"
 out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.8.0" || fail "$VERSION installs over 0.8.0" "$out"
 eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
 eq "$VERSION over 0.8.0: part_async_queue is empty" "$(q "SELECT COUNT(*) FROM partman.part_async_queue")" "0"
 eq "$VERSION over 0.8.0: part_throttle is empty, as in a fresh install" "$(q "SELECT COUNT(*) FROM partman.part_throttle")" "0"
 eq "$VERSION over 0.8.0: part_settings has test_hooks off, as in a fresh install" "$(q "SELECT COALESCE((SELECT value FROM partman.part_settings WHERE name = 'test_hooks'), 'missing')")" "off"
+eq "$VERSION over 0.8.0: part_settings has schema_lock_wait 60, as in a fresh install" "$(q "SELECT COALESCE((SELECT value FROM partman.part_settings WHERE name = 'schema_lock_wait'), 'missing')")" "60"
 eq "config row survived unchanged" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg080"
 eq "status view works on $VERSION" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
 do_sql "run_maintenance on $VERSION" "CALL partman.run_maintenance()"

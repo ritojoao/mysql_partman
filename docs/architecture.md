@@ -111,6 +111,7 @@ Global key/value defaults, the counterpart of the `pg_partman_bgw.*` GUCs.
 | `log_retention_days` | `90` | `part_log` rows older than this are purged by maintenance |
 | `default_premake` | `4` | used when `premake` is NULL at creation |
 | `test_hooks` | `off` | `on` = `_load_check` honours the `@partman_test_*` session variables (tests only); read by `_test_hooks_on()` |
+| `schema_lock_wait` | `60` | seconds `run_maintenance_schema` waits for another run's lock before it logs `skip`; `0` = skip at once |
 
 The event interval is changed with `ALTER EVENT partman.run_maintenance_event ON SCHEDULE ...`.
 

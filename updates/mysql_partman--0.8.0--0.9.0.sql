@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS part_throttle (
 
 -- The setting that gates the test hooks (same row as sql/tables/part_settings.sql); off unless an administrator turns it on.
 INSERT IGNORE INTO part_settings (name, value, description) VALUES
-  ('test_hooks', 'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only');
+  ('test_hooks', 'off', 'on = the test hooks (session variables partman_test_*) are honoured; for the test suite only'),
+  ('schema_lock_wait', '60', 'seconds run_maintenance_schema waits for another maintenance run before it skips');
 
 -- Last step, and the one the guard looks at. The status view looks up part_log by config_id (latest run_id, and rows of
 -- one status in the last 24 hours); no index began with config_id, so each lookup read the whole table. One index
