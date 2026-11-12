@@ -50,7 +50,9 @@ For an image whose name starts with `mariadb`, `tests/run.sh` exports `MPM_CLIEN
    run, maintenance goes on as if no long transaction were found. To use the check on MariaDB, enable the
    instrument, for example
    `UPDATE performance_schema.setup_instruments SET ENABLED = 'YES' WHERE NAME = 'wait/lock/metadata/sql/mdl'`.
-   mysql_partman does not enable the instrument itself.
+   mysql_partman does not enable the instrument itself. The test containers start MariaDB with
+   `--performance-schema-instrument='wait/lock/metadata/sql/mdl=ON'`, so the pre-check is tested there; the two
+   tests skip only when the instrument is off.
 3. **Generated column as the control column.** MariaDB refuses a primary key that includes a generated column
    ("Primary key cannot be defined upon a generated column"), and partitioning needs the control column in every
    unique key. A table whose primary key has to include a generated control column cannot be partitioned on MariaDB,
@@ -97,8 +99,8 @@ reason`. The plan counts are the same on MySQL and MariaDB.
 | `tests/shell/test-read-only.sh` | 4 assertions | no `super_read_only` variable |
 | `tests/shell/test-view-privileges.sh` | 4 assertions | `information_schema.PARTITIONS` is not filtered by the caller's privileges |
 | `tests/shell/test-dry-run-commands.sh` | 3 assertions (the `spirit` command line) | the Spirit tool needs MySQL 8.0 or later |
-| `tests/shell/test-least-privilege.sh` | 2 assertions (the long-transaction pre-check) | the `mdl` instrument is off by default |
-| `tests/shell/test-long-trx.sh` | the file, when `performance_schema` or the `mdl` instrument is off (the check is on the instrument, not on the server) | the pre-check needs the instrument |
+| `tests/shell/test-least-privilege.sh` | 2 assertions (the long-transaction pre-check), only when `performance_schema` or the `mdl` instrument is off | the pre-check needs the instrument; the test containers enable it |
+| `tests/shell/test-long-trx.sh` | the file, only when `performance_schema` or the `mdl` instrument is off (the check is on the instrument, not on the server) | the pre-check needs the instrument; the test containers enable it |
 | `tests/shell/test-upgrade.sh`, `test-upgrade-functional.sh`, `test-upgrade-script.sh` | the whole plan of each | the released fixtures are MySQL dumps and cannot load on MariaDB |
 
 `tests/shell/test-lock-retry.sh` is not skipped; it uses a wider time window on MariaDB (see "Known differences").
@@ -107,7 +109,8 @@ reason`. The plan counts are the same on MySQL and MariaDB.
 
 `_server_flavor()` exists (`sql/functions/_server_flavor.sql`). It returns `'mariadb'` when `VERSION()` contains
 `MariaDB` and `'mysql'` otherwise. `_server_version()` (`sql/functions/_server_version.sql`) returns the server version
-as an integer: 8.0.39 gives 80039, 11.4.2-MariaDB gives 110402.
+as an integer: 8.0.39 gives 80039, 11.4.2-MariaDB gives 110402. A leading `5.5.5-` (the MariaDB replication prefix, as
+in `5.5.5-10.11.6-MariaDB`) is removed first, so that gives 101106.
 
 The install refuses to run on an unsupported server: `_guard()` in `sql/guards.sql` reads `VERSION()` inline and fails
 with `partman: requires MySQL 8.0+ or MariaDB 10.11+` on MariaDB below 10.11 and on MySQL below 8.0. It cannot call

@@ -1,5 +1,5 @@
--- mysql_partman 0.8.0 -> 0.9.0: three comment changes, two new columns, two new tables, two new settings and one new
--- index. Apply once, then install dist/mysql_partman--0.9.0.sql.
+-- mysql_partman 0.8.0 -> 0.9.0: three column comment changes, two new columns, two new tables, two new settings,
+-- three settings descriptions reworded, one new index. Apply once, then install dist/mysql_partman--0.9.0.sql.
 --   mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
 -- Version 0.9.0 makes the install file and the test suite portable to MariaDB. part_config gains
 -- time_encoder and time_decoder (custom time encoder, partition method range_columns_custom), after datetime_string
@@ -10,9 +10,11 @@
 -- (see below). The new
 -- table part_async_queue holds the jobs of partition_data_async, the new table part_throttle holds the external
 -- throttle flag, the new setting test_hooks (off) gates the test hooks, and the new setting schema_lock_wait (60) is the number of
--- seconds run_maintenance_schema waits before it skips;
+-- seconds run_maintenance_schema waits before it skips. Three UPDATE statements reword the descriptions of the
+-- settings analyze, maintenance_wait and default_premake (the values stay);
 -- the routines come with the install file.
--- The guard below refuses a second run, with 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh
+-- The guard below first refuses a server older than MySQL 8.0 or MariaDB 10.11, with the message of sql/guards.sql
+-- (before MySQL 8.0.16 the CHECK constraint of part_throttle would be ignored). Then it refuses a second run, with 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh
 -- looks for that name). It looks at the index, which is the last step: a run that stopped before it can be repeated,
 -- because every earlier step (ADD COLUMN only when missing, MODIFY with the full column definition, CREATE TABLE IF
 -- NOT EXISTS, INSERT IGNORE) is
@@ -26,6 +28,20 @@ DELIMITER $$
 
 CREATE PROCEDURE _guard()
 BEGIN
+  DECLARE v_ver VARCHAR(100);
+  DECLARE v_major INT;
+  DECLARE v_minor INT;
+  SET v_ver = VERSION();
+  IF v_ver LIKE '5.5.5-%' THEN
+    SET v_ver = SUBSTRING(v_ver, 7);
+  END IF;
+  SET v_major = CAST(SUBSTRING_INDEX(v_ver, '.', 1) AS UNSIGNED);
+  SET v_minor = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(v_ver, '.', 2), '.', -1) AS UNSIGNED);
+  IF (VERSION() LIKE '%MariaDB%' AND (v_major < 10 OR (v_major = 10 AND v_minor < 11)))
+     OR (VERSION() NOT LIKE '%MariaDB%' AND v_major < 8) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: requires MySQL 8.0+ or MariaDB 10.11+';
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.STATISTICS
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log'
                 AND INDEX_NAME = 'ix_config_run') THEN

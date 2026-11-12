@@ -60,28 +60,32 @@ proc: BEGIN
 
   -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE); without pmax (has_pmax = 0): ..., <last>
   -- With subpartitions information_schema has one row per subpartition: the filter keeps one row per partition.
-  SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
-  SET v_last_name = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1);
-  SET v_last_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1);
-  SET v_prev_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1 OFFSET 1);
+  -- One read of information_schema for the whole layout: the rows go into a small session table, and the
+  -- count, the last and the previous partition and the list_columns maximum come from that table. Each
+  -- query on information_schema is a separate materialization that goes to the storage engine.
+  DROP TEMPORARY TABLE IF EXISTS _partition_layout;
+  CREATE TEMPORARY TABLE _partition_layout (
+    pos  INT NOT NULL PRIMARY KEY,
+    name VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
+    descr TEXT NULL
+  );
+  INSERT INTO _partition_layout (pos, name, descr)
+  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
+    FROM information_schema.PARTITIONS
+   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+  SET v_nparts = (SELECT COUNT(*) FROM _partition_layout);
+  SET v_last_name = (SELECT name FROM _partition_layout ORDER BY pos DESC LIMIT 1);
+  SET v_last_desc = (SELECT descr FROM _partition_layout ORDER BY pos DESC LIMIT 1);
+  SET v_prev_desc = (SELECT descr FROM _partition_layout ORDER BY pos DESC LIMIT 1 OFFSET 1);
   IF NOT v_haspmax THEN
     -- the last partition holds the highest bound; a LIST layout is read by value, not by position
+    -- (the table holds only this table's rows, so the CAST needs no guard here)
     SET v_prev_desc = IF(v_pm = 'list_columns',
-                         (SELECT CAST(MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                                               THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS CHAR)
-                            FROM information_schema.PARTITIONS
-                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                             AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)),
+                         (SELECT CAST(MAX(CAST(descr AS SIGNED)) AS CHAR) FROM _partition_layout),
                          v_last_desc);
   END IF;
+  DROP TEMPORARY TABLE _partition_layout;
   IF (v_haspmax AND (v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE'))
      OR (NOT v_haspmax AND (v_nparts < 1 OR v_last_desc = 'MAXVALUE')) THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
@@ -152,7 +156,7 @@ proc: BEGIN
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
     -- the last bound before pmax (the last partition without pmax), from the decoded bounds
-    CALL _decode_bounds(p_id);
+    CALL _decode_bounds(p_id, 0);
     SET v_t_last = (SELECT upper_t FROM _partition_decoded WHERE pos = v_nparts - IF(v_haspmax, 1, 0));
     IF v_infinite THEN
       SET v_t_ref = _time_now(v_pm);
@@ -265,7 +269,7 @@ proc: BEGIN
     IF v_ptype = 'time' THEN
       IF v_t_ref IS NOT NULL THEN
         -- premake changed the layout: decode again
-        CALL _decode_bounds(p_id);
+        CALL _decode_bounds(p_id, 0);
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN

@@ -176,13 +176,13 @@ CALL tap.query_is('SELECT premade IS NULL FROM partman.status WHERE table_schema
 
 -- _decode_bounds decodes through the function
 SET @tcus_id = (SELECT id FROM partman.part_config WHERE table_schema = 'tcus' AND table_name = 't_snow');
-CALL partman._decode_bounds(@tcus_id);
+CALL partman._decode_bounds(@tcus_id, 1);
 CALL tap.query_is('SELECT upper_t FROM partman._partition_decoded WHERE pos = 1',
                   '2026-11-11 00:00:00', '_decode_bounds: first instant');
 CALL tap.query_is('SELECT COUNT(*) FROM partman._partition_decoded WHERE name = ''pmax'' AND upper_t IS NULL',
                   '1', '_decode_bounds: pmax has a NULL instant');
 SET @tcus_id = (SELECT id FROM partman.part_config WHERE table_schema = 'tcus' AND table_name = 't_b36');
-CALL partman._decode_bounds(@tcus_id);
+CALL partman._decode_bounds(@tcus_id, 1);
 CALL tap.query_is('SELECT upper_t FROM partman._partition_decoded WHERE pos = 1',
                   '2026-11-11 00:00:00', '_decode_bounds: first instant of a text table');
 CALL tap.partition_rows_is('tcus', 't_b36', 'p20261111', 1, 'base 36 text: the row sits in its partition');

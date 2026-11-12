@@ -17,20 +17,22 @@
 #
 # Assertion plan (T = managed tables, n = update scripts to apply, the dist file not counted):
 #   version  T  n  count
-#   0.2.0    2  7  25
-#   0.3.0    2  6  24
-#   0.4.0    2  5  23
-#   0.5.0    4  4  32
-#   0.6.0    4  3  31
-#   0.7.0    4  2  30
-#   0.8.0    4  1  29
-#   fresh install at the end: 1        total 195
+#   0.2.0    2  7  28
+#   0.3.0    2  6  27
+#   0.4.0    2  5  26
+#   0.5.0    4  4  35
+#   0.6.0    4  3  34
+#   0.7.0    4  2  33
+#   0.8.0    4  1  32
+#   fresh install at the end: 1        total 216
 # The per version count: fixture 1 + create calls T + pre-upgrade maintenance 1 + n updates + dist 1 +
-# version 1 + upgraded maintenance 1 + 3 per table (config row, interval and premake, partitions view) +
-# newest partition 1 + retention 1 + row counts (T - 1) + part_log ok 1 + part_log no errors 1.
-#   T=2: 1+2+1+n+1+1+1 + 6 + 2 + 1 + 2 = 18 + n;  T=4: 1+4+1+n+1+1+1 + 12 + 2 + 3 + 2 = 28 + n
-#   0.2.0: n=7 -> 25, 0.3.0: n=6 -> 24, 0.4.0: n=5 -> 23, 0.5.0: n=4 -> 32, 0.6.0: n=3 -> 31, 0.7.0: n=2 -> 30, 0.8.0: n=1 -> 29;
-#   sum 194, +1 = 195
+# version 1 + upgraded maintenance 1 + 3 for the 0.9.0 objects (settings test_hooks and schema_lock_wait,
+# throttle_set and throttle_clear, columns time_encoder and time_decoder NULL) + 3 per table (config row,
+# interval and premake, partitions view) + newest partition 1 + retention 1 + row counts (T - 1) +
+# part_log ok 1 + part_log no errors 1.
+#   T=2: 1+2+1+n+1+1+1 + 3 + 6 + 2 + 1 + 2 = 21 + n;  T=4: 1+4+1+n+1+1+1 + 3 + 12 + 2 + 3 + 2 = 31 + n
+#   0.2.0: n=7 -> 28, 0.3.0: n=6 -> 27, 0.4.0: n=5 -> 26, 0.5.0: n=4 -> 35, 0.6.0: n=3 -> 34, 0.7.0: n=2 -> 33, 0.8.0: n=1 -> 32;
+#   sum 215, +1 = 216
 C="${1:?usage: test-upgrade-functional.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
 
@@ -137,6 +139,14 @@ run_version() {
   do_sql "$v: maintenance after the upgrade, ten days later" "$T1 CALL partman.run_maintenance()"
   ok_after=$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'ok'")
 
+  # The objects of the 0.8.0--0.9.0 update, on every upgraded layout.
+  eq "$v: settings test_hooks and schema_lock_wait" "$(q "SELECT GROUP_CONCAT(CONCAT(name, '=', value) ORDER BY name SEPARATOR ',') FROM partman.part_settings WHERE name IN ('test_hooks', 'schema_lock_wait')")" "schema_lock_wait=60,test_hooks=off"
+  q "CALL partman.throttle_set('upgrade check', NULL)"
+  n_before=$(q "SELECT COUNT(*) FROM partman.part_throttle")
+  q "CALL partman.throttle_clear()"
+  eq "$v: throttle_set then throttle_clear use part_throttle" "$n_before/$(q "SELECT COUNT(*) FROM partman.part_throttle")" "1/0"
+  eq "$v: time_encoder and time_decoder exist and are NULL" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME IN ('time_encoder', 'time_decoder')), '/', (SELECT COUNT(*) FROM partman.part_config WHERE time_encoder IS NOT NULL OR time_decoder IS NOT NULL))")" "2/0"
+
   check_table "$v" t_time "" "$cfg_time"
   check_table "$v" t_id "" "$cfg_id"
   eq "$v t_time: newest partition is p20261124" "$(q "SELECT PARTITION_NAME FROM information_schema.PARTITIONS
@@ -155,11 +165,11 @@ run_version() {
   eq "$v: no error rows in part_log" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 }
 
-tap_plan 195
+tap_plan 216
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 195; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 216; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi

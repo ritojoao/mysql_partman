@@ -152,8 +152,10 @@ eq "drop_partition_time archived the five expired partitions" \
 # --- the long-transaction pre-check needs PROCESS and two performance_schema tables ---------------
 ps_on=$(q "SELECT @@performance_schema")
 q "UPDATE partman.part_config SET long_trx_threshold = 2, lock_wait_timeout = 1, lock_retries = 0 WHERE table_name = 'ev'"
-# MariaDB ships the wait/lock/metadata/sql/mdl instrument disabled, so the pre-check stays silent there.
-if is_mariadb; then ps_on=0; ps_why="mariadb: the mdl instrument is off by default"; else ps_why="performance_schema is off"; fi
+# The pre-check needs the wait/lock/metadata/sql/mdl instrument (MariaDB ships it off; tests/run.sh turns it on).
+mdl_on=$(q "SELECT COALESCE(MAX(ENABLED), 'NO') FROM performance_schema.setup_instruments WHERE NAME = 'wait/lock/metadata/sql/mdl'" 2>/dev/null)
+if [[ "$ps_on" == "1" && "$mdl_on" != "YES" ]]; then ps_on=0; fi
+ps_why="performance_schema is off or the mdl instrument is off"
 if [[ "$ps_on" == "1" ]]; then
   q "BEGIN; SELECT COUNT(*) FROM t.ev; DO SLEEP(14); COMMIT;" >/dev/null 2>&1 &
   holder=$!

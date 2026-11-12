@@ -58,7 +58,7 @@ mysql -u root -p < updates/mysql_partman--0.4.0--0.5.0.sql
 mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
 mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql    # no table changes
-mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # three column comments, part_config.time_encoder and time_decoder, part_async_queue, part_throttle, setting test_hooks, index ix_config_run; refuses a second run
+mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # refuses an unsupported server; three column comments, part_config.time_encoder and time_decoder, part_async_queue, part_throttle, settings test_hooks and schema_lock_wait, three setting descriptions, index ix_config_run; refuses a second run
 mysql -u root -p < dist/mysql_partman--0.9.0.sql
 ```
 
@@ -75,9 +75,11 @@ partman: part_config has an older layout; apply updates/mysql_partman--X--Y.sql 
 It means a table change from that release step was skipped. Nothing was changed by the failed load. Apply the
 named update script (or run `bin/upgrade.sh`, which applies them all in order) and load the dist file again.
 
+The 0.8.0 to 0.9.0 update script also refuses a server older than MySQL 8.0 or MariaDB 10.11 with `partman: requires MySQL 8.0+ or MariaDB 10.11+`, the same message as the dist file, before it changes anything.
+
 ## What the updates touch
 
-Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue` and `partman.part_throttle` and add the setting `test_hooks` to `partman.part_settings`. They never alter a managed table or
+Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue` and `partman.part_throttle` and add the settings `test_hooks` and `schema_lock_wait` to `partman.part_settings` (and reword three setting descriptions). They never alter a managed table or
 its partitions. Existing `part_config` rows keep their values and get defaults in new columns.
 
 ## Pausing the event

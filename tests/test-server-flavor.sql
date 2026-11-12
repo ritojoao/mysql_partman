@@ -1,11 +1,25 @@
 -- _server_flavor and _server_version; _bounds leaves information_schema_stats_expiry as the caller had it
 -- (MySQL; on MariaDB the variable does not exist and the check passes without looking).
-CALL tap.plan(5);
+CALL tap.plan(7);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CALL tap.query_is('SELECT partman._server_flavor()', IF(VERSION() LIKE '%MariaDB%', 'mariadb', 'mysql'), 'flavor matches VERSION()');
 CALL tap.ok(partman._server_version() >= 80000 OR partman._server_flavor() = 'mariadb', 'MySQL is 8.0 or newer');
 CALL tap.ok(partman._server_version() DIV 10000 = CAST(SUBSTRING_INDEX(VERSION(), '.', 1) AS UNSIGNED), 'major version');
+
+-- The parsing rule on literals (the function takes no argument): a leading 5.5.5- is removed first.
+SET @tsf_p = '^[0-9]+([.][0-9]+)*';
+SET @tsf_raw = '5.5.5-10.11.6-MariaDB';
+SET @tsf_s = CONCAT(REGEXP_SUBSTR(REGEXP_REPLACE(@tsf_raw, '^5[.]5[.]5-', ''), @tsf_p), '.0.0');
+CALL tap.ok(CAST(SUBSTRING_INDEX(@tsf_s, '.', 1) AS UNSIGNED) * 10000
+          + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(@tsf_s, '.', 2), '.', -1) AS UNSIGNED) * 100
+          + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(@tsf_s, '.', 3), '.', -1) AS UNSIGNED) = 101106, '5.5.5- prefix is removed: 101106');
+SET @tsf_raw = '8.0.39';
+SET @tsf_s = CONCAT(REGEXP_SUBSTR(REGEXP_REPLACE(@tsf_raw, '^5[.]5[.]5-', ''), @tsf_p), '.0.0');
+CALL tap.ok(CAST(SUBSTRING_INDEX(@tsf_s, '.', 1) AS UNSIGNED) * 10000
+          + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(@tsf_s, '.', 2), '.', -1) AS UNSIGNED) * 100
+          + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(@tsf_s, '.', 3), '.', -1) AS UNSIGNED) = 80039, 'plain version unchanged: 80039');
+
 
 DROP DATABASE IF EXISTS tsf;
 CREATE DATABASE tsf;

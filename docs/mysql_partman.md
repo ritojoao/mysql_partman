@@ -98,7 +98,7 @@ Running more often is harmless; a run with nothing to do executes no DDL.
 *Since 0.1.0.*
 
 ```sql
-CALL partman.create_parent(p_table, p_control, p_type, p_interval, p_premake);
+CALL partman.create_parent(p_table, p_column, p_type, p_interval, p_premake);
 ```
 
 The short form. Registers a table and creates its first partitions.
@@ -106,7 +106,7 @@ The short form. Registers a table and creates its first partitions.
 | argument | meaning |
 |---|---|
 | `p_table` | `'schema.table'` |
-| `p_control` | partitioning column |
+| `p_column` | partitioning column |
 | `p_type` | `'time'` or `'id'` |
 | `p_interval` | see Conventions |
 | `p_premake` | partitions to keep ahead of the current one; NULL = setting `default_premake` (4) |
@@ -830,7 +830,7 @@ management elsewhere, for example on a restored copy:
 | kind | statement |
 |---|---|
 | `partition_by` | the bare ``PARTITION BY RANGE COLUMNS(`col`) (PARTITION `p` VALUES LESS THAN (...), ..., PARTITION `pmax` VALUES LESS THAN (MAXVALUE))`` clause with the bounds as stored (`RANGE (<expression>)` for `TIMESTAMP`, `TO_DAYS`, `TO_SECONDS` and `YEAR` tables, `LIST COLUMNS(`col`) ... VALUES IN (n)` for a LIST table); append it to the `CREATE TABLE`, or use it with `ALTER TABLE`, `gh-ost --alter` or `pt-online-schema-change --alter` |
-| `create_partition` | `CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');` with `premake` (at least 1, as `create_partition` requires), `automatic_maintenance`, `infinite_time_partitions`, `retention_keep_table` and `retention_keep_index` always, and `offset_id` (id), `date_trunc_interval`, `epoch`, `text_format`, `pmax` (only `false`), `list`, `uuid`, `retention`, `retention_schema`, `maintenance_order`, `partition_data_directory` and `datetime_string` when they are set. No `start_partition`: run it on a table that already carries the `PARTITION BY` clause |
+| `create_partition` | `CALL partman.create_partition('schema.table', 'col', 'interval', '{options}');` with `premake` (at least 1, as `create_partition` requires), `automatic_maintenance`, `infinite_time_partitions`, `retention_keep_table` and `retention_keep_index` always, and `offset_id` (id), `date_trunc_interval`, `epoch`, `text_format`, `pmax` (only `false`), `list`, `uuid`, `retention`, `retention_schema`, `maintenance_order`, `partition_data_directory`, `datetime_string`, and `time_encoder` and `time_decoder` (*since 0.9.0*, `range_columns_custom` tables) when they are set. No `start_partition`: run it on a table that already carries the `PARTITION BY` clause. The subpartition layout comes from the table's `PARTITION BY` clause and has no option |
 | `update_config` | `UPDATE partman.part_config SET ... WHERE table_schema = ... AND table_name = ...;` for the columns `create_partition` has no option for: `pmax_repair_max_rows`, `max_partitions_per_run`, `lock_wait_timeout`, `lock_retries`, `lock_retry_sleep`, `long_trx_threshold`, `analyze_new_partition`, and `time_zone` for a `TIMESTAMP` table |
 
 Raises `partman: not managed: <table>`, or `partman: table has no partitions: <table>`

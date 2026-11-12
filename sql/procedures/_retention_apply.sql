@@ -46,22 +46,25 @@ BEGIN
     SET SESSION group_concat_max_len = 16777216;
   END IF;
   CALL _parse_interval(v_ptype, v_retention, v_rn, v_runit);
-  -- one row per partition: with subpartitions information_schema has one per subpartition
-  SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
-  -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
-  SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
     SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
-    -- bounds decoded once into _partition_decoded; pmax has a NULL upper_t and is never expired
-    CALL _decode_bounds(p_id);
+    -- bounds decoded once into _partition_decoded (no statistics: p_stats = 0); pmax has a NULL upper_t and is
+    -- never expired. The partition count comes from that same read, one row per partition.
+    CALL _decode_bounds(p_id, 0);
+    SET v_nparts = (SELECT COUNT(*) FROM _partition_decoded);
+    -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
+    SET v_last = v_nparts - IF(v_haspmax, 2, 1);
     SELECT GROUP_CONCAT(HEX(name) ORDER BY pos),
            GROUP_CONCAT(_qi(name) ORDER BY pos SEPARATOR ', ')
       INTO v_drop, v_dropq
       FROM _partition_decoded
      WHERE pos <= v_last AND upper_t <= v_t_cut;
   ELSEIF v_i_max IS NOT NULL THEN
+    -- one row per partition: with subpartitions information_schema has one per subpartition
+    SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
+    SET v_last = v_nparts - IF(v_haspmax, 2, 1);
     SET v_i_cut = v_i_max - v_rn;
     SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
            GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')

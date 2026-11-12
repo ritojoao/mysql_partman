@@ -33,7 +33,7 @@ for image in "${IMAGES[@]}"; do
   case "$image" in
     mariadb*|*/mariadb*)
       FLAVOR=mariadb; export MPM_CLIENT=mariadb MYSQLDUMP=mariadb-dump
-      ENV_ARGS=(-e MARIADB_ROOT_PASSWORD="$PW"); SRV_ARGS=(--event-scheduler=ON) ;;
+      ENV_ARGS=(-e MARIADB_ROOT_PASSWORD="$PW"); SRV_ARGS=(--event-scheduler=ON --performance-schema-instrument='wait/lock/metadata/sql/mdl=ON') ;;
     *)
       FLAVOR=mysql; export MPM_CLIENT=mysql; unset MYSQLDUMP
       ENV_ARGS=(-e MYSQL_ROOT_PASSWORD="$PW"); SRV_ARGS=() ;;

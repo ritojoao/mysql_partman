@@ -81,7 +81,7 @@ BEGIN
   END IF;
   -- bounds and statistics come from _decode_bounds (one read of information_schema, after the expiry is off);
   -- this procedure adds the neighbouring bounds and the current partition
-  CALL _decode_bounds(p_id);
+  CALL _decode_bounds(p_id, 1);
   IF v_ptype = 'time' THEN
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,

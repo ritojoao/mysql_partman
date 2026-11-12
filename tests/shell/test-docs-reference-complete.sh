@@ -56,7 +56,7 @@ report() {
   if [[ $# -eq 0 ]]; then pass "$desc"; else fail "$desc" "missing: $*"; fi
 }
 
-tap_plan 9
+tap_plan 11
 
 # 1. Every public routine is documented.
 mapfile -t ROUTINES < <(routines)
@@ -135,5 +135,38 @@ for f in "$MPM_TESTS_DIR"/test-*.sql "$MPM_TESTS_DIR"/shell/test-*.sh; do
 done
 (( nfiles >= 100 )) || missing+=("(only $nfiles test files found)")
 report "docs/testing.md names every test file ($nfiles)" "${missing[@]}"
+
+# 10. The 0.8.0--0.9.0 update script carries the same server version message as sql/guards.sql.
+MSG='requires MySQL 8.0+ or MariaDB 10.11+'
+report "the 0.8.0--0.9.0 update script has the server version guard of guards.sql" \
+  $(grep -q "$MSG" "$SQL_DIR/guards.sql" || echo "guards.sql") \
+  $(grep -q "$MSG" "$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql" || echo "update-script")
+
+# 11. The parameter names in the CALL partman.x(p_a, p_b) lines of the doc match the IN/OUT/INOUT parameters
+# declared in the CREATE PROCEDURE header of sql/procedures/x.sql, in order. Calls with literals are skipped.
+declared_params() {
+  tr -d '' < "$SQL_DIR/procedures/$1.sql" | grep -vE '^[[:space:]]*--' | awk '
+    started == 0 && /CREATE[[:space:]]+(DEFINER[[:space:]]*=[^[:space:]]+[[:space:]]+)?PROCEDURE/ { started = 1; sub(/^.*PROCEDURE[[:space:]]+[`A-Za-z0-9_]+/, "") }
+    started == 1 {
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (c == "(") depth++
+        else if (c == ")") { depth--; if (depth == 0) { print substr($0, 1, i); exit } }
+      }
+      print
+    }' | grep -oE '(IN|OUT|INOUT)[[:space:]]+p_[a-z_]+' | awk '{print $2}' | paste -sd, -
+}
+missing=()
+ncalls=0
+while IFS= read -r line; do
+  name="${line#CALL partman.}"; name="${name%%(*}"
+  args="${line#*(}"; args="${args%);}"; args="${args// /}"
+  ncalls=$((ncalls + 1))
+  [[ -f "$SQL_DIR/procedures/$name.sql" ]] || { missing+=("$name (no sql/procedures/$name.sql)"); continue; }
+  decl="$(declared_params "$name")"
+  [[ "$args" == "$decl" ]] || missing+=("$name (doc: $args, declared: $decl)")
+done < <(grep -E '^CALL partman\.[a-z_]+\(((p_[a-z_]+(, *)?)+)\);' <<< "$DOC_TEXT" | sed -E 's/\);.*/);/')
+(( ncalls >= 10 )) || missing+=("(only $ncalls CALL lines found)")
+report "doc CALL signatures ($ncalls) use the declared parameter names" "${missing[@]}"
 
 tap_finish

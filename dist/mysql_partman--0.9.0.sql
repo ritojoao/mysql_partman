@@ -444,12 +444,13 @@ DROP FUNCTION IF EXISTS _server_version;
 DELIMITER $$
 
 -- Server version as major * 10000 + minor * 100 + patch, from VERSION() up to the first character that is not a
--- digit or a dot: 8.0.39 gives 80039, 11.4.2-MariaDB gives 110402. Missing parts count as 0.
+-- digit or a dot: 8.0.39 gives 80039, 11.4.2-MariaDB gives 110402. Missing parts count as 0. A leading '5.5.5-'
+-- (the MariaDB replication prefix, as in 5.5.5-10.11.6-MariaDB) is removed first, as guards.sql does.
 CREATE FUNCTION _server_version() RETURNS INT
   DETERMINISTIC NO SQL
-RETURN CAST(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(VERSION(), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 1) AS UNSIGNED) * 10000
-     + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(VERSION(), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 2), '.', -1) AS UNSIGNED) * 100
-     + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(VERSION(), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 3), '.', -1) AS UNSIGNED)$$
+RETURN CAST(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(REGEXP_REPLACE(VERSION(), '^5[.]5[.]5-', ''), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 1) AS UNSIGNED) * 10000
+     + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(REGEXP_REPLACE(VERSION(), '^5[.]5[.]5-', ''), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 2), '.', -1) AS UNSIGNED) * 100
+     + CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(CONCAT(REGEXP_SUBSTR(REGEXP_REPLACE(VERSION(), '^5[.]5[.]5-', ''), '^[0-9]+([.][0-9]+)*'), '.0.0'), '.', 3), '.', -1) AS UNSIGNED)$$
 
 DELIMITER ;
 DROP FUNCTION IF EXISTS _setting;
@@ -1114,7 +1115,7 @@ BEGIN
   END IF;
   -- bounds and statistics come from _decode_bounds (one read of information_schema, after the expiry is off);
   -- this procedure adds the neighbouring bounds and the current partition
-  CALL _decode_bounds(p_id);
+  CALL _decode_bounds(p_id, 1);
   IF v_ptype = 'time' THEN
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,
@@ -1181,7 +1182,7 @@ BEGIN
   DECLARE v_t DATETIME;
   DECLARE v_txt VARCHAR(40);
 
-  CALL _decode_bounds(p_id);
+  CALL _decode_bounds(p_id, 0);
   chk_loop: LOOP
     SET v_next = NULL;
     SELECT MIN(pos) INTO v_next FROM _partition_decoded WHERE pos > v_pos AND bound_desc <> 'MAXVALUE';
@@ -2389,10 +2390,14 @@ DELIMITER $$
 --   table_rows, data_bytes, index_bytes  statistics (estimates) summed over subpartitions, from the same read
 --               of information_schema as the bounds, so a partition cannot have a bound without its statistics.
 --               A caller that wants them fresh sets information_schema_stats_expiry = 0 first (_bounds does).
+--               NULL when p_stats is 0.
+-- p_stats  1 = read the statistics (_bounds passes 1);
+--          0 = leave them NULL and do not select the columns, so the engine does not compute statistics
+--          (maintenance and retention only use pos, name, bound_desc and upper_t).
 -- This is the one place that decodes bound text: _bounds, _retention_apply and _maintain_core read the table
 -- instead of calling _bound_to_time inside queries on information_schema. The table is a session table: it
 -- cannot be read twice in one query, and a stored function cannot open it.
-CREATE PROCEDURE _decode_bounds(IN p_id INT UNSIGNED)
+CREATE PROCEDURE _decode_bounds(IN p_id INT UNSIGNED, IN p_stats TINYINT)
 BEGIN
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_ptype VARCHAR(8);
@@ -2421,16 +2426,31 @@ BEGIN
 
   -- one row per partition: with subpartitions information_schema has one per subpartition
   -- CASE keeps _bound_to_time off other tables' rows, where a CAST can be an error in strict mode
-  INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t, table_rows, data_bytes, index_bytes)
-  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
-         MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                       AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                       AND v_pm <> 'range_columns_custom'
-                  THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END),
-         SUM(TABLE_ROWS), SUM(DATA_LENGTH), SUM(INDEX_LENGTH)
-    FROM information_schema.PARTITIONS
-   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-   GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+  -- Two variants, so that without statistics the SELECT list does not name TABLE_ROWS, DATA_LENGTH or
+  -- INDEX_LENGTH: MySQL 8 computes the InnoDB statistics of every partition when it sees them.
+  IF p_stats THEN
+    INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t, table_rows, data_bytes, index_bytes)
+    SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
+           MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                         AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                         AND v_pm <> 'range_columns_custom'
+                    THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END),
+           SUM(TABLE_ROWS), SUM(DATA_LENGTH), SUM(INDEX_LENGTH)
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+     GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+  ELSE
+    INSERT INTO _partition_decoded (pos, name, bound_desc, upper_t, table_rows, data_bytes, index_bytes)
+    SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, MAX(PARTITION_DESCRIPTION),
+           MAX(CASE WHEN v_ptype = 'time' AND TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                         AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                         AND v_pm <> 'range_columns_custom'
+                    THEN _bound_to_time(PARTITION_DESCRIPTION, v_pm, v_epoch, NULL) END),
+           NULL, NULL, NULL
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+     GROUP BY PARTITION_ORDINAL_POSITION, PARTITION_NAME;
+  END IF;
 
   -- custom encoder: the user function cannot be called inside a query by name, so one ordered pass with a cursor
   -- calls _decode_value_by (dynamic SQL) once per bound. The instants go to a second session table and are written
@@ -3039,28 +3059,32 @@ proc: BEGIN
 
   -- Layout: ..., <last range partition>, pmax VALUES LESS THAN (MAXVALUE); without pmax (has_pmax = 0): ..., <last>
   -- With subpartitions information_schema has one row per subpartition: the filter keeps one row per partition.
-  SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
-  SET v_last_name = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1);
-  SET v_last_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1);
-  SET v_prev_desc = (SELECT PARTITION_DESCRIPTION FROM information_schema.PARTITIONS
-                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-                      ORDER BY PARTITION_ORDINAL_POSITION DESC LIMIT 1 OFFSET 1);
+  -- One read of information_schema for the whole layout: the rows go into a small session table, and the
+  -- count, the last and the previous partition and the list_columns maximum come from that table. Each
+  -- query on information_schema is a separate materialization that goes to the storage engine.
+  DROP TEMPORARY TABLE IF EXISTS _partition_layout;
+  CREATE TEMPORARY TABLE _partition_layout (
+    pos  INT NOT NULL PRIMARY KEY,
+    name VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
+    descr TEXT NULL
+  );
+  INSERT INTO _partition_layout (pos, name, descr)
+  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
+    FROM information_schema.PARTITIONS
+   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+  SET v_nparts = (SELECT COUNT(*) FROM _partition_layout);
+  SET v_last_name = (SELECT name FROM _partition_layout ORDER BY pos DESC LIMIT 1);
+  SET v_last_desc = (SELECT descr FROM _partition_layout ORDER BY pos DESC LIMIT 1);
+  SET v_prev_desc = (SELECT descr FROM _partition_layout ORDER BY pos DESC LIMIT 1 OFFSET 1);
   IF NOT v_haspmax THEN
     -- the last partition holds the highest bound; a LIST layout is read by value, not by position
+    -- (the table holds only this table's rows, so the CAST needs no guard here)
     SET v_prev_desc = IF(v_pm = 'list_columns',
-                         (SELECT CAST(MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                                               THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END) AS CHAR)
-                            FROM information_schema.PARTITIONS
-                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                             AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)),
+                         (SELECT CAST(MAX(CAST(descr AS SIGNED)) AS CHAR) FROM _partition_layout),
                          v_last_desc);
   END IF;
+  DROP TEMPORARY TABLE _partition_layout;
   IF (v_haspmax AND (v_nparts < 2 OR v_last_name <> 'pmax' OR v_last_desc <> 'MAXVALUE'))
      OR (NOT v_haspmax AND (v_nparts < 1 OR v_last_desc = 'MAXVALUE')) THEN
     CALL _log(p_id, 'maintenance', 'error', NULL,
@@ -3131,7 +3155,7 @@ proc: BEGIN
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
     -- the last bound before pmax (the last partition without pmax), from the decoded bounds
-    CALL _decode_bounds(p_id);
+    CALL _decode_bounds(p_id, 0);
     SET v_t_last = (SELECT upper_t FROM _partition_decoded WHERE pos = v_nparts - IF(v_haspmax, 1, 0));
     IF v_infinite THEN
       SET v_t_ref = _time_now(v_pm);
@@ -3244,7 +3268,7 @@ proc: BEGIN
     IF v_ptype = 'time' THEN
       IF v_t_ref IS NOT NULL THEN
         -- premake changed the layout: decode again
-        CALL _decode_bounds(p_id);
+        CALL _decode_bounds(p_id, 0);
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN
@@ -3616,22 +3640,25 @@ BEGIN
     SET SESSION group_concat_max_len = 16777216;
   END IF;
   CALL _parse_interval(v_ptype, v_retention, v_rn, v_runit);
-  -- one row per partition: with subpartitions information_schema has one per subpartition
-  SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
-  -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
-  SET v_last = v_nparts - IF(v_haspmax, 2, 1);
   IF v_ptype = 'time' THEN
     SET v_t_cut = _time_add(COALESCE(p_ref, _time_now(v_pm)), -v_rn, v_runit);
-    -- bounds decoded once into _partition_decoded; pmax has a NULL upper_t and is never expired
-    CALL _decode_bounds(p_id);
+    -- bounds decoded once into _partition_decoded (no statistics: p_stats = 0); pmax has a NULL upper_t and is
+    -- never expired. The partition count comes from that same read, one row per partition.
+    CALL _decode_bounds(p_id, 0);
+    SET v_nparts = (SELECT COUNT(*) FROM _partition_decoded);
+    -- the last partition before pmax stays; without pmax (has_pmax = 0) the last partition stays
+    SET v_last = v_nparts - IF(v_haspmax, 2, 1);
     SELECT GROUP_CONCAT(HEX(name) ORDER BY pos),
            GROUP_CONCAT(_qi(name) ORDER BY pos SEPARATOR ', ')
       INTO v_drop, v_dropq
       FROM _partition_decoded
      WHERE pos <= v_last AND upper_t <= v_t_cut;
   ELSEIF v_i_max IS NOT NULL THEN
+    -- one row per partition: with subpartitions information_schema has one per subpartition
+    SET v_nparts = (SELECT COUNT(*) FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+                       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
+    SET v_last = v_nparts - IF(v_haspmax, 2, 1);
     SET v_i_cut = v_i_max - v_rn;
     SELECT GROUP_CONCAT(HEX(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION),
            GROUP_CONCAT(_qi(PARTITION_NAME) ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ', ')

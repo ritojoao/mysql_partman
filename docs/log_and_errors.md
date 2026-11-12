@@ -118,7 +118,7 @@ Messages that every routine shares are listed first. After them, tables per rout
 
 | message | cause | what to do |
 |---|---|---|
-| `not managed: <table>` | no `part_config` row for the table (or `configuration id <id>` for an internal call by id) | create it with `create_parent`, or check the schema-qualified name and its case |
+| `not managed: <table>` | no `part_config` row for the table (`not managed: configuration id <id>` for an internal call by id) | create it with `create_parent`, or check the schema-qualified name and its case |
 
 Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_unique`, `config_cleanup`,
 `create_partition_time`, `create_partition_id`, `drop_partition_time`, `drop_partition_id`,
@@ -207,6 +207,11 @@ Option checks of `create_parent` (and of the routines that read an options JSON)
 | `option datetime_string must have 2 to 32 characters` | the string is too short or too long |
 | `option datetime_string may only use %Y %m %d %H %i %s and _` | another character or token (the check is case sensitive) |
 | `option datetime_string must include %Y` | the pattern has no `%Y` |
+| `option time_encoder must be a string schema.function` | the value is not a string |
+| `option time_decoder must be a string schema.function` | the value is not a string |
+| `options time_encoder and time_decoder go together` | only one of the two is given |
+| `options time_encoder, text_format, epoch and uuid are exclusive` | `time_encoder` is combined with one of the others |
+| `option time_encoder needs an integer or CHAR/VARCHAR column, <column> is <type>` | the control column has another type |
 | `option datetime_string is coarser than the interval: names would repeat` | the pattern lacks a token the interval needs (`%m` for months, `%d` for days, `%H`, `%i`, `%s` for hours, minutes, seconds), so two partitions would get one name |
 
 Adopting a table that is already partitioned (`create_parent` on a partitioned table):
@@ -214,6 +219,7 @@ Adopting a table that is already partitioned (`create_parent` on a partitioned t
 | message | cause |
 |---|---|
 | `sub_partition options are for a new layout; an adopted table keeps the subpartitioning it has` | the `sub_partition_*` options were given for a table that is already partitioned |
+| `a table with subpartitions cannot be adopted with options time_encoder and time_decoder` | a custom time layout on a table that has subpartitions |
 | `subpartitioning <method> is not supported; HASH and KEY are` | the table uses another subpartitioning method (for example LINEAR HASH) |
 | `option list needs a table partitioned by LIST COLUMNS(<column>), found <method>` | option `list` on a table that is partitioned another way |
 | `a LIST COLUMNS(<column>) table: use option list (id column, one id per partition) to adopt it` | the table is `LIST COLUMNS` on the control column and option `list` was not given |
@@ -350,6 +356,13 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 | `column <column> of <table> is missing in <table>; same columns needed` | the two tables do not have the same column names | add the missing column so both tables match |
 | `batch copied <n> rows but deleted <n>; source changed, rolled back` | rows of the source changed while the batch ran, so the delete removed another count than the copy | stop writers on the source and run again |
 | `the stored position does not fit the primary key; clear partition_data_position and restart` | the key columns stored in the position differ from the table's key | clear `partition_data_position` in `part_config` and run again |
+| `option ignored_columns must be a JSON array of column names` | the value is not an array of strings (also raised by `undo_partition_proc`) | pass a JSON array such as `["notes"]` |
+| `invalid ignored column name: <name>` | a name that is empty, has a comma or is longer than 64 characters | pass real column names |
+| `option ignored_columns needs a source table` | the option is set on a pmax drain | drop the option, or give a source table |
+| `ignored column <column> exists in neither <table> nor <table>` | the name is in neither of the two tables | check the name |
+| `ignored column <column> is the control column` | the control column cannot be ignored | remove it from the list |
+| `ignored column <column> is part of the primary key` | a key column cannot be ignored | remove it from the list |
+| `option method stage is not supported with time_encoder and time_decoder` | a staged drain on a custom time layout (also raised by `partition_data_async`) | use method `reorganize` |
 
 ### partition_data_async and partition_data_async_cancel
 
@@ -404,20 +417,48 @@ is queued.
 | `show_partition_name` | `partition boundary is past the supported DATETIME range` | the boundary of the partition for that value is past year 9999 |
 | `dump_partitioned_table_definition` | `table has no partitions: <table>` | the table is not partitioned |
 
+### Custom time encoder and decoder
+
+Raised by `create_parent` when it checks `time_encoder` and `time_decoder` on a sample of instants, and by the
+routines that call them later.
+
+| message | cause | what to do |
+|---|---|---|
+| `time_encoder and time_decoder go together` | only one of the two is given | give both |
+| `time_encoder must be schema.function` | the name is not `schema.function` of plain identifier characters (same for `time_decoder`) | write `schema.function` |
+| `time_encoder is not a function: <name>` | the name is not a stored `FUNCTION` (same for `time_decoder`) | create it, or check the name |
+| `time_encoder must be DETERMINISTIC` | the function is not declared `DETERMINISTIC` (same for `time_decoder`) | recreate it with `DETERMINISTIC` |
+| `time_encoder must take one parameter` | the function takes none or more than one (same for `time_decoder`) | give it exactly one parameter |
+| `time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -` | the text bound is empty, longer than 38 or has another character | change the encoder |
+| `time_encoder must return an integer` | an integer column, and the encoder returned something else | return a whole number |
+| `time_encoder value does not fit the column` | the bound is longer than the column or outside its integer range | use a wider column |
+| `round trip failed at <datetime>` | the decoder does not give back the instant the encoder was given | fix the pair |
+| `time_encoder is not increasing at <datetime>` | the bounds do not grow with time (text also under a case-insensitive collation) | make the encoder strictly increasing |
+| `time_encoder returned NULL` | the encoder gave NULL for an instant | return a value for every instant |
+| `time_encoder returned more than 38 characters` | the bound text is too long | shorten it |
+| `time_encoder text does not fit 40 characters once quoted` | quoting added escape characters | avoid quotes and backslashes |
+| `time_decoder returned NULL` | the decoder gave NULL for a stored bound | return a datetime for every bound |
+| `time_decoder returned an invalid datetime` | the decoder gave a zero or partial date | fix the decoder |
+| `time encoder returned NULL for a partition bound` | during maintenance or creation of partitions, the encoder gave NULL | fix the encoder |
+| `bound of partition <n> does not match time_encoder` | adopting a table: an existing bound is not what the encoder gives for that instant | change the encoder, or fix the layout |
+
 ### Install and upgrade guards
 
-`sql/guards.sql` stops an install over an old layout, with `partman: part_config has an older layout; apply
-updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for four columns, in this order. The
+`sql/guards.sql` runs first. It stops an install on an unsupported server with `partman: requires MySQL 8.0+ or
+MariaDB 10.11+`. It also stops an install over an old layout, with `partman: part_config has an older layout; apply
+updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for five columns, in this order. The
 first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
-(`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`). The step
-0.7.0 to 0.8.0 changes no table, and 0.8.0 to 0.9.0 adds the tables `part_async_queue` and `part_throttle`, the setting `test_hooks` and the index `ix_config_run`, all of which the install file creates itself, so nothing is checked for them. Apply the script, then
-install again. See [upgrading.md](upgrading.md).
+(`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`),
+`time_decoder` (`0.8.0--0.9.0`). The step 0.7.0 to 0.8.0 is the only one with no check: it changes no table.
+The step 0.8.0 to 0.9.0 adds `time_encoder` and `time_decoder`, and the routines name them, so the update must
+come first. Apply the script, then install again. See [upgrading.md](upgrading.md).
 
 ### Internal
 
 | message | where | cause |
 |---|---|---|
-| `boundary is outside the range of UNIX_TIMESTAMP` | `_time_to_bound` | a TIMESTAMP table with a boundary past 2038-01-19. Use a DATETIME column, or a shorter `premake` |
+| `boundary is outside the range of UNIX_TIMESTAMP` | `_time_to_bound` | a `range_unix_timestamp` boundary where `UNIX_TIMESTAMP` returns 0: past 3001-01-18 on 8.0.28 and later, past 2038-01-19 on older servers. Use a DATETIME column, or a shorter `premake` |
+| `range_columns_custom bounds come from _encode_time_by` | `_time_to_bound` | internal misuse: the function was called for a `range_columns_custom` table. A caller should not see it |
 
 ## Queries
 

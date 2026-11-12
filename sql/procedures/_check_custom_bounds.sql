@@ -15,7 +15,7 @@ BEGIN
   DECLARE v_t DATETIME;
   DECLARE v_txt VARCHAR(40);
 
-  CALL _decode_bounds(p_id);
+  CALL _decode_bounds(p_id, 0);
   chk_loop: LOOP
     SET v_next = NULL;
     SELECT MIN(pos) INTO v_next FROM _partition_decoded WHERE pos > v_pos AND bound_desc <> 'MAXVALUE';
