@@ -5,7 +5,7 @@ DELIMITER $$
 -- Take the partitioning off a managed table: ALTER TABLE ... REMOVE PARTITIONING, one blocking copy of the
 -- whole table (use undo_partition_proc for a big one). The table stays, with all its rows.
 -- Deletes the part_config row unless p_keep_config = 1 (then the row stays, for a table that is partitioned
--- again by hand). Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
+-- again by hand). Any other p_keep_config than 0, 1 or NULL is refused before anything changes. Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
 -- Holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's lock_wait_timeout,
 -- then raising an error), so it never overlaps a maintenance run. Also takes GET_LOCK('partman_data_<id>', 0), the
 -- lock of partition_data_proc and undo_partition_proc, and raises an error at once if one of them runs.
@@ -32,6 +32,9 @@ BEGIN
     RESIGNAL;
   END;
 
+  IF p_keep_config IS NOT NULL AND p_keep_config NOT IN (0, 1) THEN
+    CALL _fail('keep_config must be 0, 1 or NULL');
+  END IF;
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;

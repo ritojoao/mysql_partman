@@ -18,7 +18,7 @@ proc: BEGIN
   DECLARE v_premake, v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_keep, v_infinite, v_anp TINYINT;
   DECLARE v_analyze BOOL;
-  DECLARE v_failed, v_rfail BOOL DEFAULT FALSE;
+  DECLARE v_failed, v_rfail, v_decoded BOOL DEFAULT FALSE;
   DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows, v_offset BIGINT;
   DECLARE v_fq, v_afq, v_qcol, v_msg, v_last_desc, v_prev_desc, v_drop TEXT;
   DECLARE v_list, v_sql LONGTEXT;
@@ -65,17 +65,34 @@ proc: BEGIN
   -- One read of information_schema for the whole layout: the rows go into a small session table, and the
   -- count, the last and the previous partition and the list_columns maximum come from that table. Each
   -- query on information_schema is a separate materialization that goes to the storage engine.
+  -- Time tables make that one read through _decode_bounds (the layout is filled from _partition_decoded, and
+  -- premake uses the same rows); id tables read information_schema directly.
+  -- If decoding a bound raises (a bad bound, a failing user function), the layout is read directly and the
+  -- error comes back at the premake step, after the layout checks have logged theirs.
+  SET v_decoded = FALSE;
+  IF v_ptype = 'time' THEN
+    BEGIN
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION SET v_decoded = FALSE;
+      CALL _decode_bounds(p_id, 0);
+      SET v_decoded = TRUE;
+    END;
+  END IF;
   DROP TEMPORARY TABLE IF EXISTS _partition_layout;
   CREATE TEMPORARY TABLE _partition_layout (
     pos  INT NOT NULL PRIMARY KEY,
     name VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
     descr TEXT NULL
   );
-  INSERT INTO _partition_layout (pos, name, descr)
-  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
-    FROM information_schema.PARTITIONS
-   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+  IF v_decoded THEN
+    INSERT INTO _partition_layout (pos, name, descr)
+    SELECT pos, name, bound_desc FROM _partition_decoded;
+  ELSE
+    INSERT INTO _partition_layout (pos, name, descr)
+    SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+  END IF;
   SET v_nparts = (SELECT COUNT(*) FROM _partition_layout);
   SET v_last_name = (SELECT name FROM _partition_layout ORDER BY pos DESC LIMIT 1);
   SET v_last_desc = (SELECT descr FROM _partition_layout ORDER BY pos DESC LIMIT 1);
@@ -95,6 +112,7 @@ proc: BEGIN
                  'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other',
                  'unexpected layout: the table has no partitions or its last partition is MAXVALUE, but it is configured without pmax (has_pmax = 0)'));
     DROP TEMPORARY TABLE _partition_layout;
+    DROP TEMPORARY TABLE IF EXISTS _partition_decoded;
     IF NOT p_dry_run THEN
       UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
     END IF;
@@ -127,6 +145,7 @@ proc: BEGIN
                        ' in a transaction open for ', SUBSTRING_INDEX(v_blk, '|', -1),
                        ' s (long_trx_threshold ', v_trx, ' s)'));
       DROP TEMPORARY TABLE _partition_layout;
+      DROP TEMPORARY TABLE IF EXISTS _partition_decoded;
       LEAVE proc;
     END IF;
   END IF;
@@ -159,8 +178,11 @@ proc: BEGIN
   -- Premake: split pmax into the missing partitions.
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
-    -- the last bound before pmax (the last partition without pmax), from the decoded bounds
-    CALL _decode_bounds(p_id, 0);
+    -- the last bound before pmax (the last partition without pmax), from the decoded bounds (decoded above
+    -- with the layout; the layout has not changed since, so only a failed decode is repeated, to raise its error)
+    IF NOT v_decoded THEN
+      CALL _decode_bounds(p_id, 0);
+    END IF;
     SET v_t_last = (SELECT upper_t FROM _partition_decoded WHERE pos = v_nparts - IF(v_haspmax, 1, 0));
     IF v_infinite THEN
       SET v_t_ref = _time_now(v_pm);

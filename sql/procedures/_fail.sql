@@ -4,7 +4,7 @@ DELIMITER $$
 
 CREATE PROCEDURE _fail(IN p_msg TEXT)
 BEGIN
-  DECLARE v_msg VARCHAR(128) DEFAULT LEFT(CONCAT('partman: ', p_msg), 128);
+  DECLARE v_msg VARCHAR(128) DEFAULT LEFT(CONCAT('partman: ', COALESCE(p_msg, 'unspecified error')), 128);
   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_msg;
 END$$
 

@@ -41,8 +41,11 @@ CALL tap.set_now('2026-11-16 12:00:00');
 CALL partman.run_maintenance();
 CALL tap.has_partition('t', 'events', 'p20261113', 'partition kept');
 CALL tap.log_count_is('t.events', 'retention', 'error', 1, 'one retention error');
-CALL tap.skip_mariadb(1, 'the error number of CREATE TABLE in an unknown schema is not measured on MariaDB');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log l JOIN partman.part_config c ON c.id = l.config_id WHERE c.table_schema = ''t'' AND c.table_name = ''events'' AND l.action = ''retention'' AND l.status = ''error'' AND l.message LIKE ''%errno 1049:%''',
+-- MySQL: the exact error number. MariaDB (measured on 11.8): errno 1, 'No such file or directory' (the .par file of the partition cannot be written).
+CALL tap.query_is(CONCAT('SELECT COUNT(*) > 0 FROM partman.part_log l JOIN partman.part_config c ON c.id = l.config_id WHERE c.table_schema = ''t'' AND c.table_name = ''events'' AND l.action = ''retention'' AND l.status = ''error'' AND ',
+                         IF(partman._server_flavor() = 'mariadb',
+                            'l.message LIKE ''%errno 1:%'' AND l.message LIKE ''%No such file or directory%''',
+                            'l.message LIKE ''%errno 1049:%''')),
                   '1', 'error is unknown database');
 CALL tap.partition_rows_is('t', 'events', 'p20261113', 1, 'partition still holds its row');
 

@@ -18,7 +18,7 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 1);
   CALL _tz_leave(v_old_tz);
   IF p_partition IS NULL OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE name = p_partition) THEN
     CALL _fail(CONCAT('partition not found: ', COALESCE(p_partition, 'NULL')));

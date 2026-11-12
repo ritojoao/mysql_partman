@@ -1,5 +1,5 @@
 -- part_log purge: setting log_retention_days, at the end of run_maintenance, run_maintenance_proc and run_maintenance_schema, one bounded DELETE
-CALL tap.plan(18);
+CALL tap.plan(20);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -71,5 +71,13 @@ CALL partman.run_maintenance();
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-huge''', '1', 'log_retention_days 99999999 counts as 36500, row stays');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''alert'' AND message LIKE ''setting log_retention_days%''', '1', 'log_retention_days 99999999 logs no new alert (only the earlier one)');
 UPDATE partman.part_settings SET value = '90' WHERE name = 'log_retention_days';
+
+-- a DELETE that fails does not fail the run and leaves one alert
+CREATE TRIGGER partman.trg_purge_fail BEFORE DELETE ON partman.part_log FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'purge blocked';
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maintenance', 'ok', 'old-block', NOW(3) - INTERVAL 400 DAY);
+CALL tap.lives_ok('CALL partman.run_maintenance()', 'a failing purge does not fail the run');
+DROP TRIGGER partman.trg_purge_fail;
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''alert'' AND message = ''part_log purge failed: errno 1644: purge blocked''', '1', 'a failing purge logs one alert with errno and message');
 
 CALL tap.finish();

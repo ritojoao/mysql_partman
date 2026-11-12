@@ -32,7 +32,7 @@ Columns: `id`, `logged_at`, `config_id`, `table_schema`, `table_name`, `action`,
   `run_maintenance_table`) ends by deleting the oldest `part_log` rows beyond
   `log_retention_days` (a whole number from 0 to 36500, at most 10000 rows per run; 0 keeps
   everything). A value that is negative or not a number keeps everything and writes one `alert`
-  row. A failed purge does not fail the run.
+  row. A failed purge does not fail the run; it writes one `alert` row (see below).
 
 ## part_log actions and statuses
 
@@ -79,9 +79,10 @@ Other messages by action:
 | any via `_exec` | `retry`, `error` | `attempt <n>, errno <e>: <server message>` | which attempt, and the error the server gave |
 | `retention` | `error` | `retention_keep_table = 1 cannot work with subpartitions (EXCHANGE is refused); set it to 0` | archive mode on a subpartitioned table |
 | `retention` | `error` | `archive table <table> already exists and holds rows; partition <name> not archived` | the archive table is not empty |
-| `partition_data`, `undo` | `error` | `errno <n>: <server message>` of the failed batch | the batch was rolled back; the same text is raised to the caller. A `partman: ` error is logged as it is |
+| `partition_data`, `undo` | `error` | `errno <n>: <server message>` of the failed batch | the batch was rolled back; the caller gets `partman: batch failed, rolled back: ` plus the same text cut at 128 characters, the full text is in the `message` column of this row. A `partman: ` error is logged as it is |
 | `partition_data` | `ok` | `started: copy from <source>[ in descending key order][, one partition interval per batch][, deleting from the source]`, `started: drain pmax[ through <stage table>]`, `resumed after <n> rows`, `batch <n>: <rows> rows, <total> in total, up to key <key>`, `batch <n>: <rows> rows, <total> in total, interval <partition>` (option `batch_interval`), `batch <n>: <rows> rows staged, ...`, `batch <n>: <rows> rows copied back, ...`, `phase out done: <n> rows staged in <stage table>; copying them back`, `slice <n>: partitions created up to <value>`, `done: <n> rows`, `done: pmax is empty[, <n> rows moved through <stage table>]`, `stopped after <n> batches (option batches); run again to resume` | progress, start, resume and end of a run. Nothing to do; after `stopped after` run the procedure again |
 | `undo` | `ok` | `partitioning removed; part_config row kept`, `partitioning removed; removed from part_config`, `started: the table is empty, nothing to move`, `started: move rows into <target>`, `resumed`, `batch <n>: <rows> rows from <partition>, <total> in total`, `done: <n> rows moved in this run; partitions kept` or `partitioning removed`, followed by `; removed from part_config`, `stopped after <n> batches (option batches); run again to resume`, `paused: <status> <value> > <limit> for <n> s, run stopped` (*since 0.9.0*, load limits; `<status>` is `Threads_running`, `history list length` or `applier queue`) | progress and end. Nothing to do; after `stopped after` or `paused:` run `undo_partition_proc` again |
+| `maintenance` | `alert` | `part_log purge failed: errno <n>: <server message>` | the `DELETE` that purges old `part_log` rows failed (lock timeout, privilege, read only); the run is not failed, but `part_log` grows until the cause is fixed |
 | `config_cleanup` | `ok` | `removed from part_config; table and partitions untouched` | one row per call |
 
 ## Alerts and what to do
@@ -312,7 +313,7 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 
 | message | cause | what to do |
 |---|---|---|
-| `batch failed, rolled back: errno <n>: <server message>` | a batch raised an error; it is also logged as `partition_data` `error` | fix the cause and run again; the position is kept |
+| `batch failed, rolled back: errno <n>: <server message>` | a batch raised an error; it is also logged as `partition_data` `error`; the caller sees the text cut at 128 characters, the full text is in the `message` column of the `part_log` row | fix the cause and run again; the position is kept |
 | `option delete_source needs a source table` | option without a source | pass a source table |
 | `option order must be 'ASC' or 'DESC'` | option `order` has another value | pass `ASC` or `DESC` |
 | `option order DESC needs a source table: pmax is drained from the oldest value, partitions are created upwards` | `DESC` given for a pmax drain | drop the option, or give a source table |
@@ -324,6 +325,9 @@ Raises the messages of `drop_partition_time` and `drop_partition_id` above (exce
 | `analyze must be 0, 1 or NULL` | the `p_analyze` argument of `run_maintenance` has another value | pass `0`, `1` or `NULL` |
 | `p_keep_table must be 0, 1 or NULL` | the `p_keep_table` argument of the drop procedure has another value | pass `0`, `1` or `NULL` |
 | `p_keep_index must be 0, 1 or NULL` | the `p_keep_index` argument of the drop procedure has another value | pass `0`, `1` or `NULL` |
+| `dry_run must be 0, 1 or NULL` | the `p_dry_run` argument of `run_maintenance_table` or `partition_gap_fill` has another value | pass `0`, `1` or `NULL` |
+| `exact_count must be 0, 1 or NULL` | the `p_exact_count` argument of `check_default` has another value | pass `0`, `1` or `NULL` |
+| `keep_config must be 0, 1 or NULL` | the `p_keep_config` argument of `undo_partition` has another value | pass `0`, `1` or `NULL` |
 | `batch size must be at least 1` | the batch size given to the keyset helper of `partition_data_proc` and `undo_partition_proc` is 0, negative or NULL | pass a batch size of 1 or more |
 | `option max_threads_running must be an integer from 1 to 2147483647 or null` | option `max_threads_running` is zero, negative, or not an integer | pass a positive integer, or null |
 | `option max_history_length must be an integer from 1 to 2147483647 or null` | option `max_history_length` is zero, negative, or not an integer | pass a positive integer, or null |
@@ -393,7 +397,7 @@ is queued.
 | `partition_data_proc or undo_partition_proc has not finished on this table` (`undo_partition`) | an unfinished copy | finish it, or use `undo_partition_proc` |
 | `partition_data_proc has not finished on this table` (`undo_partition_proc`) | an unfinished `partition_data_proc` owns the table | run it to the end |
 | `table is not partitioned: <table>` | the table has no partitions, so there is nothing to undo | if only the `part_config` row is left, use `config_cleanup` |
-| `batch failed, rolled back: errno <n>: <server message>` | as for `partition_data_proc`; also logged as `undo` `error` | fix the cause and run `undo_partition_proc` again |
+| `batch failed, rolled back: errno <n>: <server message>` | as for `partition_data_proc`; also logged as `undo` `error`; the caller sees the text cut at 128 characters, the full text is in the `message` column of the `part_log` row | fix the cause and run `undo_partition_proc` again |
 | `option delete_source cannot be false: undo moves the rows out of the table` | option `delete_source` is false | drop the option |
 | `another partition_data_proc or undo_partition_proc is running for this table` | the table lock is held | wait, or check for a dead session |
 | `target table required: the table has rows to move` | the table has rows and no target was given | pass a target table |

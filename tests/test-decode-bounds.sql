@@ -3,7 +3,7 @@
 -- row count, pmax with a NULL instant, ascending instants, the first bound and the agreement with the view
 -- partitions, which decodes with the same function (tables without a time_zone setting: the procedure decodes in the
 -- session time zone the caller set, the view in the table's).
-CALL tap.plan(19);
+CALL tap.plan(21);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -65,6 +65,15 @@ SELECT GROUP_CONCAT(CONCAT(pos, name, bound_desc, COALESCE(upper_t, '')) ORDER B
 CALL tap.query_is('SELECT COUNT(*) FROM partman._partition_decoded WHERE table_rows IS NOT NULL OR data_bytes IS NOT NULL OR index_bytes IS NOT NULL',
                   '0', 'p_stats = 0: statistics are NULL');
 CALL tap.query_is('SELECT @no_stats = @with_stats', '1', 'p_stats = 0: bounds unchanged');
+
+-- _bounds(id, 0) leaves the statistics NULL; position, name and bounds equal those of _bounds(id, 1)
+CALL partman._bounds(@id, 1);
+SELECT GROUP_CONCAT(CONCAT(pos, name, is_pmax, COALESCE(lower_text, ''), COALESCE(upper_text, '')) ORDER BY pos) INTO @b_with FROM partman._partition_bounds;
+CALL partman._bounds(@id, 0);
+SELECT GROUP_CONCAT(CONCAT(pos, name, is_pmax, COALESCE(lower_text, ''), COALESCE(upper_text, '')) ORDER BY pos) INTO @b_without FROM partman._partition_bounds;
+CALL tap.query_is('SELECT COUNT(*) FROM partman._partition_bounds WHERE table_rows IS NOT NULL OR data_bytes IS NOT NULL OR index_bytes IS NOT NULL',
+                  '0', '_bounds(id, 0): statistics are NULL');
+CALL tap.query_is('SELECT @b_with = @b_without', '1', '_bounds(id, 0): position, name and bounds equal _bounds(id, 1)');
 
 CALL tap.throws_ok('CALL partman._decode_bounds(0, 1)', '^partman: not managed: configuration id 0', 'unmanaged id refused');
 

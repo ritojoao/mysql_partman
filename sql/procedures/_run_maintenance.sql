@@ -143,8 +143,15 @@ proc: BEGIN
 
     IF p_table IS NULL AND NOT v_dry THEN
       BEGIN
-        -- a failed purge must not fail the run
-        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        DECLARE v_perrno INT DEFAULT 0;
+        DECLARE v_pmsg TEXT DEFAULT NULL;
+        -- a failed purge must not fail the run: log an alert; a failing log insert is ignored too
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
+        BEGIN
+          DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+          GET DIAGNOSTICS CONDITION 1 v_perrno = MYSQL_ERRNO, v_pmsg = MESSAGE_TEXT;
+          CALL _log(NULL, 'maintenance', 'alert', NULL, CONCAT('part_log purge failed: errno ', v_perrno, ': ', v_pmsg));
+        END;
         IF _setting('log_retention_days') REGEXP '^[0-9]{1,18}$' THEN
           SET v_days = LEAST(CAST(_setting('log_retention_days') AS UNSIGNED), 36500);
         ELSE

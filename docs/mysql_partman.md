@@ -159,7 +159,7 @@ Options:
 
 | key | default | meaning |
 |---|---|---|
-| `premake` | setting `default_premake` (4) | partitions kept ahead; integer 1 to 8000 (`create_parent` also accepts 0) |
+| `premake` | setting `default_premake` (4) | partitions kept ahead; integer 1 to 8000 (`create_parent` also accepts 0); a `default_premake` of 0 is described in the Settings table |
 | `start_partition` | current period / 0 | first partition: a `'YYYY-MM-DD'` or `'YYYY-MM-DD hh:mm:ss'` string (1970-01-01 to 2999-12-31) or an integer; aligned down to the grid and created through the current period + premake. Rejected for a table that is already partitioned |
 | `offset_id` | 0 | `id` only, 0 to interval - 1: boundaries on `offset + n * interval`, e.g. interval 1000 and offset 1 give 1, 1001, 2001 |
 | `date_trunc_interval` | none | `time` only: `'day'`, `'week'`, `'month'`, `'quarter'` or `'year'` (any case), not finer than the interval. Truncates the first boundary at creation, e.g. `'2 week'` with `'month'` starts on the 1st; later partitions continue from the last bound |
@@ -603,7 +603,7 @@ returns them as a result set (`action`, `statement`, `message`), and changes not
 including `maintenance_last_run`. The result set also lists errors, alerts and a table skipped because
 `partition_data_proc` or `undo_partition_proc` has not finished (`table skipped: ...`), so a table that will do nothing shows why. `p_analyze` overrides the analyze decision for
 this call: `1` analyzes, `0` does not, `NULL` follows `part_config.analyze_new_partition`
-and then the setting `analyze`. Other values of `p_analyze` are refused with `partman: analyze must be 0, 1 or NULL`;
+and then the setting `analyze`. Other values of `p_analyze` are refused with `partman: analyze must be 0, 1 or NULL`; a `p_dry_run` other than 0, 1 or NULL is refused with `partman: dry_run must be 0, 1 or NULL`, before anything runs;
 a `part_config.analyze_new_partition` outside 0 and 1 is ignored. A run of one table does not purge `part_log`.
 
 ### run_maintenance_proc
@@ -743,7 +743,7 @@ CALL partman.check_default(p_exact_count);
 Returns one row per managed table that has rows in `pmax`:
 `table_schema, table_name, row_count`. With `p_exact_count` 0 or NULL it only probes
 for one row (`LIMIT 1`) and reports `row_count` 1, which is cheap on any size; with 1
-it counts the rows of `pmax` exactly (reads all of them). An empty result means every
+it counts the rows of `pmax` exactly (reads all of them). Any other value is refused with `partman: exact_count must be 0, 1 or NULL`. An empty result means every
 table is clean. A table without a `pmax` partition, or one that no longer exists, is not
 reported (errors 1146, 1049 and 1735 are skipped silently). Any other error, such as a lock
 wait timeout, a deadlock or a missing privilege, is raised to the caller instead of being
@@ -756,6 +756,8 @@ hidden, so a table is never reported clean by accident. The name is pg_partman's
 ```sql
 CALL partman.partition_gap_fill(p_table, p_dry_run);
 ```
+
+A `p_dry_run` other than 0, 1 or NULL is refused with `partman: dry_run must be 0, 1 or NULL`, before anything runs.
 
 A RANGE table cannot have holes, but an adopted or hand-edited table can have a
 partition that spans several intervals. This splits every such partition into
@@ -1068,7 +1070,9 @@ CALL partman.undo_partition(p_table, p_keep_config);
 `ALTER TABLE ... REMOVE PARTITIONING`: one blocking table copy, all rows kept.
 Removes the table from `part_config` unless `p_keep_config = 1`. Refused when the
 table is not partitioned or while `partition_data_proc` or `undo_partition_proc`
-is unfinished. Log action `undo`.
+is unfinished. A `p_keep_config` other than 0, 1 or NULL is refused with
+`partman: keep_config must be 0, 1 or NULL`, before anything changes (the table stays
+partitioned and the `part_config` row stays). Log action `undo`.
 
 ### undo_partition_proc
 
@@ -1231,7 +1235,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | `analyze` | `off` | `on` = analyze the partition that has just stopped being current (`ALTER TABLE ... ANALYZE PARTITION`) after maintenance creates partitions; `part_config.analyze_new_partition` and the `p_analyze` argument override it |
 | `skip_read_only` | `on` | do nothing on read-only servers and on Group Replication members that are not PRIMARY |
 | `log_retention_days` | `90` | purge horizon for `part_log`, at most 10000 rows per call; `0` keeps everything; whole number 0 to 36500, a larger value counts as 36500, anything else counts as 0 and logs an `alert` row |
-| `default_premake` | `4` | used when `premake` is NULL; whole number, a value above 8000 counts as 8000, a negative or non-numeric value counts as 4 |
+| `default_premake` | `4` | used when `premake` is NULL; whole number, a value above 8000 counts as 8000, a negative or non-numeric value counts as 4; 0 is accepted: `create_parent` with premake NULL then keeps 0 ahead, while `create_partition` raises it to 1 (its minimum) |
 | `test_hooks` | `off` | `on` makes `_load_check` honour the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` in place of the server load; for the test suite only (0.9.0). With `off` the variables are ignored, so a session that only has `EXECUTE` cannot fake a low load to get past a throttle limit. Only an account that can write `part_settings` can turn it on; leave it `off` in production |
 | `schema_lock_wait` | `60` | seconds `run_maintenance_schema` (and the per-schema events) waits for `partman.maintenance` while another run holds it, before it logs `skip`; `0` skips at once, a value that is not a whole number of seconds counts as `60`, and a value above `3600` (one hour) counts as `3600` (0.9.0). `run_maintenance` and `run_maintenance_table` never wait |
 

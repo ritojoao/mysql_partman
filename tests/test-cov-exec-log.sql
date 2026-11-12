@@ -1,6 +1,6 @@
 -- _exec and _log called directly: ok, dry_run and error rows, no retry for other errors, OUT values reset,
 -- unknown config id, run id, NULL statement and message, log time follows the session clock
-CALL tap.plan(30);
+CALL tap.plan(31);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -72,6 +72,9 @@ CALL tap.query_is('SELECT CONCAT_WS(''|'', table_schema, table_name, status, sta
 CALL partman._log(@id, 'cov_log2', 'skip', NULL, NULL);
 CALL tap.query_is('SELECT statement IS NULL AND message IS NULL FROM partman.part_log WHERE action = ''cov_log2''', '1', '_log: NULL statement and message kept as NULL');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE action = ''cov_log2'' AND status = ''skip''', '1', '_log: status kept');
+
+-- _fail with a NULL message raises the fallback text, not a NULL MESSAGE_TEXT error
+CALL tap.throws_ok('CALL partman._fail(NULL)', '^partman: unspecified error$', '_fail: NULL message raises partman: unspecified error');
 
 -- clean up
 CALL partman.config_cleanup('t.events');

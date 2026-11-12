@@ -62,7 +62,7 @@ proc: BEGIN
 
   -- bounds are read and written in the time zone of the table
   CALL _tz_enter(p_id);
-  CALL _bounds(p_id);
+  CALL _bounds(p_id, 0);
   SELECT COUNT(*), MAX(pos) INTO v_nparts, v_pos FROM _partition_bounds;
   IF v_haspmax THEN
     IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN

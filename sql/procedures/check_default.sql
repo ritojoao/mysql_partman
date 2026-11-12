@@ -19,6 +19,10 @@ BEGIN
   DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
 
+  IF p_exact_count IS NOT NULL AND p_exact_count NOT IN (0, 1) THEN
+    CALL _fail('exact_count must be 0, 1 or NULL');
+  END IF;
+
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     table_schema VARCHAR(64) NOT NULL,

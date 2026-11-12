@@ -8,7 +8,7 @@ until 1.0.0: expect gaps on MariaDB that MySQL does not have (see "Known differe
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- every test file runs (168 files: 143 in `tests/*.sql` and 25 in `tests/shell/*.sh`) and 0 assertions fail. The same
+- every test file runs (169 files: 143 in `tests/*.sql` and 26 in `tests/shell/*.sh`) and 0 assertions fail. The same
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 
@@ -95,7 +95,6 @@ reason`. The plan counts are the same on MySQL and MariaDB.
 | `tests/test-generated-column.sql` | the whole file (38 assertions) | MariaDB refuses a primary key on a generated column |
 | `tests/test-instant-column.sql` | the assertions that depend on instant-column row versions | no `INNODB_TABLES.TOTAL_ROW_VERSIONS`; INSTANT columns do not block EXCHANGE |
 | `tests/test-skip-reason.sql` | 1 assertion | no Group Replication, no `@@GLOBAL.server_uuid` |
-| `tests/test-time-retention-schema.sql` | 1 assertion | the error number of CREATE TABLE in an unknown schema is not measured on MariaDB |
 | `tests/shell/test-read-only.sh` | 4 assertions | no `super_read_only` variable |
 | `tests/shell/test-view-privileges.sh` | 4 assertions | `information_schema.PARTITIONS` is not filtered by the caller's privileges |
 | `tests/shell/test-dry-run-commands.sh` | 3 assertions (the `spirit` command line) | the Spirit tool needs MySQL 8.0 or later |
@@ -163,7 +162,7 @@ Give a skip a reason that names the MariaDB difference.
 - `DROP PARTITION IF EXISTS`, `ADD PARTITION IF NOT EXISTS`: idempotent maintenance retries.
 - `EXCHANGE PARTITION ... WITHOUT VALIDATION`: skips the row scan when the data is known to fit.
 - `CONVERT PARTITION ... TO TABLE`: archive in one step.
-- `INTERVAL` / `AUTO` partitions (11.2+) and `SYSTEM_TIME` partitions: alternatives; the manager should detect and not touch them.
+- `INTERVAL` / `AUTO` partitions (11.2+) and `SYSTEM_TIME` partitions: alternatives. `create_parent` refuses `SYSTEM_TIME` tables but does not detect `INTERVAL` / `AUTO` tables (they look like `RANGE` tables to it); do not manage them with this tool.
 - Native `UUID` type (10.7+): a possible uuid7 route; `BINARY(16)` bounds already round trip (`_bin_bound_hex`).
 
 ## History

@@ -1060,10 +1060,11 @@ DELIMITER $$
 --   UTC for range_int_epoch, range_columns_uuid7, range_columns_uuid1 and range_columns_uuid7_text
 --   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
 --   time table (also TIMESTAMP and epoch tables, not their integers), integers for id
---   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0
+--   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0;
+--   NULL when p_stats is 0 (no statistics are read or recomputed; use 0 unless the caller shows them)
 --   is_current: time = holds the current time (pmax when it is past the last bound); id = holds the highest id,
 --   found by probing partitions from the last one down for a row (first partition when the table is empty)
-CREATE PROCEDURE _bounds(IN p_id INT UNSIGNED)
+CREATE PROCEDURE _bounds(IN p_id INT UNSIGNED, IN p_stats TINYINT)
 BEGIN
   DECLARE v_schema, v_table, v_name VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
@@ -1115,7 +1116,7 @@ BEGIN
     is_current  TINYINT NOT NULL DEFAULT 0
   );
 
-  IF _server_flavor() = 'mysql' THEN
+  IF p_stats AND _server_flavor() = 'mysql' THEN
     SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
     PREPARE partman_q FROM @partman_q;
     EXECUTE partman_q;
@@ -1128,7 +1129,7 @@ BEGIN
   END IF;
   -- bounds and statistics come from _decode_bounds (one read of information_schema, after the expiry is off);
   -- this procedure adds the neighbouring bounds and the current partition
-  CALL _decode_bounds(p_id, 1);
+  CALL _decode_bounds(p_id, IF(p_stats, 1, 0));
   IF v_ptype = 'time' THEN
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,
@@ -1862,7 +1863,8 @@ main: BEGIN
     FROM information_schema.PARTITIONS
    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL;
 
-  -- MariaDB system-versioned tables (PARTITION BY SYSTEM_TIME) and INTERVAL/AUTO layouts are not managed here.
+  -- MariaDB system-versioned tables (PARTITION BY SYSTEM_TIME) are refused. MariaDB 11.2+ INTERVAL/AUTO layouts are
+  -- not detected (information_schema.PARTITIONS shows them as RANGE); do not use create_parent on such a table.
   IF v_method = 'SYSTEM_TIME' THEN
     CALL _fail('tables partitioned by SYSTEM_TIME (system versioning) are not supported');
   END IF;
@@ -2280,7 +2282,7 @@ proc: BEGIN
 
   -- bounds are read and written in the time zone of the table
   CALL _tz_enter(p_id);
-  CALL _bounds(p_id);
+  CALL _bounds(p_id, 0);
   SELECT COUNT(*), MAX(pos) INTO v_nparts, v_pos FROM _partition_bounds;
   IF v_haspmax THEN
     IF v_nparts < 2 OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE pos = v_pos AND is_pmax AND name = 'pmax') THEN
@@ -2855,7 +2857,7 @@ DELIMITER $$
 
 CREATE PROCEDURE _fail(IN p_msg TEXT)
 BEGIN
-  DECLARE v_msg VARCHAR(128) DEFAULT LEFT(CONCAT('partman: ', p_msg), 128);
+  DECLARE v_msg VARCHAR(128) DEFAULT LEFT(CONCAT('partman: ', COALESCE(p_msg, 'unspecified error')), 128);
   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_msg;
 END$$
 
@@ -3045,7 +3047,7 @@ proc: BEGIN
   DECLARE v_premake, v_maxrun, v_lwt INT UNSIGNED;
   DECLARE v_keep, v_infinite, v_anp TINYINT;
   DECLARE v_analyze BOOL;
-  DECLARE v_failed, v_rfail BOOL DEFAULT FALSE;
+  DECLARE v_failed, v_rfail, v_decoded BOOL DEFAULT FALSE;
   DECLARE v_n, v_rn, v_k, v_nparts, v_pmax_rows, v_offset BIGINT;
   DECLARE v_fq, v_afq, v_qcol, v_msg, v_last_desc, v_prev_desc, v_drop TEXT;
   DECLARE v_list, v_sql LONGTEXT;
@@ -3092,17 +3094,34 @@ proc: BEGIN
   -- One read of information_schema for the whole layout: the rows go into a small session table, and the
   -- count, the last and the previous partition and the list_columns maximum come from that table. Each
   -- query on information_schema is a separate materialization that goes to the storage engine.
+  -- Time tables make that one read through _decode_bounds (the layout is filled from _partition_decoded, and
+  -- premake uses the same rows); id tables read information_schema directly.
+  -- If decoding a bound raises (a bad bound, a failing user function), the layout is read directly and the
+  -- error comes back at the premake step, after the layout checks have logged theirs.
+  SET v_decoded = FALSE;
+  IF v_ptype = 'time' THEN
+    BEGIN
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION SET v_decoded = FALSE;
+      CALL _decode_bounds(p_id, 0);
+      SET v_decoded = TRUE;
+    END;
+  END IF;
   DROP TEMPORARY TABLE IF EXISTS _partition_layout;
   CREATE TEMPORARY TABLE _partition_layout (
     pos  INT NOT NULL PRIMARY KEY,
     name VARCHAR(64) CHARACTER SET utf8mb4 NOT NULL,
     descr TEXT NULL
   );
-  INSERT INTO _partition_layout (pos, name, descr)
-  SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
-    FROM information_schema.PARTITIONS
-   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-     AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+  IF v_decoded THEN
+    INSERT INTO _partition_layout (pos, name, descr)
+    SELECT pos, name, bound_desc FROM _partition_decoded;
+  ELSE
+    INSERT INTO _partition_layout (pos, name, descr)
+    SELECT PARTITION_ORDINAL_POSITION, PARTITION_NAME, PARTITION_DESCRIPTION
+      FROM information_schema.PARTITIONS
+     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+       AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1);
+  END IF;
   SET v_nparts = (SELECT COUNT(*) FROM _partition_layout);
   SET v_last_name = (SELECT name FROM _partition_layout ORDER BY pos DESC LIMIT 1);
   SET v_last_desc = (SELECT descr FROM _partition_layout ORDER BY pos DESC LIMIT 1);
@@ -3122,6 +3141,7 @@ proc: BEGIN
                  'unexpected layout: the last partition must be pmax VALUES LESS THAN (MAXVALUE), after at least one other',
                  'unexpected layout: the table has no partitions or its last partition is MAXVALUE, but it is configured without pmax (has_pmax = 0)'));
     DROP TEMPORARY TABLE _partition_layout;
+    DROP TEMPORARY TABLE IF EXISTS _partition_decoded;
     IF NOT p_dry_run THEN
       UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
     END IF;
@@ -3154,6 +3174,7 @@ proc: BEGIN
                        ' in a transaction open for ', SUBSTRING_INDEX(v_blk, '|', -1),
                        ' s (long_trx_threshold ', v_trx, ' s)'));
       DROP TEMPORARY TABLE _partition_layout;
+      DROP TEMPORARY TABLE IF EXISTS _partition_decoded;
       LEAVE proc;
     END IF;
   END IF;
@@ -3186,8 +3207,11 @@ proc: BEGIN
   -- Premake: split pmax into the missing partitions.
   SET v_k = 0, v_list = '';
   IF v_ptype = 'time' THEN
-    -- the last bound before pmax (the last partition without pmax), from the decoded bounds
-    CALL _decode_bounds(p_id, 0);
+    -- the last bound before pmax (the last partition without pmax), from the decoded bounds (decoded above
+    -- with the layout; the layout has not changed since, so only a failed decode is repeated, to raise its error)
+    IF NOT v_decoded THEN
+      CALL _decode_bounds(p_id, 0);
+    END IF;
     SET v_t_last = (SELECT upper_t FROM _partition_decoded WHERE pos = v_nparts - IF(v_haspmax, 1, 0));
     IF v_infinite THEN
       SET v_t_ref = _time_now(v_pm);
@@ -3658,7 +3682,8 @@ BEGIN
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
   DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
   DECLARE v_fq, v_afq, v_idx, v_msg TEXT;
-  DECLARE v_sql, v_drop, v_dropq LONGTEXT;
+  DECLARE v_sql, v_drop, v_dropq, v_cand, v_rest LONGTEXT;
+  DECLARE v_srcsig TEXT;  -- column signature of the source table, built once before the archive loop
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows, v_resume BOOL DEFAULT FALSE;
@@ -3766,6 +3791,33 @@ BEGIN
                        'retention_keep_table = 0'));
     ELSE
       SET v_aschema = COALESCE(v_rschema, v_schema);
+      -- Dictionary reads once for the whole backlog, not once per partition: the archive names of the whole
+      -- drop list go into a hex list, one query on information_schema.TABLES finds which of them exist (into a
+      -- session table, compared in lower case; a hit is confirmed by the exact lookup in the loop), and the
+      -- column signature of the source table is built once, only when an archive table exists already.
+      SET v_cand = ',', v_rest = v_drop;
+      names: WHILE v_rest <> '' DO
+        SET v_part = CONVERT(UNHEX(SUBSTRING_INDEX(v_rest, ',', 1)) USING utf8mb4);
+        SET v_rest = IF(LOCATE(',', v_rest) > 0, SUBSTRING(v_rest, LOCATE(',', v_rest) + 1), '');
+        SET v_archive = CONCAT(v_table, '_', v_part);
+        IF CHAR_LENGTH(v_archive) > 64 THEN
+          SET v_archive = LEFT(CONCAT(LEFT(v_table, GREATEST(64 - CHAR_LENGTH(v_part) - 10, 0)), '_',
+                                      LEFT(SHA2(CONCAT(v_schema, '.', v_table), 256), 8), '_', v_part), 64);
+        END IF;
+        SET v_cand = CONCAT(v_cand, HEX(LOWER(CONVERT(v_archive USING utf8mb4))), ',');
+      END WHILE names;
+      DROP TEMPORARY TABLE IF EXISTS _retention_arch;
+      CREATE TEMPORARY TABLE _retention_arch (hx VARCHAR(512) NOT NULL PRIMARY KEY);
+      INSERT INTO _retention_arch (hx)
+      SELECT HEX(LOWER(CONVERT(TABLE_NAME USING utf8mb4)))
+        FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA = v_aschema
+         AND LOCATE(CONCAT(',', HEX(LOWER(CONVERT(TABLE_NAME USING utf8mb4))), ','), v_cand) > 0;
+      SET v_srcsig = NULL;
+      IF EXISTS (SELECT 1 FROM _retention_arch) THEN
+        SET v_srcsig = (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
+                          FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
+      END IF;
       archive: WHILE v_drop <> '' DO
         SET v_part = CONVERT(UNHEX(SUBSTRING_INDEX(v_drop, ',', 1)) USING utf8mb4);
         SET v_drop = IF(LOCATE(',', v_drop) > 0, SUBSTRING(v_drop, LOCATE(',', v_drop) + 1), '');
@@ -3778,8 +3830,12 @@ BEGIN
         SET v_afq = CONCAT(_qi(v_aschema), '.', _qi(v_archive));
 
         -- An archive table left by an interrupted run is reused when empty; never overwritten.
-        SET v_aexists = EXISTS (SELECT 1 FROM information_schema.TABLES
-                                 WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive);
+        SET v_aexists = EXISTS (SELECT 1 FROM _retention_arch
+                                 WHERE hx = HEX(LOWER(CONVERT(v_archive USING utf8mb4))));
+        IF v_aexists THEN
+          SET v_aexists = EXISTS (SELECT 1 FROM information_schema.TABLES
+                                   WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive);
+        END IF;
         SET v_arows = FALSE, v_prows = FALSE, v_resume = FALSE;
         IF v_aexists THEN
           SET @partman_flag = 0;
@@ -3800,8 +3856,7 @@ BEGIN
           SET v_resume = v_arows AND NOT v_prows AND
               (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
                  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive)
-              <=> (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
-                     FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
+              <=> v_srcsig;
         END IF;
 
         IF v_aexists AND v_arows AND v_prows THEN
@@ -3859,6 +3914,7 @@ BEGIN
           END IF;
         END IF;
       END WHILE archive;
+      DROP TEMPORARY TABLE IF EXISTS _retention_arch;
     END IF;
   END IF;
 
@@ -4011,8 +4067,15 @@ proc: BEGIN
 
     IF p_table IS NULL AND NOT v_dry THEN
       BEGIN
-        -- a failed purge must not fail the run
-        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        DECLARE v_perrno INT DEFAULT 0;
+        DECLARE v_pmsg TEXT DEFAULT NULL;
+        -- a failed purge must not fail the run: log an alert; a failing log insert is ignored too
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
+        BEGIN
+          DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+          GET DIAGNOSTICS CONDITION 1 v_perrno = MYSQL_ERRNO, v_pmsg = MESSAGE_TEXT;
+          CALL _log(NULL, 'maintenance', 'alert', NULL, CONCAT('part_log purge failed: errno ', v_perrno, ': ', v_pmsg));
+        END;
         IF _setting('log_retention_days') REGEXP '^[0-9]{1,18}$' THEN
           SET v_days = LEAST(CAST(_setting('log_retention_days') AS UNSIGNED), 36500);
         ELSE
@@ -4175,6 +4238,10 @@ BEGIN
   DECLARE v_fq TEXT;
   DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
+
+  IF p_exact_count IS NOT NULL AND p_exact_count NOT IN (0, 1) THEN
+    CALL _fail('exact_count must be 0, 1 or NULL');
+  END IF;
 
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
@@ -5369,7 +5436,7 @@ BEGIN
       IF v_ptype = 'time' THEN
         SET v_vt = CAST(LEFT(v_icur, 19) AS DATETIME);
         CALL _create_until(v_id, 'time', v_vt, NULL, TRUE);
-        CALL _bounds(v_id);
+        CALL _bounds(v_id, 0);
         SELECT name, DATE_FORMAT(lower_t, IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s')),
                      DATE_FORMAT(upper_t, IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s'))
           INTO v_pname, v_ilo, v_ihi
@@ -5379,7 +5446,7 @@ BEGIN
       ELSE
         SET v_vi = CAST(v_icur AS SIGNED);
         CALL _create_until(v_id, 'id', NULL, v_vi, TRUE);
-        CALL _bounds(v_id);
+        CALL _bounds(v_id, 0);
         SELECT name, CAST(lower_i AS CHAR), CAST(upper_i AS CHAR)
           INTO v_pname, v_ilo, v_ihi
           FROM _partition_bounds
@@ -5645,7 +5712,8 @@ DELIMITER $$
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
 -- lock_wait_timeout, then raising an error); a dry run takes no lock.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
-CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run BOOL)
+-- A p_dry_run other than 0, 1 or NULL is refused before anything runs.
+CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run TINYINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_name VARCHAR(64);
@@ -5680,6 +5748,9 @@ BEGIN
     RESIGNAL;
   END;
 
+  IF p_dry_run IS NOT NULL AND p_dry_run NOT IN (0, 1) THEN
+    CALL _fail('dry_run must be 0, 1 or NULL');
+  END IF;
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
@@ -5710,7 +5781,7 @@ BEGIN
 
   -- bounds are read and written in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 0);
   SELECT COUNT(*), COALESCE(MAX(pos), 0) INTO v_total, v_max_pos FROM _partition_bounds;
   SET v_pos = 0;
   pos_loop: WHILE v_pos < v_max_pos DO
@@ -5941,8 +6012,15 @@ DELIMITER $$
 --   p_analyze  1/0 = override the analyze setting; NULL = use it (analyze_new_partition, then setting analyze)
 --   p_dry_run  1 = change nothing; the statements are written to part_log with status dry_run and
 --              returned as a result set (action, statement, message)
-CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL)
+-- Any p_analyze or p_dry_run other than 0, 1 or NULL is refused before anything runs.
+CREATE PROCEDURE run_maintenance_table(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run TINYINT)
 BEGIN
+  IF p_analyze IS NOT NULL AND p_analyze NOT IN (0, 1) THEN
+    CALL _fail('analyze must be 0, 1 or NULL');
+  END IF;
+  IF p_dry_run IS NOT NULL AND p_dry_run NOT IN (0, 1) THEN
+    CALL _fail('dry_run must be 0, 1 or NULL');
+  END IF;
   CALL _run_maintenance(p_table, p_analyze, p_dry_run, 0, NULL);
 END$$
 
@@ -5967,7 +6045,7 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 1);
   CALL _tz_leave(v_old_tz);
   IF p_partition IS NULL OR NOT EXISTS (SELECT 1 FROM _partition_bounds WHERE name = p_partition) THEN
     CALL _fail(CONCAT('partition not found: ', COALESCE(p_partition, 'NULL')));
@@ -6051,7 +6129,7 @@ BEGIN
   END IF;
 
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 0);
   IF (SELECT COUNT(*) FROM _partition_bounds WHERE NOT is_pmax) < 1 THEN
     CALL _fail('unexpected layout: no partition before pmax');
   END IF;
@@ -6156,7 +6234,7 @@ BEGIN
     CALL _fail('order must be ''ASC'' or ''DESC''');
   END IF;
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 1);
   CALL _tz_leave(v_old_tz);
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
@@ -6223,7 +6301,7 @@ DELIMITER $$
 -- Take the partitioning off a managed table: ALTER TABLE ... REMOVE PARTITIONING, one blocking copy of the
 -- whole table (use undo_partition_proc for a big one). The table stays, with all its rows.
 -- Deletes the part_config row unless p_keep_config = 1 (then the row stays, for a table that is partitioned
--- again by hand). Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
+-- again by hand). Any other p_keep_config than 0, 1 or NULL is refused before anything changes. Logged as undo. Refused while partition_data_proc or undo_partition_proc is unfinished.
 -- Holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's lock_wait_timeout,
 -- then raising an error), so it never overlaps a maintenance run. Also takes GET_LOCK('partman_data_<id>', 0), the
 -- lock of partition_data_proc and undo_partition_proc, and raises an error at once if one of them runs.
@@ -6250,6 +6328,9 @@ BEGIN
     RESIGNAL;
   END;
 
+  IF p_keep_config IS NOT NULL AND p_keep_config NOT IN (0, 1) THEN
+    CALL _fail('keep_config must be 0, 1 or NULL');
+  END IF;
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;

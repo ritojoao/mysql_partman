@@ -430,7 +430,7 @@ BEGIN
       IF v_ptype = 'time' THEN
         SET v_vt = CAST(LEFT(v_icur, 19) AS DATETIME);
         CALL _create_until(v_id, 'time', v_vt, NULL, TRUE);
-        CALL _bounds(v_id);
+        CALL _bounds(v_id, 0);
         SELECT name, DATE_FORMAT(lower_t, IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s')),
                      DATE_FORMAT(upper_t, IF(v_ctype = 'date', '%Y-%m-%d', '%Y-%m-%d %H:%i:%s'))
           INTO v_pname, v_ilo, v_ihi
@@ -440,7 +440,7 @@ BEGIN
       ELSE
         SET v_vi = CAST(v_icur AS SIGNED);
         CALL _create_until(v_id, 'id', NULL, v_vi, TRUE);
-        CALL _bounds(v_id);
+        CALL _bounds(v_id, 0);
         SELECT name, CAST(lower_i AS CHAR), CAST(upper_i AS CHAR)
           INTO v_pname, v_ilo, v_ihi
           FROM _partition_bounds

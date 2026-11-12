@@ -59,11 +59,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 160
+tap_plan 162
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 160; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 162; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -260,6 +260,13 @@ eq "partitions unchanged by maintenance on $VERSION" "$(parts t up)" "$parts_bef
 out=$(sql < "$UPD89" 2>&1); rc=$?
 if (( rc != 0 )); then has "update 0.8.0--0.9.0 twice is refused" "$out" "partman: update 0.8.0--0.9.0 already applied"
 else fail "update 0.8.0--0.9.0 twice is refused" "$out"; fi
+for mode in NO_BACKSLASH_ESCAPES ORACLE; do
+  out=$({ echo "SET SESSION sql_mode = CONCAT(@@sql_mode, ',$mode');"; cat "$UPD89"; } | sql 2>&1); rc=$?
+  # MySQL itself rejects ORACLE in sql_mode (error 1231), so the SET is the refusal there.
+  if (( rc != 0 )) && [ "$mode" = ORACLE ] && ! is_mariadb; then has "update 0.8.0--0.9.0 is refused under sql_mode $mode" "$out" "1231"
+  elif (( rc != 0 )); then has "update 0.8.0--0.9.0 is refused under sql_mode $mode" "$out" "partman: install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES"
+  else fail "update 0.8.0--0.9.0 is refused under sql_mode $mode" "$out"; fi
+done
 snapshot cols_chain_090
 eq "$VERSION layout differs from 0.8.0 only in three comments, the columns time_encoder and time_decoder and the index ix_config_run" "$(q "SELECT COUNT(*) FROM ((SELECT * FROM tap.cols_chain_080 EXCEPT SELECT * FROM tap.cols_chain_090)
    UNION ALL (SELECT * FROM tap.cols_chain_090 EXCEPT SELECT * FROM tap.cols_chain_080)) AS d WHERE NOT (tbl = 'part_log' AND name IN ('action', 'ix_config_run')) AND NOT (tbl = 'part_config' AND name IN ('partition_method', 'partition_interval', 'time_encoder', 'time_decoder', 'created_at'))")" "0"

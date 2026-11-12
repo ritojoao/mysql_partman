@@ -2,7 +2,7 @@
 -- modes (no data types: they print differently on MariaDB) and column names. A change of any of them fails here.
 -- An intended change updates this file in the same commit; see docs/api_stability.md. Internal routines (names
 -- starting with an underscore) are not checked.
-CALL tap.plan(40);
+CALL tap.plan(48);
 SET SESSION group_concat_max_len = 1000000;
 
 -- routines
@@ -90,5 +90,28 @@ CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEP
                   'id,table_schema,table_name,options,status,requested_at,started_at,finished_at,runs,resumes,message', 'columns of part_async_queue');
 CALL tap.query_is('SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR '','') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ''partman'' AND TABLE_NAME = ''part_throttle''',
                   'id,reason,set_at,expires_at,set_by', 'columns of part_throttle');
+
+-- flag arguments other than 0, 1 or NULL are refused before anything changes
+CALL tap.set_now('2026-11-10 12:00:00');
+CREATE TABLE t.flags (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CALL partman.create_parent('t.flags', 'created_at', 'time', '1 day', 2);
+CALL tap.throws_ok('CALL partman.undo_partition(''t.flags'', 2)', '^partman: keep_config must be 0, 1 or NULL$', 'undo_partition p_keep_config = 2 refused');
+CALL tap.query_is('SELECT COUNT(*) > 1 FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''flags'' AND PARTITION_NAME IS NOT NULL',
+                  '1', 'undo_partition refused: the table is still partitioned');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_schema = ''t'' AND table_name = ''flags''',
+                  '1', 'undo_partition refused: the part_config row is still there');
+CALL tap.throws_ok('CALL partman.check_default(2)', '^partman: exact_count must be 0, 1 or NULL$', 'check_default p_exact_count = 2 refused');
+CALL tap.throws_ok('CALL partman.run_maintenance_table(''t.flags'', 0, 2)', '^partman: dry_run must be 0, 1 or NULL$', 'run_maintenance_table p_dry_run = 2 refused');
+CALL tap.throws_ok('CALL partman.partition_gap_fill(''t.flags'', -1)', '^partman: dry_run must be 0, 1 or NULL$', 'partition_gap_fill p_dry_run = -1 refused');
+
+-- default_premake = 0: create_parent keeps 0 ahead, create_partition raises it to its minimum of 1
+CREATE TABLE t.pm0a (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+CREATE TABLE t.pm0b (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
+UPDATE partman.part_settings SET value = '0' WHERE name = 'default_premake';
+CALL partman.create_parent('t.pm0a', 'created_at', 'time', '1 day', NULL);
+CALL tap.query_is('SELECT premake FROM partman.part_config WHERE table_name = ''pm0a''', '0', 'default_premake 0: create_parent keeps 0 ahead');
+CALL partman.create_partition('t.pm0b', 'created_at', '1 day', NULL);
+CALL tap.query_is('SELECT premake FROM partman.part_config WHERE table_name = ''pm0b''', '1', 'default_premake 0: create_partition raises it to 1');
+UPDATE partman.part_settings SET value = '4' WHERE name = 'default_premake';
 
 CALL tap.finish();

@@ -13,7 +13,8 @@ DELIMITER $$
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
 -- lock_wait_timeout, then raising an error); a dry run takes no lock.
 -- p_dry_run 1 only returns the statements. Without p_dry_run the result set is not sent; read partman_result.
-CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run BOOL)
+-- A p_dry_run other than 0, 1 or NULL is refused before anything runs.
+CREATE PROCEDURE partition_gap_fill(IN p_table VARCHAR(261), IN p_dry_run TINYINT)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE v_schema, v_table, v_name VARCHAR(64);
@@ -48,6 +49,9 @@ BEGIN
     RESIGNAL;
   END;
 
+  IF p_dry_run IS NOT NULL AND p_dry_run NOT IN (0, 1) THEN
+    CALL _fail('dry_run must be 0, 1 or NULL');
+  END IF;
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
@@ -78,7 +82,7 @@ BEGIN
 
   -- bounds are read and written in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 0);
   SELECT COUNT(*), COALESCE(MAX(pos), 0) INTO v_total, v_max_pos FROM _partition_bounds;
   SET v_pos = 0;
   pos_loop: WHILE v_pos < v_max_pos DO

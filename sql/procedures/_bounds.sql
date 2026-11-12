@@ -13,10 +13,11 @@ DELIMITER $$
 --   UTC for range_int_epoch, range_columns_uuid7, range_columns_uuid1 and range_columns_uuid7_text
 --   lower_text, upper_text: the same bounds as text, dates for a DATE column, date-times for every other
 --   time table (also TIMESTAMP and epoch tables, not their integers), integers for id
---   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0
+--   table_rows, data_bytes, index_bytes: statistics (estimates), read with information_schema_stats_expiry = 0;
+--   NULL when p_stats is 0 (no statistics are read or recomputed; use 0 unless the caller shows them)
 --   is_current: time = holds the current time (pmax when it is past the last bound); id = holds the highest id,
 --   found by probing partitions from the last one down for a row (first partition when the table is empty)
-CREATE PROCEDURE _bounds(IN p_id INT UNSIGNED)
+CREATE PROCEDURE _bounds(IN p_id INT UNSIGNED, IN p_stats TINYINT)
 BEGIN
   DECLARE v_schema, v_table, v_name VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
@@ -68,7 +69,7 @@ BEGIN
     is_current  TINYINT NOT NULL DEFAULT 0
   );
 
-  IF _server_flavor() = 'mysql' THEN
+  IF p_stats AND _server_flavor() = 'mysql' THEN
     SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
     PREPARE partman_q FROM @partman_q;
     EXECUTE partman_q;
@@ -81,7 +82,7 @@ BEGIN
   END IF;
   -- bounds and statistics come from _decode_bounds (one read of information_schema, after the expiry is off);
   -- this procedure adds the neighbouring bounds and the current partition
-  CALL _decode_bounds(p_id, 1);
+  CALL _decode_bounds(p_id, IF(p_stats, 1, 0));
   IF v_ptype = 'time' THEN
     INSERT INTO _partition_bounds (pos, name, is_pmax, lower_t, upper_t, lower_u, upper_u, table_rows, data_bytes, index_bytes)
     SELECT x.pos, x.name, x.is_pmax, LAG(x.upper_t) OVER (ORDER BY x.pos), x.upper_t,

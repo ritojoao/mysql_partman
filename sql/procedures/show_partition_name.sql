@@ -58,7 +58,7 @@ BEGIN
   END IF;
 
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 0);
   IF (SELECT COUNT(*) FROM _partition_bounds WHERE NOT is_pmax) < 1 THEN
     CALL _fail('unexpected layout: no partition before pmax');
   END IF;

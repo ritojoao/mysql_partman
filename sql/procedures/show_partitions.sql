@@ -28,7 +28,7 @@ BEGIN
     CALL _fail('order must be ''ASC'' or ''DESC''');
   END IF;
   CALL _tz_enter(v_id);
-  CALL _bounds(v_id);
+  CALL _bounds(v_id, 1);
   CALL _tz_leave(v_old_tz);
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (

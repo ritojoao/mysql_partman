@@ -31,7 +31,8 @@ BEGIN
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
   DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
   DECLARE v_fq, v_afq, v_idx, v_msg TEXT;
-  DECLARE v_sql, v_drop, v_dropq LONGTEXT;
+  DECLARE v_sql, v_drop, v_dropq, v_cand, v_rest LONGTEXT;
+  DECLARE v_srcsig TEXT;  -- column signature of the source table, built once before the archive loop
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows, v_resume BOOL DEFAULT FALSE;
@@ -139,6 +140,33 @@ BEGIN
                        'retention_keep_table = 0'));
     ELSE
       SET v_aschema = COALESCE(v_rschema, v_schema);
+      -- Dictionary reads once for the whole backlog, not once per partition: the archive names of the whole
+      -- drop list go into a hex list, one query on information_schema.TABLES finds which of them exist (into a
+      -- session table, compared in lower case; a hit is confirmed by the exact lookup in the loop), and the
+      -- column signature of the source table is built once, only when an archive table exists already.
+      SET v_cand = ',', v_rest = v_drop;
+      names: WHILE v_rest <> '' DO
+        SET v_part = CONVERT(UNHEX(SUBSTRING_INDEX(v_rest, ',', 1)) USING utf8mb4);
+        SET v_rest = IF(LOCATE(',', v_rest) > 0, SUBSTRING(v_rest, LOCATE(',', v_rest) + 1), '');
+        SET v_archive = CONCAT(v_table, '_', v_part);
+        IF CHAR_LENGTH(v_archive) > 64 THEN
+          SET v_archive = LEFT(CONCAT(LEFT(v_table, GREATEST(64 - CHAR_LENGTH(v_part) - 10, 0)), '_',
+                                      LEFT(SHA2(CONCAT(v_schema, '.', v_table), 256), 8), '_', v_part), 64);
+        END IF;
+        SET v_cand = CONCAT(v_cand, HEX(LOWER(CONVERT(v_archive USING utf8mb4))), ',');
+      END WHILE names;
+      DROP TEMPORARY TABLE IF EXISTS _retention_arch;
+      CREATE TEMPORARY TABLE _retention_arch (hx VARCHAR(512) NOT NULL PRIMARY KEY);
+      INSERT INTO _retention_arch (hx)
+      SELECT HEX(LOWER(CONVERT(TABLE_NAME USING utf8mb4)))
+        FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA = v_aschema
+         AND LOCATE(CONCAT(',', HEX(LOWER(CONVERT(TABLE_NAME USING utf8mb4))), ','), v_cand) > 0;
+      SET v_srcsig = NULL;
+      IF EXISTS (SELECT 1 FROM _retention_arch) THEN
+        SET v_srcsig = (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
+                          FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
+      END IF;
       archive: WHILE v_drop <> '' DO
         SET v_part = CONVERT(UNHEX(SUBSTRING_INDEX(v_drop, ',', 1)) USING utf8mb4);
         SET v_drop = IF(LOCATE(',', v_drop) > 0, SUBSTRING(v_drop, LOCATE(',', v_drop) + 1), '');
@@ -151,8 +179,12 @@ BEGIN
         SET v_afq = CONCAT(_qi(v_aschema), '.', _qi(v_archive));
 
         -- An archive table left by an interrupted run is reused when empty; never overwritten.
-        SET v_aexists = EXISTS (SELECT 1 FROM information_schema.TABLES
-                                 WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive);
+        SET v_aexists = EXISTS (SELECT 1 FROM _retention_arch
+                                 WHERE hx = HEX(LOWER(CONVERT(v_archive USING utf8mb4))));
+        IF v_aexists THEN
+          SET v_aexists = EXISTS (SELECT 1 FROM information_schema.TABLES
+                                   WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive);
+        END IF;
         SET v_arows = FALSE, v_prows = FALSE, v_resume = FALSE;
         IF v_aexists THEN
           SET @partman_flag = 0;
@@ -173,8 +205,7 @@ BEGIN
           SET v_resume = v_arows AND NOT v_prows AND
               (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
                  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive)
-              <=> (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
-                     FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
+              <=> v_srcsig;
         END IF;
 
         IF v_aexists AND v_arows AND v_prows THEN
@@ -232,6 +263,7 @@ BEGIN
           END IF;
         END IF;
       END WHILE archive;
+      DROP TEMPORARY TABLE IF EXISTS _retention_arch;
     END IF;
   END IF;
 

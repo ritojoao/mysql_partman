@@ -91,7 +91,7 @@ Status: done.
 
 | # | task |
 |---|---|
-| 3.1 | Internal `_bounds(config_id)` temp-table helper that decodes every partition's lower/upper bound; `show_partitions`, `show_partition_info`, `show_partition_name`; view `partitions`. Tests. |
+| 3.1 | Internal `_bounds(config_id, stats)` temp-table helper that decodes every partition's lower/upper bound (stats = 0 skips the row, size and index statistics); `show_partitions`, `show_partition_info`, `show_partition_name`; view `partitions`. Tests. |
 | 3.2 | `check_default`, `run_analyze`, `check_unique`, view `status`. Tests. |
 | 3.3 | `create_partition_time`, `create_partition_id`, `drop_partition_time`, `drop_partition_id`, `config_cleanup`. Tests. |
 | 3.4 | `partition_gap_fill` with dry run; `dump_partitioned_table_definition`. Tests `test-time-gap-fill`, `test-id-gap-fill`, `test-dump-definition`. |

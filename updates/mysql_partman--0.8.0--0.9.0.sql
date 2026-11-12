@@ -13,8 +13,8 @@
 -- seconds run_maintenance_schema waits before it skips. Three UPDATE statements reword the descriptions of the
 -- settings analyze, maintenance_wait and default_premake (the values stay);
 -- the routines come with the install file.
--- The guard below first refuses a server older than MySQL 8.0 or MariaDB 10.11, with the message of sql/guards.sql
--- (before MySQL 8.0.16 the CHECK constraint of part_throttle would be ignored). Then it refuses a second run, with 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh
+-- The guard below first refuses a server older than MySQL 8.0 or MariaDB 10.11, with the message of sql/guards.sql.
+-- Then it refuses the sql_mode values ORACLE and NO_BACKSLASH_ESCAPES. Then it refuses a second run, with 'partman: update 0.8.0--0.9.0 already applied' (bin/release-check.sh
 -- looks for that name). It looks at the index, which is the last step: a run that stopped before it can be repeated,
 -- because every earlier step (ADD COLUMN only when missing, MODIFY with the full column definition, CREATE TABLE IF
 -- NOT EXISTS, INSERT IGNORE) is
