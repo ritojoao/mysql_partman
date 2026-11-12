@@ -2,7 +2,7 @@
 -- that exists on one table only is left out, the destination column takes its default. Without the option the
 -- two tables must still have the same columns. Refused: a name on neither table, the control column, a primary key
 -- column, a value that is not an array of strings, and (partition_data_proc) a run without a source table.
-CALL tap.plan(23);
+CALL tap.plan(31);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -41,6 +41,10 @@ CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig4'', ''t.ig4_src'', '
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', ''t.ig2_src'', ''{"ignored_columns": "v"}'')', '^partman: option ignored_columns must be a JSON array of column names$', 'a string is not an array');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', ''t.ig2_src'', ''{"ignored_columns": [1]}'')', '^partman: option ignored_columns must be a JSON array of column names$', 'a number inside the array');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', NULL, ''{"ignored_columns": ["v"]}'')', '^partman: option ignored_columns needs a source table$', 'no source table');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', ''t.ig2_src'', ''{"ignored_columns": [""]}'')', '^partman: invalid ignored column name: ', 'an empty name');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', ''t.ig2_src'', ''{"ignored_columns": ["a,b"]}'')', '^partman: invalid ignored column name: ', 'a name with a comma');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', ''t.ig2_src'', ''{"ignored_columns": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}'')', '^partman: invalid ignored column name: ', 'a name of 65 characters');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.ig3'', ''t.ig2_src'', ''{"ignored_columns": [null]}'')', '^partman: option ignored_columns must be a JSON array of column names$', 'a JSON null inside the array');
 CALL tap.query_is('SELECT COUNT(*) FROM t.ig3', '0', 'refusals: nothing copied');
 
 -- undo_partition_proc: the target has an extra column
@@ -51,6 +55,10 @@ CREATE TABLE t.ig_u_tgt (id BIGINT NOT NULL, v INT NULL, legacy_audit VARCHAR(20
 CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', NULL)', '^partman: column legacy_audit of ig_u_tgt is missing in ig_u; same columns needed$', 'undo without the option: refused');
 CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": ["nope"]}'')', '^partman: ignored column nope exists in neither ig_u nor ig_u_tgt$', 'undo: unknown name');
 CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": ["id"]}'')', '^partman: ignored column id is the control column$', 'undo: control column');
+CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": [""]}'')', '^partman: invalid ignored column name: ', 'undo: an empty name');
+CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": ["a,b"]}'')', '^partman: invalid ignored column name: ', 'undo: a name with a comma');
+CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}'')', '^partman: invalid ignored column name: ', 'undo: a name of 65 characters');
+CALL tap.throws_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": [null]}'')', '^partman: option ignored_columns must be a JSON array of column names$', 'undo: a JSON null inside the array');
 CALL tap.lives_ok('CALL partman.undo_partition_proc(''t.ig_u'', ''t.ig_u_tgt'', ''{"ignored_columns": ["legacy_audit"]}'')', 'undo with the option');
 CALL tap.query_is('SELECT COUNT(*) FROM t.ig_u_tgt', '6', 'undo: all rows moved');
 CALL tap.query_is('SELECT COUNT(*) FROM t.ig_u_tgt WHERE legacy_audit IS NULL', '6', 'undo: the ignored target column took its default');

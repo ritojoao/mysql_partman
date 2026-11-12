@@ -1,6 +1,6 @@
 -- run_analyze: ANALYZE TABLE on one managed table or on all of them, logged as action analyze
 -- (ANALYZE prints its own Table/Op/Msg_type/Msg_text lines, which are not TAP lines).
-CALL tap.plan(18);
+CALL tap.plan(20);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
@@ -38,11 +38,17 @@ CALL partman.run_analyze('t.events');
 CALL tap.query_is('SELECT TABLE_ROWS BETWEEN 200 AND 400 FROM information_schema.PARTITIONS
                     WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''events'' AND PARTITION_NAME = ''p20261110''', '1', 'row estimate follows ANALYZE');
 
+-- lock_wait_timeout 0 in part_config counts as 1: the call succeeds and the session value comes back
+UPDATE partman.part_config SET lock_wait_timeout = 0 WHERE table_name = 'events';
+CALL tap.lives_ok('CALL partman.run_analyze(''t.events'')', 'analyze with lock_wait_timeout 0 in part_config');
+CALL tap.query_is('SELECT @@SESSION.lock_wait_timeout = @lwt', '1', 'lock_wait_timeout restored after the clamped run');
+UPDATE partman.part_config SET lock_wait_timeout = 5 WHERE table_name = 'events';
+
 -- a table that is gone: one table raises, all tables carry on
 DROP TABLE t.o;
 CALL tap.lives_ok('CALL partman.run_analyze(NULL)', 'all tables: a missing one does not stop the run');
 CALL tap.log_count_is('t.o', 'analyze', 'error', 1, 'the failure is logged');
-CALL tap.log_count_is('t.events', 'analyze', 'ok', 4, 'the table after it was analyzed');
+CALL tap.log_count_is('t.events', 'analyze', 'ok', 5, 'the table after it was analyzed');
 CALL tap.throws_ok('CALL partman.run_analyze(''t.o'')', '^partman: table does not exist: t.o', 'one missing table raises');
 
 CALL tap.finish();

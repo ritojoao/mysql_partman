@@ -105,6 +105,7 @@ BEGIN
   SELECT table_schema, table_name, lock_wait_timeout, partition_data_in_progress, undo_in_progress
     INTO v_schema, v_table, v_lwt, v_pd, v_undo
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_lock = CONCAT('partman_data_', v_id);
   IF v_pd THEN
     CALL _fail('partition_data_proc has not finished on this table');

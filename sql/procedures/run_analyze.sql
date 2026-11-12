@@ -42,6 +42,7 @@ BEGIN
     END IF;
     -- ANALYZE TABLE reports a missing table in its own result set, not as an error: look first
     IF EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table) THEN
+      SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
       SET SESSION lock_wait_timeout = v_lwt;
       CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', _qi(v_schema), '.', _qi(v_table)), FALSE, v_ok, v_msg);
       SET SESSION lock_wait_timeout = v_old_lwt;

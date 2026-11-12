@@ -1,5 +1,5 @@
 -- part_log purge: setting log_retention_days, at the end of run_maintenance, run_maintenance_proc and run_maintenance_schema, one bounded DELETE
-CALL tap.plan(16);
+CALL tap.plan(18);
 CALL tap.set_now('2026-11-10 12:00:00');
 
 CREATE TABLE t.events (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at));
@@ -63,5 +63,13 @@ INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maint
 CALL partman.run_maintenance();
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-neg''', '1', 'log_retention_days -1 purges nothing');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''alert'' AND message LIKE ''setting log_retention_days%''', '1', 'log_retention_days -1 logs an alert');
+
+-- a value of 7 or more digits counts as 36500: rows stay, no alert
+UPDATE partman.part_settings SET value = '99999999' WHERE name = 'log_retention_days';
+INSERT INTO partman.part_log (action, status, message, logged_at) VALUES ('maintenance', 'ok', 'old-huge', NOW(3) - INTERVAL 400 DAY);
+CALL partman.run_maintenance();
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE message = ''old-huge''', '1', 'log_retention_days 99999999 counts as 36500, row stays');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''alert'' AND message LIKE ''setting log_retention_days%''', '1', 'log_retention_days 99999999 logs no new alert (only the earlier one)');
+UPDATE partman.part_settings SET value = '90' WHERE name = 'log_retention_days';
 
 CALL tap.finish();

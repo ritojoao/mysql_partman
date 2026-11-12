@@ -225,6 +225,7 @@ BEGIN
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_pm, v_epoch, v_haspmax,
          v_lwt, v_pd, v_undo, v_pos
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_qcol = _qi(v_col),
       v_mode = IF(p_source_table IS NULL, 'pmax', 'source'),
       v_lock = CONCAT('partman_data_', v_id);
@@ -260,6 +261,8 @@ BEGIN
   END IF;
 
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
+    -- _async_worker matches this text ('another partition_data_proc or undo_partition_proc is running') to leave
+    -- the job pending instead of failed; tests/shell/test-async-busy-retry.sh guards it. Change both together.
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
   -- read the flags again under the lock: another run may have changed them since the first read

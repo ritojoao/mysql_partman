@@ -997,6 +997,10 @@ BEGIN
   DECLARE v_fwd, v_back TEXT;
   DECLARE v_lop, v_hop VARCHAR(2);
 
+  IF p_size IS NULL OR p_size < 1 THEN
+    CALL _fail('batch size must be at least 1');
+  END IF;
+
   IF p_order = 'DESC' THEN
     SET v_fwd = p_desc, v_back = p_pk, v_lop = '<', v_hop = '>=';
   ELSE
@@ -2264,6 +2268,7 @@ proc: BEGIN
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
          v_sn, v_dd, v_dts
     FROM part_config WHERE id = p_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   IF v_ptype <> p_kind THEN
     CALL _fail(CONCAT('table is partitioned by ', v_ptype, ', use create_partition_', v_ptype));
   END IF;
@@ -2608,6 +2613,7 @@ BEGIN
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     IF v_locked THEN
@@ -2634,6 +2640,12 @@ BEGIN
     CALL _fail('no retention: pass p_retention or configure one');
   END IF;
   CALL _parse_interval(v_ptype, v_retention, v_n, v_unit);
+  IF p_keep_table IS NOT NULL AND p_keep_table NOT IN (0, 1) THEN
+    CALL _fail('p_keep_table must be 0, 1 or NULL');
+  END IF;
+  IF p_keep_index IS NOT NULL AND p_keep_index NOT IN (0, 1) THEN
+    CALL _fail('p_keep_index must be 0, 1 or NULL');
+  END IF;
   SET v_keep = COALESCE(p_keep_table, v_keep), v_keepidx = COALESCE(p_keep_index, v_keepidx),
       v_rschema = COALESCE(NULLIF(p_retention_schema, ''), v_cschema);
   IF v_keep = 1 AND v_sn IS NOT NULL THEN
@@ -2645,7 +2657,7 @@ BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
-  IF NOT p_dry_run THEN
+  IF NOT v_dry THEN
     IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
       CALL _fail('a maintenance run or another manual drop holds the lock partman.maintenance; try again later');
     END IF;
@@ -2666,7 +2678,7 @@ BEGIN
   SET SESSION group_concat_max_len = 1048576;
   -- the cut and the bounds are in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, p_dry_run, 0, v_failed);
+  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, v_dry, 0, v_failed);
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
@@ -2689,7 +2701,7 @@ BEGIN
   IF v_failed THEN
     CALL _fail(CONCAT('retention failed: ', COALESCE(v_msg, 'see part_log')));
   END IF;
-  IF p_dry_run THEN
+  IF v_dry THEN
     CALL _emit_result(NULL);
   END IF;
 END$$
@@ -3866,7 +3878,8 @@ DELIMITER $$
 --              tables is no error, the run has nothing to do
 -- Tables run ordered by maintenance_order (NULL last), then schema and name. Every part_log row of a call
 -- carries one run_id. A dry run returns the plan as a result set (action, statement, message); the errors and
--- alerts of the run are listed too (statement is NULL, message has the text), so a table that will do nothing shows why.
+-- alerts of the run are listed too (statement is NULL, message has the text), and so are the tables skipped
+-- because a partition_data_proc or undo_partition_proc has not finished, so a table that will do nothing shows why.
 -- Returns at once, logging one 'skipped' row, while setting skip_read_only is on and the server is read only
 -- (read_only, super_read_only or innodb_read_only) or is a Group Replication member that is not PRIMARY (_skip_reason).
 -- If another run holds GET_LOCK('partman.maintenance'), it logs one 'skip' row and returns (a dry run then
@@ -4000,7 +4013,7 @@ proc: BEGIN
       BEGIN
         -- a failed purge must not fail the run
         DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
-        IF _setting('log_retention_days') REGEXP '^[0-9]{1,6}$' THEN
+        IF _setting('log_retention_days') REGEXP '^[0-9]{1,18}$' THEN
           SET v_days = LEAST(CAST(_setting('log_retention_days') AS UNSIGNED), 36500);
         ELSE
           SET v_days = 0;
@@ -4019,7 +4032,7 @@ proc: BEGIN
   IF v_dry THEN
     SELECT action, statement, message
       FROM part_log
-     WHERE v_run IS NOT NULL AND run_id = v_run AND status IN ('dry_run', 'error', 'alert')
+     WHERE v_run IS NOT NULL AND run_id = v_run AND status IN ('dry_run', 'error', 'alert', 'skipped')
      ORDER BY id;
   END IF;
 END$$
@@ -4151,10 +4164,13 @@ DELIMITER $$
 --   p_exact_count  0 or NULL = existence only: a LIMIT 1 probe, row_count is 1 (cheap on any size)
 --                  1 = exact COUNT(*) of pmax (reads all of its rows)
 -- A table configured without a pmax partition (has_pmax = 0, option "pmax": false, LIST layouts), or one
--- that no longer exists, is not reported.
+-- that no longer exists (errors 1146, 1049) or has lost its pmax partition (1735), is skipped silently.
+-- Any other error (lock wait timeout, deadlock, missing privilege) is raised to the caller, never hidden,
+-- so a table is not reported clean by accident; the temporary partman_result is left as it was.
 CREATE PROCEDURE check_default(IN p_exact_count TINYINT)
 BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
+  DECLARE v_failed BOOL DEFAULT FALSE;
   DECLARE v_schema, v_table VARCHAR(64);
   DECLARE v_fq TEXT;
   DECLARE cur CURSOR FOR SELECT table_schema, table_name FROM part_config WHERE has_pmax = 1 ORDER BY table_schema, table_name;
@@ -4175,17 +4191,25 @@ BEGIN
     END IF;
     SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table));
     SET @partman_flag = 0;
+    SET v_failed = FALSE;
     BEGIN
-      -- no pmax partition, table gone: nothing to report
-      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @partman_flag = 0;
+      -- table gone (1146), schema gone (1049), no pmax partition (1735): nothing to report.
+      -- Any other error (lock timeout, deadlock, privileges) is not caught and propagates.
+      DECLARE CONTINUE HANDLER FOR 1146 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
+      DECLARE CONTINUE HANDLER FOR 1049 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
+      DECLARE CONTINUE HANDLER FOR 1735 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       IF COALESCE(p_exact_count, 0) <> 0 THEN
         SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_flag FROM ', v_fq, ' PARTITION (pmax)');
       ELSE
         SET @partman_q = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_fq, ' PARTITION (pmax) LIMIT 1) INTO @partman_flag');
       END IF;
       PREPARE partman_q FROM @partman_q;
-      EXECUTE partman_q;
-      DEALLOCATE PREPARE partman_q;
+      IF NOT v_failed THEN
+        EXECUTE partman_q;
+        IF NOT v_failed THEN
+          DEALLOCATE PREPARE partman_q;
+        END IF;
+      END IF;
     END;
     IF @partman_flag > 0 THEN
       INSERT INTO partman_result VALUES (v_schema, v_table, @partman_flag);
@@ -5140,6 +5164,7 @@ BEGIN
     INTO v_schema, v_table, v_col, v_ctype, v_ptype, v_pm, v_epoch, v_haspmax,
          v_lwt, v_pd, v_undo, v_pos
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_qcol = _qi(v_col),
       v_mode = IF(p_source_table IS NULL, 'pmax', 'source'),
       v_lock = CONCAT('partman_data_', v_id);
@@ -5175,6 +5200,8 @@ BEGIN
   END IF;
 
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
+    -- _async_worker matches this text ('another partition_data_proc or undo_partition_proc is running') to leave
+    -- the job pending instead of failed; tests/shell/test-async-busy-retry.sh guards it. Change both together.
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
   -- read the flags again under the lock: another run may have changed them since the first read
@@ -5848,6 +5875,7 @@ BEGIN
     END IF;
     -- ANALYZE TABLE reports a missing table in its own result set, not as an error: look first
     IF EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table) THEN
+      SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
       SET SESSION lock_wait_timeout = v_lwt;
       CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', _qi(v_schema), '.', _qi(v_table)), FALSE, v_ok, v_msg);
       SET SESSION lock_wait_timeout = v_old_lwt;
@@ -6377,6 +6405,7 @@ BEGIN
   SELECT table_schema, table_name, lock_wait_timeout, partition_data_in_progress, undo_in_progress
     INTO v_schema, v_table, v_lwt, v_pd, v_undo
     FROM part_config WHERE id = v_id;
+  SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_lock = CONCAT('partman_data_', v_id);
   IF v_pd THEN
     CALL _fail('partition_data_proc has not finished on this table');

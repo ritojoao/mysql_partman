@@ -1,5 +1,5 @@
 -- check_default: managed tables that hold rows in pmax, exact or as an existence probe.
-CALL tap.plan(14);
+CALL tap.plan(16);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -48,5 +48,10 @@ CALL partman.run_maintenance_table('t.events', NULL, FALSE);
 CALL tap.query_is('SELECT COUNT(*) FROM t.events PARTITION (pmax)', '0', 'maintenance drained pmax (setup for the next check)');
 CALL partman.check_default(1);
 CALL tap.is_empty('SELECT * FROM partman.partman_result', 'empty again once pmax is drained');
+
+-- has_pmax = 1 in part_config but pmax removed behind its back (error 1735): skipped silently
+ALTER TABLE t.events DROP PARTITION pmax;
+CALL tap.lives_ok('CALL partman.check_default(1)', 'a table whose pmax was removed is skipped, no error');
+CALL tap.is_empty('SELECT * FROM partman.partman_result', 'missing pmax: nothing reported');
 
 CALL tap.finish();

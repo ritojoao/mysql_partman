@@ -41,7 +41,9 @@ and each retry is logged with status `retry` (`_exec`).
 Three caps keep a typo from stalling the run. `lock_retries` above 100 counts as 100, and `lock_retry_sleep`
 above 3600 counts as 3600 seconds. `lock_wait_timeout` is clamped to 1..3600: a larger value counts as 3600
 and 0 counts as 1. The clamp applies to the `SESSION lock_wait_timeout` and to the `GET_LOCK` wait of
-`partition_gap_fill`, the manual drops, `undo_partition` and `config_cleanup`. `_exec` also deallocates its
+`partition_gap_fill`, the manual drops, `undo_partition` and `config_cleanup`. The table's value is clamped the
+same way in `create_partition`, `create_parent` (partition creation), `run_analyze`, `partition_data_proc` and
+`undo_partition_proc`. `_exec` also deallocates its
 prepared statement when the DDL fails, so a failed call leaves nothing prepared in the session.
 
 ### Metadata locks

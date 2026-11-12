@@ -1,6 +1,6 @@
 -- drop_partition(table, options): retention once with a JSON options object, for time and id tables.
 -- keep_index and reference_timestamp are the two things the positional procedures cannot say.
-CALL tap.plan(45);
+CALL tap.plan(52);
 CALL tap.set_now('2026-11-10 12:00:00');
 CALL tap.set_recursion_depth(10000);
 SET @partman_quiet = 1;
@@ -181,5 +181,14 @@ CALL tap.throws_ok('CALL partman.drop_partition(''t.ea'', ''{"retention": 5}'')'
 CALL tap.throws_ok('CALL partman.drop_partition(''t.ea'', ''[1]'')', '^partman: options must be a JSON object$', 'options not an object');
 CALL tap.throws_ok('CALL partman.drop_partition(''t.nope'', ''{}'')', '^partman: not managed: t.nope$', 'table not managed');
 CALL tap.throws_ok('CALL partman.drop_partition(''t.ej'', ''{}'')', '^partman: no retention', 'no retention configured and none given');
+
+-- 9. the positional wrappers refuse p_keep_table and p_keep_index outside 0, 1, NULL before any change
+CALL tap.throws_ok('CALL partman.drop_partition_time(''t.ec'', ''2 day'', 2, NULL, 0)', '^partman: p_keep_table must be 0, 1 or NULL$', 'time: keep_table 2');
+CALL tap.throws_ok('CALL partman.drop_partition_time(''t.ec'', ''2 day'', -1, NULL, 0)', '^partman: p_keep_table must be 0, 1 or NULL$', 'time: keep_table -1');
+CALL tap.throws_ok('CALL partman.drop_partition_id(''t.ix'', ''1000'', 2, NULL, 0)', '^partman: p_keep_table must be 0, 1 or NULL$', 'id: keep_table 2');
+CALL tap.throws_ok('CALL partman.drop_partition_id(''t.ix'', ''1000'', -1, NULL, 0)', '^partman: p_keep_table must be 0, 1 or NULL$', 'id: keep_table -1');
+CALL tap.partition_count_is('t', 'ec', 12, 'nothing was dropped');
+CALL tap.partitions_are('t', 'ix', 'p3000,p4000,pmax', 'id table unchanged');
+CALL tap.log_count_is('t.ec', 'retention', 'dry_run', 1, 'nothing new logged (only the earlier dry run)');
 
 CALL tap.finish();

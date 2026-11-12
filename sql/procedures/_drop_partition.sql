@@ -30,6 +30,7 @@ BEGIN
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
   DECLARE v_old_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
   DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE v_dry BOOL DEFAULT COALESCE(p_dry_run, FALSE);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     IF v_locked THEN
@@ -56,6 +57,12 @@ BEGIN
     CALL _fail('no retention: pass p_retention or configure one');
   END IF;
   CALL _parse_interval(v_ptype, v_retention, v_n, v_unit);
+  IF p_keep_table IS NOT NULL AND p_keep_table NOT IN (0, 1) THEN
+    CALL _fail('p_keep_table must be 0, 1 or NULL');
+  END IF;
+  IF p_keep_index IS NOT NULL AND p_keep_index NOT IN (0, 1) THEN
+    CALL _fail('p_keep_index must be 0, 1 or NULL');
+  END IF;
   SET v_keep = COALESCE(p_keep_table, v_keep), v_keepidx = COALESCE(p_keep_index, v_keepidx),
       v_rschema = COALESCE(NULLIF(p_retention_schema, ''), v_cschema);
   IF v_keep = 1 AND v_sn IS NOT NULL THEN
@@ -67,7 +74,7 @@ BEGIN
   END IF;
 
   SET @partman_run_id = NULL;
-  IF NOT p_dry_run THEN
+  IF NOT v_dry THEN
     IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
       CALL _fail('a maintenance run or another manual drop holds the lock partman.maintenance; try again later');
     END IF;
@@ -88,7 +95,7 @@ BEGIN
   SET SESSION group_concat_max_len = 1048576;
   -- the cut and the bounds are in the time zone of the table
   CALL _tz_enter(v_id);
-  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, p_dry_run, 0, v_failed);
+  CALL _retention_apply(v_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, p_reference, v_dry, 0, v_failed);
   CALL _tz_leave(v_old_tz);
   SET SESSION group_concat_max_len = v_old_gcml;
   SET SESSION lock_wait_timeout = v_old_lwt;
@@ -111,7 +118,7 @@ BEGIN
   IF v_failed THEN
     CALL _fail(CONCAT('retention failed: ', COALESCE(v_msg, 'see part_log')));
   END IF;
-  IF p_dry_run THEN
+  IF v_dry THEN
     CALL _emit_result(NULL);
   END IF;
 END$$

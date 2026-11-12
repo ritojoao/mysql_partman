@@ -1,6 +1,6 @@
 -- maintenance_event_definition(p_options): the CREATE EVENT text for a maintenance event, never executed by the
 -- procedure; and run_maintenance_schema(p_schema), the entry point the per-schema events call.
-CALL tap.plan(64);
+CALL tap.plan(73);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
 
@@ -85,6 +85,9 @@ CALL tap.lives_ok(CONCAT('CALL partman.maintenance_event_definition(''{"schema":
 CALL tap.lives_ok(CONCAT('CALL partman.maintenance_event_definition(''{"schema": "', REPEAT('s', 64), '", "name": "short"}'')'), 'schema of 64 characters with a name');
 CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "999999 DAY"}'')', 'every: 999999 DAY');
 CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "5 MINUTE"}'')', 'every: 5 MINUTE');
+CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "1 MINUTE"}'')', 'every: lower boundary 1 MINUTE');
+CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "1 HOUR"}'')', 'every: lower boundary 1 HOUR');
+CALL tap.lives_ok('CALL partman.maintenance_event_definition(''{"every": "999999 HOUR"}'')', 'every: upper boundary 999999 HOUR');
 
 -- the procedure never creates the event
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ''partman'' AND EVENT_NAME NOT IN (''run_maintenance_event'', ''partition_data_async_event'')', '0', 'no event was created');
@@ -112,6 +115,12 @@ CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "1  HO
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": " 1 HOUR"}'')', '^partman: option every must be like', 'every: leading space');
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": 5}'')', '^partman: option every must be like', 'every: not a string');
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "1 HOUR; DROP"}'')', '^partman: option every must be like', 'every: trailing text');
+CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": ""}'')', '^partman: option every must be like', 'every: empty string');
+CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "x"}'')', '^partman: option every must be like', 'every: no space');
+CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "a HOUR"}'')', '^partman: option every must be like', 'every: number not numeric');
+CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "1.5 HOUR"}'')', '^partman: option every must be like', 'every: number with a fraction');
+CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "5 WEEK"}'')', '^partman: option every must be like', 'every: 5 WEEK');
+CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"every": "1 MINUTES"}'')', '^partman: option every must be like', 'every: unit longer than 6 characters');
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"definer": "nohost"}'')', '^partman: option definer must be user@host$', 'definer: no @');
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"definer": "@host"}'')', '^partman: option definer must be user@host$', 'definer: empty user');
 CALL tap.throws_ok('CALL partman.maintenance_event_definition(''{"definer": "user@"}'')', '^partman: option definer must be user@host$', 'definer: empty host');

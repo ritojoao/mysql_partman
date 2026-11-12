@@ -600,7 +600,8 @@ Maintains one table regardless of `automatic_maintenance`; with `p_table` NULL i
 is not managed raises `partman: not managed: <table>`. With `p_dry_run = 1`
 it writes the statements it would run to `part_log` with status `dry_run`,
 returns them as a result set (`action`, `statement`, `message`), and changes nothing,
-including `maintenance_last_run`. `p_analyze` overrides the analyze decision for
+including `maintenance_last_run`. The result set also lists errors, alerts and a table skipped because
+`partition_data_proc` or `undo_partition_proc` has not finished (`table skipped: ...`), so a table that will do nothing shows why. `p_analyze` overrides the analyze decision for
 this call: `1` analyzes, `0` does not, `NULL` follows `part_config.analyze_new_partition`
 and then the setting `analyze`. Other values of `p_analyze` are refused with `partman: analyze must be 0, 1 or NULL`;
 a `part_config.analyze_new_partition` outside 0 and 1 is ignored. A run of one table does not purge `part_log`.
@@ -744,7 +745,9 @@ Returns one row per managed table that has rows in `pmax`:
 for one row (`LIMIT 1`) and reports `row_count` 1, which is cheap on any size; with 1
 it counts the rows of `pmax` exactly (reads all of them). An empty result means every
 table is clean. A table without a `pmax` partition, or one that no longer exists, is not
-reported. The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
+reported (errors 1146, 1049 and 1735 are skipped silently). Any other error, such as a lock
+wait timeout, a deadlock or a missing privilege, is raised to the caller instead of being
+hidden, so a table is never reported clean by accident. The name is pg_partman's; `pmax` is the MySQL counterpart of the default partition.
 
 ### partition_gap_fill
 
@@ -1117,7 +1120,8 @@ below `NOW() - retention`, id tables by the maximum of the control column minus
 exchanges into archive tables in `p_retention_schema` (default: the table's schema),
 0 drops. A schema that does not exist raises `partman: schema does not exist: <name>`,
 and calling the id procedure on a time table (or the reverse) raises
-`partman: table is partitioned by time, use drop_partition_time`.
+`partman: table is partitioned by time, use drop_partition_time`. A `p_keep_table`
+other than 0, 1 or NULL raises `partman: p_keep_table must be 0, 1 or NULL`.
 
 `p_dry_run` 1 returns the statements (`action, statement, message`) without running
 them. A real run returns no result set; the rows are in `partman.partman_result`. Logged

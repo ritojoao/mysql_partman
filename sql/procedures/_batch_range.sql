@@ -18,6 +18,10 @@ BEGIN
   DECLARE v_fwd, v_back TEXT;
   DECLARE v_lop, v_hop VARCHAR(2);
 
+  IF p_size IS NULL OR p_size < 1 THEN
+    CALL _fail('batch size must be at least 1');
+  END IF;
+
   IF p_order = 'DESC' THEN
     SET v_fwd = p_desc, v_back = p_pk, v_lop = '<', v_hop = '>=';
   ELSE
