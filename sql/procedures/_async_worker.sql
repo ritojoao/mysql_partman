@@ -5,7 +5,8 @@ DELIMITER $$
 -- One tick of the async queue (part_async_queue): takes GET_LOCK('partman.async_worker', 0) and returns at once
 -- when another worker holds it. Picks the pending job with the fewest runs (then the oldest), or a running one left by a worker that died (the
 -- lock is held, so no live worker owns it), marks it running, adds 1 to runs and calls partition_data_proc on the
--- table with the stored options. partition_data_proc keeps part_config.partition_data_in_progress at 1 when a run
+-- table with the stored options. Taking over a running job adds 1 to resumes; a running job found with resumes at 3
+-- (a worker stopped during it 4 times: server restart, killed session) is set failed instead. partition_data_proc keeps part_config.partition_data_in_progress at 1 when a run
 -- stops early (batches, max_wait) and sets it to 0 when pmax is empty: 1 leaves the job pending for the next
 -- tick, 0 sets it done. An error sets the job failed and stores the error text in message; the error is not
 -- raised to the caller, so the next tick goes on with the next job. The one exception: a table busy with a manual
@@ -22,6 +23,7 @@ proc: BEGIN
   DECLARE v_left TINYINT;
   DECLARE v_errmsg TEXT;
   DECLARE v_status VARCHAR(16);
+  DECLARE v_resumes TINYINT UNSIGNED;
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -61,8 +63,27 @@ proc: BEGIN
 
   SET v_job = (SELECT id FROM part_async_queue WHERE status IN ('pending', 'running') ORDER BY runs, id LIMIT 1);
   IF v_job IS NOT NULL THEN
+    SELECT status, resumes, table_schema, table_name INTO v_status, v_resumes, v_schema, v_table
+      FROM part_async_queue WHERE id = v_job;
+    IF v_status = 'running' AND v_resumes >= 3 THEN
+      -- a worker stopped during this job 4 times: do not run it again
+      UPDATE part_async_queue
+         SET status = 'failed', finished_at = NOW(),
+             message = 'a worker stopped during this job 4 times (server restart or killed session); see part_log, then queue it again with partition_data_async'
+       WHERE id = v_job AND status = 'running';
+      IF ROW_COUNT() > 0 THEN
+        -- not cancelled between the pick and the update
+        SET v_cid = _config_id(CONCAT(_qi(v_schema), '.', _qi(v_table)));
+        CALL _log(v_cid, 'partition_data', 'error', NULL, CONCAT('async job ', v_job, ' failed: a worker stopped during it 4 times'));
+      END IF;
+      SET v_status = NULL;
+      SET v_job = NULL;
+    END IF;
+  END IF;
+  IF v_job IS NOT NULL THEN
+    -- resumes first: MySQL and MariaDB assign left to right, so status here is still the old one
     UPDATE part_async_queue
-       SET status = 'running', started_at = COALESCE(started_at, NOW()), runs = runs + 1, message = NULL
+       SET resumes = resumes + IF(status = 'running', 1, 0), status = 'running', started_at = COALESCE(started_at, NOW()), runs = runs + 1, message = NULL
      WHERE id = v_job AND status IN ('pending', 'running');
     IF ROW_COUNT() = 0 THEN
       -- cancelled between the pick and the update
@@ -71,7 +92,9 @@ proc: BEGIN
       SELECT table_schema, table_name, options INTO v_schema, v_table, v_opts
         FROM part_async_queue WHERE id = v_job;
       SET v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)), v_cid = _config_id(v_fq);
-      CALL _log(v_cid, 'partition_data', 'ok', NULL, CONCAT('async job ', v_job, ' run started'));
+      CALL _log(v_cid, 'partition_data', 'ok', NULL,
+                CONCAT('async job ', v_job, ' run started',
+                       IF(v_status = 'running', ' (taken over from a worker that stopped during the run)', '')));
       CALL partition_data_proc(v_fq, NULL, v_opts);
       SET v_left = COALESCE((SELECT partition_data_in_progress FROM part_config WHERE id = v_cid), 0);
       IF v_left = 1 THEN

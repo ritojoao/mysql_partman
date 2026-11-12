@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS part_async_queue (
   started_at   DATETIME     NULL,
   finished_at  DATETIME     NULL,
   runs         INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'times the worker started this job',
+  resumes      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'times a worker took this job over from a worker that stopped during the run',
   message      TEXT         NULL COMMENT 'last outcome: error text of a failed job',
   KEY ix_status (status, id)
 ) ENGINE = InnoDB;

@@ -239,7 +239,7 @@ if (( rc != 0 )); then has "$VERSION install is refused on the 0.8.0 layout" "$o
 else fail "$VERSION install is refused on the 0.8.0 layout" "$out"; fi
 out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 applies" || fail "update 0.8.0--0.9.0 applies" "$out"
 eq "update 0.8.0--0.9.0 kept the part_log rows" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log080"
-eq "update 0.8.0--0.9.0 created part_async_queue with 10 columns" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_async_queue'")" "10"
+eq "update 0.8.0--0.9.0 created part_async_queue with 11 columns" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_async_queue'")" "11"
 eq "update 0.8.0--0.9.0 created part_throttle with 5 columns" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_throttle'")" "5"
 eq "update 0.8.0--0.9.0 created the check constraint ck_part_throttle_id" "$(q "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = 'partman' AND TABLE_NAME = 'part_throttle' AND CONSTRAINT_NAME = 'ck_part_throttle_id' AND CONSTRAINT_TYPE = 'CHECK'")" "1"
 eq "update 0.8.0--0.9.0 left: part_async_queue is empty" "$(q "SELECT COUNT(*) FROM partman.part_async_queue")" "0"
