@@ -337,6 +337,7 @@ File names mirror pg_partman where the case is the same.
 | `test-cov-interval-variants.sql` (37) | interval texts: every alias, case and padding, `03 day`, `2 hours`, `3 weeks`, stored normal form, rejected texts with exact messages, no config row after a refusal | 0.9.0 |
 | `test-cov-option-helpers.sql` (33) | `_option_keys`, `_option_bool`, `_option_int`: defaults, accepted types, bounds, exact error messages | 0.9.0 |
 | `test-cov-calendar-functions.sql` (28) | `_time_trunc`, `_time_steps`, `_time_add`: Monday weeks across New Year, quarters, month-end clamp, leap days, range overflow | 0.9.0 |
+| `test-cov-bin-bound-hex.sql` (12) | `_bin_bound_hex`: NULL, `_binary 0x` and `X''` hex, the MariaDB quoted string with `\0`, `\n`, `\r`, `\\` and a doubled quote, short and MAXVALUE input; bounds read back (one with a two-byte utf8 character) from `information_schema` | 0.9.0 |
 | `test-cov-grid-and-names.sql` (20) | `_time_floor` grid per unit, `_time_name` patterns, `_time_literal` | 0.9.0 |
 | `test-cov-plain-helpers.sql` (40) | `_qi`, `_text_format`, `_epoch_factor`, `_part_place`, `_setting`, `_parse_interval` | 0.9.0 |
 | `test-cov-exec-log.sql` (28) | `_exec` and `_log` called directly: ok, dry run and error rows, no retry for other errors, OUT values reset, run id, clock | 0.9.0 |

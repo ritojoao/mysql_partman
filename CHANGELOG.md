@@ -60,6 +60,7 @@ Two new tables, `part_async_queue` and `part_throttle`, and two new columns in `
 
 ### Fixed
 
+- uuid7 and uuid1 control columns work on MariaDB: MariaDB shows a `BINARY(16)` bound whose bytes are valid utf8 as a quoted string instead of hex, and the new internal function `_bin_bound_hex` decodes both forms, so `create_partition` no longer refuses them there. Tests: `test-cov-bin-bound-hex.sql` (12 assertions); `test-uuid-variants.sql` and `test-gap-fill-text-uuid.sql` no longer skip on MariaDB.
 - `_decode_bounds` drops its temporary table `_partition_decoded_t` when the user function of a custom time encoder raises an error, instead of leaving it in the session.
 - MariaDB 10.11 and 11.4 install port: `_run_maintenance` reads `@@GLOBAL.server_uuid` with dynamic SQL on MySQL only, so the install file no longer stops with error 1193; `_create_partition` refuses `PARTITION BY SYSTEM_TIME` tables. MySQL behaviour is unchanged. CI measured the suite on MariaDB 11.4 (2936 passed, 239 failed) and 10.11 (2931 passed, 244 failed); MySQL 8.0.39, 8.4 and latest stay at 3158 passed, 0 failed. See `docs/mariadb.md`.
 - on a `TIMESTAMP` table in a zone with daylight saving, an interval shorter than a day failed with `VALUES LESS THAN value must be strictly increasing` when a step fell in the hour skipped in spring. That step is now left out of `create_partition`, maintenance and `create_partition_time`; the partition before it ends at the end of the gap. `partition_gap_fill` leaves it out too.

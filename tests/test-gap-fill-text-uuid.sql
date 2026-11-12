@@ -49,8 +49,6 @@ CALL tap.log_count_is('tgf.gt', 'gap_fill', 'ok', 1, 'text: nothing more logged'
 INSERT INTO tgf.gt (ts) VALUES ('2026-11-03 10:00:00');
 CALL tap.partition_rows_is('tgf', 'gt', 'p20261103', 1, 'text: a row of the middle day lands in its new partition');
 
--- UUIDv7 is refused on MariaDB (create_partition: uuid7 control columns are not supported on this server version)
-CALL tap.skip_mariadb(46, 'uuid7 control columns are not supported on this server version');
 -- uuid v7 on BINARY(16): the same layout, bounds are the smallest UUID of the instant (UTC)
 CREATE TABLE tgf.gu (id BINARY(16) NOT NULL, v INT, PRIMARY KEY (id))
   PARTITION BY RANGE COLUMNS(id) (

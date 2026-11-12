@@ -12,8 +12,8 @@ DELIMITER $$
 --   range_to_days          an integer, TO_DAYS of the boundary: midnight of that day
 --   range_to_seconds       an integer, TO_SECONDS of the boundary
 --   range_year             an integer, a year: the 1st of January of that year
---   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
---                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
+--   range_columns_uuid7    the smallest UUID of the boundary instant, as the server renders a BINARY(16) literal
+--                          (hex or, on MariaDB, a quoted string; read by _bin_bound_hex): the first 48 bits are the
 --                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
 --   range_columns_uuid1    the smallest time-swapped v1 UUID (UUID_TO_BIN(u, 1)) of the boundary instant, rendered as
 --                          for uuid7: hex digit 1 is the version, the next 15 are the 100 ns intervals since
@@ -25,7 +25,7 @@ DELIMITER $$
 --   range_columns_custom   NULL: the user function time_decoder is needed, which a function cannot call; procedures
 --                          use _decode_value_by (_decode_bounds for a whole table)
 -- Inverse of _time_to_bound.
-CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
+CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80) CHARACTER SET utf8mb4, p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
 RETURN CASE
@@ -44,11 +44,11 @@ RETURN CASE
     CAST(CONCAT(LPAD(CAST(p_desc AS SIGNED), 4, '0'), '-01-01 00:00:00') AS DATETIME)
   WHEN p_method = 'range_columns_uuid7' THEN
     TIMESTAMPADD(SECOND,
-                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
+                 CAST(CONV(SUBSTRING(_bin_bound_hex(p_desc), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid1' THEN
     TIMESTAMPADD(SECOND,
-                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 2, 15), 16, 10) AS UNSIGNED) DIV 10000000 - 12219292800,
+                 CAST(CONV(SUBSTRING(_bin_bound_hex(p_desc), 2, 15), 16, 10) AS UNSIGNED) DIV 10000000 - 12219292800,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid7_text' THEN
     TIMESTAMPADD(SECOND,

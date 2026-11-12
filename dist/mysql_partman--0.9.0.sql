@@ -163,6 +163,55 @@ CREATE TABLE IF NOT EXISTS part_throttle (
   set_by     VARCHAR(128) NULL,
   CONSTRAINT ck_part_throttle_id CHECK (id = 1)
 ) ENGINE = InnoDB;
+DROP FUNCTION IF EXISTS _bin_bound_hex;
+
+DELIMITER $$
+
+-- A BINARY(16) RANGE COLUMNS bound as information_schema.PARTITIONS.PARTITION_DESCRIPTION shows it, to its 32
+-- uppercase hex digits; NULL for NULL and for anything that is not 16 bytes. Servers render the bound in one of two ways:
+--   hex       '_binary 0x019b...' or 'X''019B...''' (MySQL always; MariaDB when the bytes are not valid utf8)
+--   string    '''\Z\0\0...''' (MariaDB when the 16 bytes are valid utf8): the bytes as text between quotes, with
+--             0x00, 0x0A, 0x0D and 0x5C written as \0, \n, \r and \\, and the quote doubled; other bytes as they are
+-- The string form is decoded back to the bytes (\t, \b and \Z are read too).
+CREATE FUNCTION _bin_bound_hex(p_desc VARCHAR(255) CHARACTER SET utf8mb4)
+  RETURNS CHAR(32)
+  DETERMINISTIC NO SQL
+BEGIN
+  DECLARE v_s VARCHAR(255) CHARACTER SET utf8mb4;
+  DECLARE v_bin VARBINARY(255) DEFAULT '';
+  DECLARE v_c VARCHAR(1) CHARACTER SET utf8mb4;
+  DECLARE v_i INT DEFAULT 2;
+  DECLARE v_n INT;
+  IF p_desc IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF p_desc REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$' THEN
+    RETURN UPPER(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 32));
+  END IF;
+  SET v_s = IF(LEFT(p_desc, 8) = '_binary ', SUBSTRING(p_desc, 9), p_desc);
+  SET v_n = CHAR_LENGTH(v_s);
+  IF v_n < 2 OR LEFT(v_s, 1) <> '''' OR RIGHT(v_s, 1) <> '''' THEN
+    RETURN NULL;
+  END IF;
+  WHILE v_i < v_n DO
+    SET v_c = SUBSTRING(v_s, v_i, 1);
+    IF BINARY v_c = CHAR(92) AND v_i + 1 < v_n THEN
+      SET v_i = v_i + 1, v_c = SUBSTRING(v_s, v_i, 1);
+      SET v_bin = CONCAT(v_bin, CASE BINARY v_c
+                                  WHEN '0' THEN UNHEX('00') WHEN 'n' THEN UNHEX('0A') WHEN 'r' THEN UNHEX('0D')
+                                  WHEN 't' THEN UNHEX('09') WHEN 'b' THEN UNHEX('08') WHEN 'Z' THEN UNHEX('1A')
+                                  ELSE CAST(v_c AS BINARY) END);
+    ELSEIF v_c = '''' AND v_i + 1 < v_n AND SUBSTRING(v_s, v_i + 1, 1) = '''' THEN
+      SET v_i = v_i + 1, v_bin = CONCAT(v_bin, UNHEX('27'));
+    ELSE
+      SET v_bin = CONCAT(v_bin, CAST(v_c AS BINARY));
+    END IF;
+    SET v_i = v_i + 1;
+  END WHILE;
+  RETURN IF(LENGTH(v_bin) = 16, HEX(v_bin), NULL);
+END$$
+
+DELIMITER ;
 DROP FUNCTION IF EXISTS _bound_to_time;
 
 DELIMITER $$
@@ -177,8 +226,8 @@ DELIMITER $$
 --   range_to_days          an integer, TO_DAYS of the boundary: midnight of that day
 --   range_to_seconds       an integer, TO_SECONDS of the boundary
 --   range_year             an integer, a year: the 1st of January of that year
---   range_columns_uuid7    the smallest UUID of the boundary instant, as MySQL renders a BINARY(16) literal
---                          ('_binary 0x019B...' or 'X''019B...''' by version): the first 48 bits are the
+--   range_columns_uuid7    the smallest UUID of the boundary instant, as the server renders a BINARY(16) literal
+--                          (hex or, on MariaDB, a quoted string; read by _bin_bound_hex): the first 48 bits are the
 --                          milliseconds since 1970-01-01 00:00:00 UTC, the UTC time (cut to whole seconds)
 --   range_columns_uuid1    the smallest time-swapped v1 UUID (UUID_TO_BIN(u, 1)) of the boundary instant, rendered as
 --                          for uuid7: hex digit 1 is the version, the next 15 are the 100 ns intervals since
@@ -190,7 +239,7 @@ DELIMITER $$
 --   range_columns_custom   NULL: the user function time_decoder is needed, which a function cannot call; procedures
 --                          use _decode_value_by (_decode_bounds for a whole table)
 -- Inverse of _time_to_bound.
-CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80), p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
+CREATE FUNCTION _bound_to_time(p_desc VARCHAR(80) CHARACTER SET utf8mb4, p_method VARCHAR(32), p_epoch VARCHAR(16), p_tz VARCHAR(64))
   RETURNS DATETIME
   NOT DETERMINISTIC NO SQL
 RETURN CASE
@@ -209,11 +258,11 @@ RETURN CASE
     CAST(CONCAT(LPAD(CAST(p_desc AS SIGNED), 4, '0'), '-01-01 00:00:00') AS DATETIME)
   WHEN p_method = 'range_columns_uuid7' THEN
     TIMESTAMPADD(SECOND,
-                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
+                 CAST(CONV(SUBSTRING(_bin_bound_hex(p_desc), 1, 12), 16, 10) AS UNSIGNED) DIV 1000,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid1' THEN
     TIMESTAMPADD(SECOND,
-                 CAST(CONV(SUBSTRING(REGEXP_REPLACE(p_desc, '^(_binary )?(0[xX]|[xX]'')', ''), 2, 15), 16, 10) AS UNSIGNED) DIV 10000000 - 12219292800,
+                 CAST(CONV(SUBSTRING(_bin_bound_hex(p_desc), 2, 15), 16, 10) AS UNSIGNED) DIV 10000000 - 12219292800,
                  CAST('1970-01-01 00:00:00' AS DATETIME))
   WHEN p_method = 'range_columns_uuid7_text' THEN
     TIMESTAMPADD(SECOND,
@@ -1924,18 +1973,18 @@ main: BEGIN
     END IF;
     IF v_pm IN ('range_columns_uuid7', 'range_columns_uuid1') THEN
       -- The bounds must come back from information_schema as the instants that were written: how a BINARY
-      -- literal is rendered there depends on the server version. The table is empty, so undo is safe.
+      -- literal is rendered there depends on the server (_bin_bound_hex reads both forms). The table is empty,
+      -- so undo is safe.
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+                       AND _bin_bound_hex(PARTITION_DESCRIPTION) IS NULL);
       IF v_badn = 0 THEN
         -- the first bound must be the instant that was written
         CALL _encode_time(v_id, _time_add(v_t_first, v_n, v_unit), v_txt);
         SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                        WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = 1
-                         AND UPPER(REGEXP_REPLACE(PARTITION_DESCRIPTION, '^(_binary )?(0[xX]|[xX]'')|''$', ''))
-                             <> SUBSTRING(v_txt, 3, 32));
+                         AND NOT (BINARY _bin_bound_hex(PARTITION_DESCRIPTION) <=> BINARY UPPER(SUBSTRING(v_txt, 3, 32))));
       END IF;
       IF v_badn > 0 THEN
         CALL _exec(v_id, 'create_parent', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
@@ -2051,7 +2100,7 @@ main: BEGIN
       SET v_badn = (SELECT COUNT(*) FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
                        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
-                       AND PARTITION_DESCRIPTION NOT REGEXP '^(_binary )?(0[xX]|[xX]'')[0-9A-Fa-f]{32}''?$');
+                       AND _bin_bound_hex(PARTITION_DESCRIPTION) IS NULL);
       IF v_badn > 0 THEN
         CALL _fail('uuid7 control columns are not supported on this server version');
       END IF;
