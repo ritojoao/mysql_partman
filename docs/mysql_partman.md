@@ -1132,7 +1132,8 @@ exchanges into archive tables in `p_retention_schema` (default: the table's sche
 0 drops. A schema that does not exist raises `partman: schema does not exist: <name>`,
 and calling the id procedure on a time table (or the reverse) raises
 `partman: table is partitioned by time, use drop_partition_time`. A `p_keep_table`
-other than 0, 1 or NULL raises `partman: p_keep_table must be 0, 1 or NULL`.
+other than 0, 1 or NULL raises `partman: p_keep_table must be 0, 1 or NULL`. A `p_dry_run`
+other than 0, 1 or NULL raises `partman: dry_run must be 0, 1 or NULL`.
 
 `p_dry_run` 1 returns the statements (`action, statement, message`) without running
 them. A real run returns no result set; the rows are in `partman.partman_result`. Logged

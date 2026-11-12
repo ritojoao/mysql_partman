@@ -217,10 +217,11 @@ main: BEGIN
       SET v_cap = v_cap * 2 + 1;
     END IF;
     IF v_need > v_cap THEN
-      CALL _fail(CONCAT('option epoch: ', v_epoch, ' values up to the year 2100 (', v_need, ') do not fit a ',
+      -- worst case: 9 + 50 literal + 12 (epoch) + 15 (bigint unsigned) + 19 (value) = 105 characters, under the 128 of _fail
+      CALL _fail(CONCAT('option epoch: ', v_epoch, ' needs a wider column than ',
                         -- MariaDB still reports the integer display width, int(11); MySQL 8 does not
                         IF(_server_flavor() = 'mariadb', REGEXP_REPLACE(v_coltype, '^([a-z]*int)[(][0-9]+[)]', '\\1'), v_coltype),
-                        ' column; use a wider column or a coarser epoch'));
+                        ' (value ', v_need, ')'));
     END IF;
   ELSEIF v_ctype IN ('date', 'datetime') THEN
     SET v_type = 'time';
@@ -725,8 +726,9 @@ main: BEGIN
       ELSEIF v_method = 'LIST COLUMNS' AND v_ne = v_nc THEN
         CALL _fail(CONCAT('a LIST COLUMNS(', v_col, ') table: use option list (id column, one id per partition) to adopt it'));
       END IF;
-      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, ') or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(',
-                        v_col, ')), found ', v_method));
+      -- found <method> comes first so a cut never drops it; worst case: 9 + 78 literal + 13 (method) + 20 (column) = 120 characters
+      CALL _fail(CONCAT('found ', v_method, '; need RANGE COLUMNS(', LEFT(v_col, 20),
+                        ') or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP)'));
     END IF;
     IF v_apm IN ('range_to_days', 'range_to_seconds', 'range_year') AND (v_pm <> 'range_columns' OR v_type <> 'time') THEN
       CALL _fail('a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid');

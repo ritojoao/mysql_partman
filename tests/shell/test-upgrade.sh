@@ -59,11 +59,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 162
+tap_plan 164
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 162; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 164; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -275,11 +275,15 @@ eq "time_encoder and time_decoder sit before created_at" "$(q "SELECT GROUP_CONC
 # a run that stopped before the last step (the index) can be repeated
 settings_rows=$(q "SELECT COUNT(*) FROM partman.part_settings")
 q "ALTER TABLE partman.part_log DROP KEY ix_config_run"
+out=$(sql < "$DIST" 2>&1); rc=$?
+if (( rc != 0 )); then has "$VERSION install is refused when ix_config_run is missing" "$out" "partman: part_log has an older layout (index ix_config_run missing); finish updates/mysql_partman--0.8.0--0.9.0.sql"
+else fail "$VERSION install is refused when ix_config_run is missing" "$out"; fi
 out=$(sql < "$UPD89" 2>&1) && pass "update 0.8.0--0.9.0 repeats after a stop before the index" || fail "update 0.8.0--0.9.0 repeats after a stop before the index" "$out"
 eq "repeated update 0.8.0--0.9.0 created ix_config_run again" "$(q "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log' AND INDEX_NAME = 'ix_config_run'")" "1"
 eq "repeated update 0.8.0--0.9.0 left one time_encoder column" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME = 'time_encoder'")" "1"
 eq "repeated update 0.8.0--0.9.0 left one time_decoder column" "$(q "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME = 'time_decoder'")" "1"
 eq "repeated update 0.8.0--0.9.0 did not duplicate part_settings rows" "$(q "SELECT COUNT(*) FROM partman.part_settings")" "$settings_rows"
+out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs after the repeated update" || fail "$VERSION installs after the repeated update" "$out"
 
 settings_chain=$(q "SELECT GROUP_CONCAT(CONCAT_WS('|', name, value, description) ORDER BY name SEPARATOR ';') FROM partman.part_settings")
 q "DROP DATABASE partman"

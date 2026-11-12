@@ -224,8 +224,8 @@ Zabbix documents partitioning of `history*` and `trends*` with a stored procedur
 creates and drops partitions on `RANGE (clock)`, with `clock` an `INT`, and no `pmax`.
 Neither is adopted as it is:
 
-- `RANGE (clock)` is refused (`table must be partitioned by RANGE COLUMNS(clock) or RANGE
-  (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(clock)), found RANGE`). Change the partitioning
+- `RANGE (clock)` is refused (`found RANGE; need RANGE COLUMNS(clock) or RANGE
+  (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP)`). Change the partitioning
   to `RANGE COLUMNS(clock)` with the same bounds (a blocking rebuild; on a big history
   table use path B instead, copying into a new table).
 - A signed `INT` column is refused for epoch seconds because its values end in 2038.
@@ -302,7 +302,7 @@ The method is chosen by the layout; you only pass the column, the interval and t
 options. A layout that does not fit is refused, and nothing is registered. The messages,
 and what to do:
 
-- `table must be partitioned by RANGE COLUMNS(<col>) or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(<col>)), found <method>`:
+- `found <method>; need RANGE COLUMNS(<col>) or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP)`:
   the expression is something else, such as `RANGE (id)`, `RANGE (MONTH(dt))`,
   `RANGE (TO_DAYS(dt) DIV 7)`, `HASH` or `KEY`. Rebuild with `RANGE COLUMNS` (a blocking
   `ALTER TABLE ... PARTITION BY`, the same as path A), or copy into a new table (path B).

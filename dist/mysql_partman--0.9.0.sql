@@ -77,6 +77,15 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: part_config has an older layout; apply updates/mysql_partman--0.8.0--0.9.0.sql first';
   END IF;
+  -- The update adds ix_config_run last: a run that stopped before it left the columns but not the index.
+  IF EXISTS (SELECT 1 FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS
+                      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log'
+                        AND INDEX_NAME = 'ix_config_run') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: part_log has an older layout (index ix_config_run missing); finish updates/mysql_partman--0.8.0--0.9.0.sql';
+  END IF;
 END$$
 
 DELIMITER ;
@@ -1569,10 +1578,11 @@ main: BEGIN
       SET v_cap = v_cap * 2 + 1;
     END IF;
     IF v_need > v_cap THEN
-      CALL _fail(CONCAT('option epoch: ', v_epoch, ' values up to the year 2100 (', v_need, ') do not fit a ',
+      -- worst case: 9 + 50 literal + 12 (epoch) + 15 (bigint unsigned) + 19 (value) = 105 characters, under the 128 of _fail
+      CALL _fail(CONCAT('option epoch: ', v_epoch, ' needs a wider column than ',
                         -- MariaDB still reports the integer display width, int(11); MySQL 8 does not
                         IF(_server_flavor() = 'mariadb', REGEXP_REPLACE(v_coltype, '^([a-z]*int)[(][0-9]+[)]', '\\1'), v_coltype),
-                        ' column; use a wider column or a coarser epoch'));
+                        ' (value ', v_need, ')'));
     END IF;
   ELSEIF v_ctype IN ('date', 'datetime') THEN
     SET v_type = 'time';
@@ -2077,8 +2087,9 @@ main: BEGIN
       ELSEIF v_method = 'LIST COLUMNS' AND v_ne = v_nc THEN
         CALL _fail(CONCAT('a LIST COLUMNS(', v_col, ') table: use option list (id column, one id per partition) to adopt it'));
       END IF;
-      CALL _fail(CONCAT('table must be partitioned by RANGE COLUMNS(', v_col, ') or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP(',
-                        v_col, ')), found ', v_method));
+      -- found <method> comes first so a cut never drops it; worst case: 9 + 78 literal + 13 (method) + 20 (column) = 120 characters
+      CALL _fail(CONCAT('found ', v_method, '; need RANGE COLUMNS(', LEFT(v_col, 20),
+                        ') or RANGE (TO_DAYS|TO_SECONDS|YEAR|UNIX_TIMESTAMP)'));
     END IF;
     IF v_apm IN ('range_to_days', 'range_to_seconds', 'range_year') AND (v_pm <> 'range_columns' OR v_type <> 'time') THEN
       CALL _fail('a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid');
@@ -2384,7 +2395,13 @@ proc: BEGIN
         END IF;
         -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
         -- in a TIMESTAMP zone): no partition is made for it
-        CALL _encode_time(p_id, v_t_lo, v_b_lo);
+        -- Step j's upper bound is step j+1's lower bound: encode it once and reuse it (v_b_hi keeps its
+        -- value from the previous step, also across chunks)
+        IF v_j = 0 THEN
+          CALL _encode_time(p_id, v_t_lo, v_b_lo);
+        ELSE
+          SET v_b_lo = v_b_hi;
+        END IF;
         CALL _encode_time(p_id, v_t_hi, v_b_hi);
         IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
           CALL _fail('time encoder returned NULL for a partition bound');
@@ -3319,7 +3336,13 @@ proc: BEGIN
       END IF;
       -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
       -- in a TIMESTAMP zone): no partition is made for it
-      CALL _encode_time(p_id, v_t_lo, v_b_lo);
+      -- Step k's upper bound is step k+1's lower bound: encode it once and reuse it (v_b_hi keeps its value
+      -- from the previous step even when that step was zero-width)
+      IF v_k = 0 THEN
+        CALL _encode_time(p_id, v_t_lo, v_b_lo);
+      ELSE
+        SET v_b_lo = v_b_hi;
+      END IF;
       CALL _encode_time(p_id, v_t_hi, v_b_hi);
       IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
         CALL _fail('time encoder returned NULL for a partition bound');
@@ -3390,8 +3413,10 @@ proc: BEGIN
     SET v_cur = NULL, v_aname = NULL;
     IF v_ptype = 'time' THEN
       IF v_t_ref IS NOT NULL THEN
-        -- premake changed the layout: decode again
-        CALL _decode_bounds(p_id, 0);
+        -- premake changed the layout: decode again. A dry run changes nothing, so the decoded rows stay valid
+        IF NOT p_dry_run THEN
+          CALL _decode_bounds(p_id, 0);
+        END IF;
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN
@@ -3424,7 +3449,7 @@ proc: BEGIN
                      ') partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.'));
   ELSEIF v_retention IS NOT NULL AND v_retention <> '' THEN
     CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, NULL, p_dry_run,
-                      v_ptype = 'time' AND NOT v_created, v_rfail);
+                      v_ptype = 'time' AND (NOT v_created OR p_dry_run), v_rfail);
     IF v_rfail THEN
       SET v_failed = TRUE;
     END IF;
@@ -4686,10 +4711,13 @@ DELIMITER $$
 -- configured value; with no retention configured and none given it raises an error. The last partition
 -- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions
 -- into archive tables (in p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns
--- the statements (action, statement, message) without running them. Logged as retention, like maintenance does.
+-- the statements (action, statement, message) without running them; a p_dry_run other than 0, 1 or NULL is refused. Logged as retention, like maintenance does.
 CREATE PROCEDURE drop_partition_id(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
+  IF p_dry_run IS NOT NULL AND p_dry_run NOT IN (0, 1) THEN
+    CALL _fail('dry_run must be 0, 1 or NULL');
+  END IF;
   CALL _drop_partition(p_table, 'id', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE), NULL, NULL);
 END$$
 
@@ -4702,10 +4730,13 @@ DELIMITER $$
 -- configured value; with no retention configured and none given it raises an error. The last partition
 -- before pmax (the last one when there is no pmax) is never removed. p_keep_table 1 exchanges the partitions
 -- into archive tables (in p_retention_schema, default the table's schema), 0 drops them. p_dry_run 1 returns
--- the statements (action, statement, message) without running them. Logged as retention, like maintenance does.
+-- the statements (action, statement, message) without running them; a p_dry_run other than 0, 1 or NULL is refused. Logged as retention, like maintenance does.
 CREATE PROCEDURE drop_partition_time(IN p_table VARCHAR(261), IN p_retention VARCHAR(32), IN p_keep_table TINYINT,
                                    IN p_retention_schema VARCHAR(64), IN p_dry_run BOOL)
 BEGIN
+  IF p_dry_run IS NOT NULL AND p_dry_run NOT IN (0, 1) THEN
+    CALL _fail('dry_run must be 0, 1 or NULL');
+  END IF;
   CALL _drop_partition(p_table, 'time', p_retention, p_keep_table, p_retention_schema, COALESCE(p_dry_run, FALSE), NULL, NULL);
 END$$
 

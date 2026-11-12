@@ -223,7 +223,13 @@ proc: BEGIN
       END IF;
       -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
       -- in a TIMESTAMP zone): no partition is made for it
-      CALL _encode_time(p_id, v_t_lo, v_b_lo);
+      -- Step k's upper bound is step k+1's lower bound: encode it once and reuse it (v_b_hi keeps its value
+      -- from the previous step even when that step was zero-width)
+      IF v_k = 0 THEN
+        CALL _encode_time(p_id, v_t_lo, v_b_lo);
+      ELSE
+        SET v_b_lo = v_b_hi;
+      END IF;
       CALL _encode_time(p_id, v_t_hi, v_b_hi);
       IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
         CALL _fail('time encoder returned NULL for a partition bound');
@@ -294,8 +300,10 @@ proc: BEGIN
     SET v_cur = NULL, v_aname = NULL;
     IF v_ptype = 'time' THEN
       IF v_t_ref IS NOT NULL THEN
-        -- premake changed the layout: decode again
-        CALL _decode_bounds(p_id, 0);
+        -- premake changed the layout: decode again. A dry run changes nothing, so the decoded rows stay valid
+        IF NOT p_dry_run THEN
+          CALL _decode_bounds(p_id, 0);
+        END IF;
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
     ELSEIF v_i_max IS NOT NULL THEN
@@ -328,7 +336,7 @@ proc: BEGIN
                      ') partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.'));
   ELSEIF v_retention IS NOT NULL AND v_retention <> '' THEN
     CALL _retention_apply(p_id, v_retention, v_keep, v_rschema, v_keepidx, v_i_max, NULL, p_dry_run,
-                      v_ptype = 'time' AND NOT v_created, v_rfail);
+                      v_ptype = 'time' AND (NOT v_created OR p_dry_run), v_rfail);
     IF v_rfail THEN
       SET v_failed = TRUE;
     END IF;

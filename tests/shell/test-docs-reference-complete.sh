@@ -56,7 +56,7 @@ report() {
   if [[ $# -eq 0 ]]; then pass "$desc"; else fail "$desc" "missing: $*"; fi
 }
 
-tap_plan 13
+tap_plan 14
 
 # 1. Every public routine is documented.
 mapfile -t ROUTINES < <(routines)
@@ -185,5 +185,23 @@ while IFS= read -r line; do
 done < <(grep -E '^CALL partman\.[a-z_]+\(((p_[a-z_]+(, *)?)+)\);' <<< "$DOC_TEXT" | sed -E 's/\);.*/);/')
 (( ncalls >= 10 )) || missing+=("(only $ncalls CALL lines found)")
 report "doc CALL signatures ($ncalls) use the declared parameter names" "${missing[@]}"
+
+# 12. The default of each part_config column in the doc table matches the DEFAULT in sql/tables/part_config.sql
+# (numeric and string defaults; a doc cell may continue after the default, as in `1 (0 before 0.3.0)`).
+missing=()
+ncmp=0
+# The part_config column table: from "One row per managed table" up to the next heading.
+PC_DOC="$(sed -n '/^One row per managed table\./,/^### part_settings/p' <<< "$DOC_TEXT")"
+while IFS='|' read -r col sqldef; do
+  row="$(grep -E "^\| \`$col\` \|" <<< "$PC_DOC" | head -n 1)"
+  if [[ -z "$row" ]]; then missing+=("$col (no doc row)"); continue; fi
+  cell="$(awk -F'|' '{print $4}' <<< "$row" | tr -d '`"'"'" | sed -E 's/^ +| +$//g')"
+  ncmp=$((ncmp + 1))
+  [[ "$cell" == "$sqldef" || "$cell" == "$sqldef "* ]] || missing+=("$col (doc: $cell, sql: $sqldef)")
+done < <(tr -d '\r' < "$SQL_DIR/tables/part_config.sql" | sed -n '/^CREATE TABLE/,/^) *ENGINE/p' \
+  | sed -E "s/^[[:space:]]*([a-z_][a-z0-9_]*)[[:space:]].*[[:space:]]DEFAULT[[:space:]]+('[^']*'|[0-9]+)([[:space:],].*)?$/\1|\2/" \
+  | grep -E '^[a-z_][a-z0-9_]*\|' | tr -d "'")
+(( ncmp >= 10 )) || missing+=("(only $ncmp columns compared)")
+report "part_config defaults in the doc table match sql/tables/part_config.sql ($ncmp)" "${missing[@]}"
 
 tap_finish

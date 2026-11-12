@@ -117,7 +117,7 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.r1'', ''ts'', ''1 day'', '
 CREATE TABLE t.r2 (id BIGINT NOT NULL AUTO_INCREMENT, ts INT NOT NULL, PRIMARY KEY (id, ts))
   PARTITION BY RANGE COLUMNS (ts) (PARTITION p1 VALUES LESS THAN (1794355200), PARTITION pmax VALUES LESS THAN (MAXVALUE));
 CALL tap.throws_ok('CALL partman.create_partition(''t.r2'', ''ts'', ''1 day'', ''{"epoch": "milliseconds", "premake": 1}'')',
-                   '^partman: option epoch: milliseconds values up to the year 2100', 'unit that does not fit the column');
+                   '^partman: option epoch: milliseconds needs a wider column than', 'unit that does not fit the column');
 CREATE TABLE t.r3 (id BIGINT NOT NULL AUTO_INCREMENT, ts BIGINT NOT NULL, PRIMARY KEY (id, ts))
   PARTITION BY RANGE COLUMNS (ts) (PARTITION p1 VALUES LESS THAN (1794355200000), PARTITION p2 VALUES LESS THAN (1794441600000));
 CALL tap.throws_ok('CALL partman.create_partition(''t.r3'', ''ts'', ''1 day'', ''{"epoch": "milliseconds", "premake": 1}'')',

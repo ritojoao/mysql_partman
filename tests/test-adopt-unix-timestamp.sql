@@ -110,7 +110,7 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.r2'', ''created'', ''1 day
 CREATE TABLE t.r3 (id BIGINT NOT NULL AUTO_INCREMENT, created TIMESTAMP NOT NULL, PRIMARY KEY (id, created))
   PARTITION BY RANGE (UNIX_TIMESTAMP(created) DIV 2) (PARTITION p1 VALUES LESS THAN (1794366000), PARTITION pmax VALUES LESS THAN (MAXVALUE));
 CALL tap.throws_ok('CALL partman.create_partition(''t.r3'', ''created'', ''1 day'', ''{"premake": 1}'')',
-                   '^partman: table must be partitioned by RANGE COLUMNS', 'another expression refused');
+                   '^partman: found .*; need RANGE COLUMNS', 'another expression refused');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_config WHERE table_name IN (''r1'', ''r2'', ''r3'')', '0', 'nothing registered after the refusals');
 
 SET SESSION time_zone = SYSTEM;

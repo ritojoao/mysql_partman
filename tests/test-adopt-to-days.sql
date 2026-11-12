@@ -137,7 +137,7 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.r2'', ''created'', ''1 day
 CREATE TABLE t.r3 (id BIGINT NOT NULL AUTO_INCREMENT, created DATETIME NOT NULL, PRIMARY KEY (id, created))
   PARTITION BY RANGE (TO_DAYS(created) + 1) (PARTITION p1 VALUES LESS THAN (740297), PARTITION pmax VALUES LESS THAN (MAXVALUE));
 CALL tap.throws_ok('CALL partman.create_partition(''t.r3'', ''created'', ''1 day'', ''{"premake": 1}'')',
-                   '^partman: table must be partitioned by RANGE COLUMNS\\(created\\) or RANGE \\(TO_DAYS', 'another expression refused');
+                   '^partman: found .*; need RANGE COLUMNS\\(created\\) or RANGE \\(TO_DAYS', 'another expression refused');
 CALL tap.throws_ok('CALL partman.create_parent(''t.r1'', ''created'', ''id'', ''10'', 2)',
                    '^partman: id partitioning needs an integer column', 'created is not an id column');
 

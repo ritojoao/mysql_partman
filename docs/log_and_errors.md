@@ -171,7 +171,7 @@ Option checks of `create_parent` (and of the routines that read an options JSON)
 | `option premake must be an integer between <min> and 8000` | premake is not an integer, is below the minimum (0), or is above 8000 |
 | `option epoch must be one of none, seconds, milliseconds, microseconds, nanoseconds` | another value, or not a string |
 | `option epoch needs an integer column, <column> is <type>` | option `epoch` is set and the control column is not an integer type |
-| `option epoch: <unit> values up to the year 2100 (<type>) do not fit a <column type> column; use a wider column or a coarser epoch` | the largest value of that unit for the year 2100 is bigger than the column type can hold (an unsigned column holds twice as much) |
+| `option epoch: <unit> needs a wider column than <column type> (value <need>)` | the largest value of that unit for the year 2100 (`<need>`) is bigger than the column type can hold (an unsigned column holds twice as much); use a wider column or a coarser epoch |
 | `option text_format must be one of datetime, date, compact, iso8601, yyyymmdd` | another value |
 | `option text_format needs a CHAR or VARCHAR column` | option `text_format` is set and the control column is not CHAR or VARCHAR |
 | `column is shorter than text_format <format>` | the column is shorter than the format needs: 19 characters for datetime and iso8601, 14 for compact, 10 for date, 8 for yyyymmdd |
@@ -228,7 +228,7 @@ Adopting a table that is already partitioned (`create_parent` on a partitioned t
 | `option list needs a table partitioned by LIST COLUMNS(<column>), found <method>` | option `list` on a table that is partitioned another way |
 | `a LIST COLUMNS(<column>) table: use option list (id column, one id per partition) to adopt it` | the table is `LIST COLUMNS` on the control column and option `list` was not given |
 | `a LIST COLUMNS layout is adopted only when every partition holds exactly one integer value, VALUES IN (id)` | a partition lists several values or a non-integer, or there is no partition |
-| `table must be partitioned by RANGE COLUMNS(<column>) or RANGE (TO_DAYS\|TO_SECONDS\|YEAR\|UNIX_TIMESTAMP(<column>)), found <method>` | the table is partitioned by another method, or by another column or expression |
+| `found <method>; need RANGE COLUMNS(<column>) or RANGE (TO_DAYS\|TO_SECONDS\|YEAR\|UNIX_TIMESTAMP)` | the table is partitioned by another method, or by another column or expression |
 | `a TO_DAYS, TO_SECONDS or YEAR layout needs a DATE or DATETIME column, without option epoch or uuid` | a TO_DAYS, TO_SECONDS or YEAR table whose column is not DATE or DATETIME, or with option `epoch` or `uuid` |
 | `a UNIX_TIMESTAMP layout needs a TIMESTAMP column, <column> is <type>` | the table is partitioned by `UNIX_TIMESTAMP(<column>)` and the column is not TIMESTAMP |
 | `a TIMESTAMP column needs RANGE (UNIX_TIMESTAMP(<column>)), found <method>` | a TIMESTAMP control column on a table not partitioned by `UNIX_TIMESTAMP(<column>)` |
@@ -337,7 +337,7 @@ The lock rows apply to real runs only. The in-progress check (`has not finished`
 | `analyze must be 0, 1 or NULL` | the `p_analyze` argument of `run_maintenance` has another value | pass `0`, `1` or `NULL` |
 | `p_keep_table must be 0, 1 or NULL` | the `p_keep_table` argument of the drop procedure has another value | pass `0`, `1` or `NULL` |
 | `p_keep_index must be 0, 1 or NULL` | the `p_keep_index` argument of the drop procedure has another value | pass `0`, `1` or `NULL` |
-| `dry_run must be 0, 1 or NULL` | the `p_dry_run` argument of `run_maintenance_table` or `partition_gap_fill` has another value | pass `0`, `1` or `NULL` |
+| `dry_run must be 0, 1 or NULL` | the `p_dry_run` argument of `run_maintenance_table`, `partition_gap_fill`, `drop_partition_time` or `drop_partition_id` has another value | pass `0`, `1` or `NULL` |
 | `exact_count must be 0, 1 or NULL` | the `p_exact_count` argument of `check_default` has another value | pass `0`, `1` or `NULL` |
 | `keep_config must be 0, 1 or NULL` | the `p_keep_config` argument of `undo_partition` has another value | pass `0`, `1` or `NULL` |
 | `batch size must be at least 1` | the batch size given to the keyset helper of `partition_data_proc` and `undo_partition_proc` is 0, negative or NULL | pass a batch size of 1 or more |
@@ -476,6 +476,10 @@ first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3
 `time_decoder` (`0.8.0--0.9.0`). The step 0.7.0 to 0.8.0 is the only one with no check: it changes no table.
 The step 0.8.0 to 0.9.0 adds `time_encoder` and `time_decoder`, and the routines name them, so the update must
 come first. Apply the script, then install again. See [upgrading.md](upgrading.md).
+
+A 0.8.0 to 0.9.0 update that stopped before its last step leaves `part_log` without the index `ix_config_run`.
+The install then stops with `partman: part_log has an older layout (index ix_config_run missing); finish
+updates/mysql_partman--0.8.0--0.9.0.sql`. Run the update again, then install.
 
 ### Internal
 

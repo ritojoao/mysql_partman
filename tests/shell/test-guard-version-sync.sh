@@ -20,10 +20,20 @@ version_lines() {
     | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g'
 }
 
-tap_plan 5
+# mode_lines FILE: from the sql_mode condition through the SIGNAL with the sql_mode message, same cleanup.
+mode_lines() {
+  tr -d '\r' < "$1" \
+    | sed -n "/@@SESSION.sql_mode LIKE/,/install needs a sql_mode without ORACLE/p" \
+    | grep -vE '^[[:space:]]*--' \
+    | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g'
+}
+
+tap_plan 7
 
 G="$(version_lines "$GUARDS")"
 U="$(version_lines "$UPDATE")"
+GM="$(mode_lines "$GUARDS")"
+UM="$(mode_lines "$UPDATE")"
 
 if [[ "$G" == *"$MSG"* && "$G" == *"SUBSTRING_INDEX"* ]]; then pass "sql/guards.sql: version check found"
 else fail "sql/guards.sql: version check found" "extracted text: $G"; fi
@@ -42,5 +52,12 @@ if grep -qF "$MSG" "$GUARDS" && grep -qF "$MSG" "$UPDATE" && grep -qF "SUBSTRING
    && grep -q "5.5.5-" "$SERVER_VERSION"; then
   pass "the version message is in both guard copies and _server_version.sql names the 5.5.5- rule"
 else fail "the version message is in both guard copies and _server_version.sql names the 5.5.5- rule"; fi
+
+if [[ "$GM" == *ORACLE* && "$GM" == *NO_BACKSLASH_ESCAPES* && "$UM" == *ORACLE* && "$UM" == *NO_BACKSLASH_ESCAPES* ]]; then
+  pass "both guard copies refuse ORACLE and NO_BACKSLASH_ESCAPES"
+else fail "both guard copies refuse ORACLE and NO_BACKSLASH_ESCAPES" "guards: $GM / update: $UM"; fi
+
+if [[ -n "$GM" && "$GM" == "$UM" ]]; then pass "guards.sql and the 0.8.0--0.9.0 update script have the same sql_mode check"
+else fail "guards.sql and the 0.8.0--0.9.0 update script have the same sql_mode check" "$(diff <(echo "$GM") <(echo "$UM"))"; fi
 
 tap_finish

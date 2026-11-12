@@ -24,12 +24,12 @@ INSERT INTO tz.history VALUES (1, 1794300000, 1.5, 0);
 
 -- the epoch fit check comes first: a signed INT ends in 2038
 CALL tap.throws_ok('CALL partman.create_partition(''tz.history'', ''clock'', ''1 day'', ''{"epoch": "seconds", "pmax": false, "premake": 7, "retention": "30 day", "retention_keep_table": false}'')',
-                   '^partman: option epoch: seconds values up to the year 2100', 'signed INT clock is refused for epoch seconds');
+                   '^partman: option epoch: seconds needs a wider column than', 'signed INT clock is refused for epoch seconds');
 
 -- INT UNSIGNED fits; RANGE (clock) is still refused
 ALTER TABLE tz.history MODIFY clock INT UNSIGNED NOT NULL DEFAULT 0;
 CALL tap.throws_ok('CALL partman.create_partition(''tz.history'', ''clock'', ''1 day'', ''{"epoch": "seconds", "pmax": false, "premake": 7, "retention": "30 day", "retention_keep_table": false}'')',
-                   '^partman: table must be partitioned by RANGE COLUMNS', 'RANGE (clock) is refused');
+                   '^partman: found .*; need RANGE COLUMNS', 'RANGE (clock) is refused');
 
 -- rebuild to RANGE COLUMNS(clock) with the same bounds and names, then the guide's call
 ALTER TABLE tz.history PARTITION BY RANGE COLUMNS (clock) (

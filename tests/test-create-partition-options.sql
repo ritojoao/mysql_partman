@@ -87,9 +87,9 @@ CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"epoch": "seconds"}'')',
                    '^partman: option epoch needs an integer column', 'epoch on a DATETIME column');
 CALL tap.throws_ok('CALL partman.create_partition(''t.ei'', ''ts'', ''1 day'', ''{"epoch": "milliseconds"}'')',
-                   '^partman: option epoch: milliseconds values up to the year 2100 .* do not fit a int column', 'INT too small for milliseconds');
+                   '^partman: option epoch: milliseconds needs a wider column than int \\(value [0-9]+\\)$', 'INT too small for milliseconds');
 CALL tap.throws_ok('CALL partman.create_partition(''t.ei'', ''ts'', ''1 day'', ''{"epoch": "nanoseconds"}'')',
-                   '^partman: option epoch: nanoseconds values up to the year 2100 .* do not fit', 'INT too small for nanoseconds');
+                   '^partman: option epoch: nanoseconds needs a wider column than', 'INT too small for nanoseconds');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"pmax": "no"}'')',
                    '^partman: option pmax', 'pmax as string');
 CALL tap.throws_ok('CALL partman.create_partition(''t.rej'', ''created_at'', ''1 day'', ''{"allow_copy": "yes"}'')',

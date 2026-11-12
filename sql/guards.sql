@@ -69,6 +69,15 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: part_config has an older layout; apply updates/mysql_partman--0.8.0--0.9.0.sql first';
   END IF;
+  -- The update adds ix_config_run last: a run that stopped before it left the columns but not the index.
+  IF EXISTS (SELECT 1 FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS
+                      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_log'
+                        AND INDEX_NAME = 'ix_config_run') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'partman: part_log has an older layout (index ix_config_run missing); finish updates/mysql_partman--0.8.0--0.9.0.sql';
+  END IF;
 END$$
 
 DELIMITER ;

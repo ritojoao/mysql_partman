@@ -18,7 +18,8 @@
 -- looks for that name). It looks at the index, which is the last step: a run that stopped before it can be repeated,
 -- because every earlier step (ADD COLUMN only when missing, MODIFY with the full column definition, CREATE TABLE IF
 -- NOT EXISTS, INSERT IGNORE) is
--- harmless to run again.
+-- harmless to run again. The dist install is also refused when part_log lacks ix_config_run (a run that stopped
+-- before the index); the fix is to run this update again.
 
 USE partman;
 

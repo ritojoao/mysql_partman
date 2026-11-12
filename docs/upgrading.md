@@ -77,6 +77,8 @@ named update script (or run `bin/upgrade.sh`, which applies them all in order) a
 
 The 0.8.0 to 0.9.0 update script also refuses a server older than MySQL 8.0 or MariaDB 10.11 with `partman: requires MySQL 8.0+ or MariaDB 10.11+`, the same message as the dist file, before it changes anything.
 
+The dist file is also refused when `part_log` lacks the index `ix_config_run`, with `partman: part_log has an older layout (index ix_config_run missing); finish updates/mysql_partman--0.8.0--0.9.0.sql`. This means the 0.8.0 to 0.9.0 update stopped before its last step. Run the update again, then load the dist file.
+
 ## What the updates touch
 
 Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue` and `partman.part_throttle` and add the settings `test_hooks` and `schema_lock_wait` to `partman.part_settings` (and reword three setting descriptions). They never alter a managed table or

@@ -164,7 +164,13 @@ proc: BEGIN
         END IF;
         -- A step whose two ends give the same bound is zero-width (the hour skipped when clocks go forward
         -- in a TIMESTAMP zone): no partition is made for it
-        CALL _encode_time(p_id, v_t_lo, v_b_lo);
+        -- Step j's upper bound is step j+1's lower bound: encode it once and reuse it (v_b_hi keeps its
+        -- value from the previous step, also across chunks)
+        IF v_j = 0 THEN
+          CALL _encode_time(p_id, v_t_lo, v_b_lo);
+        ELSE
+          SET v_b_lo = v_b_hi;
+        END IF;
         CALL _encode_time(p_id, v_t_hi, v_b_hi);
         IF v_b_lo IS NULL OR v_b_hi IS NULL THEN
           CALL _fail('time encoder returned NULL for a partition bound');
