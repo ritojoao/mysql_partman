@@ -420,7 +420,9 @@ table only with `--drop`; see [Scripts in the reference](mysql_partman.md#script
 **This checklist has not been run against a real RDS, Aurora, Cloud SQL or Azure instance.** Run it
 on a scratch instance of each service before a release, from a client with TLS. Record the engine
 version and the result of every step. A step that does not give the expected result is a bug in this page
-or in the code; open an issue with the output.
+or in the code; open an issue with the output. The restrictions part (binary log on, `log_bin_trust_function_creators = 0`,
+scheduler off, a master user without SUPER) is already exercised by `tests/replication/rds.sh`; what only a real instance
+can show is the provider plumbing.
 
 Use a scratch schema `mpm_check` and the account that will install. Replace `<region>`, bucket and role
 names.
