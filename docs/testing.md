@@ -185,8 +185,12 @@ says how to remove it by hand instead of touching it.
 
 With `STATEMENT`, the purge of `part_log` (`DELETE ... ORDER BY ... LIMIT`) is flagged unsafe by the server; the test
 prints the number of such lines in the source log as information and relies on the `CHECKSUM TABLE` and row-count
-assertions to show that the replica did not diverge. Group Replication, InnoDB Cluster, Galera and the online schema
+assertions to show that the replica did not diverge. InnoDB Cluster multi-primary, Galera and the online schema
 change tools are not covered.
+
+`tests/replication/group.sh [image]` (default `mysql:8.4`) starts two Group Replication nodes in single-primary mode
+(containers `mpm-gr-*`, own network, removed on exit) and checks that maintenance runs on the primary and replicates,
+that a secondary skips without error, and that maintenance follows a primary switch. It is not part of `tests/run.sh`.
 
 ## Test inventory and the mapping to pg_partman
 

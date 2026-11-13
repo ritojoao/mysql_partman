@@ -144,7 +144,7 @@ Status: 7.1, 7.2 and 7.4 are done and already in the 0.6.0 tree (`bin/create_def
 |---|---|
 | 7.1 | `bin/create_definer.sql`; `shell/test-least-privilege.sh` installs and runs everything as that account. |
 | 7.2 | `bin/dump_partition.sh` with checksum and verified drop; test. |
-| 7.3 | Group Replication primary check; RDS/Aurora section verified against a real instance (manual checklist in `docs/`). |
+| 7.3 | Group Replication primary check (done: `tests/replication/group.sh`); RDS/Aurora section verified against a real instance (manual checklist in `docs/`). |
 | 7.4 | Exporter examples (`docs/monitoring.md`: sql_exporter and mysqld_exporter custom queries, alert rules). CHANGELOG, 0.8.0. |
 
 ### M8 — 0.9.0 and 1.0.0
