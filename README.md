@@ -2,7 +2,7 @@
 
 **Set it up once. Never think about MySQL partitions again.**
 
-[![test](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml/badge.svg)](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml)
+[![tested on](https://img.shields.io/badge/tested%20on-MySQL%208.0%20%7C%208.4%20%7C%20latest%20%7C%20MariaDB%2010.11%20%7C%2011.4-success.svg)](docs/testing.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 PostgreSQL has had `pg_partman` for years. MySQL had a pile of cron scripts and late-night `ALTER TABLE` sessions.
