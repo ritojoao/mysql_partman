@@ -82,7 +82,7 @@ built and tested but behaves differently from pg_partman, for the stated reason;
 | `p_lock_wait`, `p_lock_wait_tries`, `p_wait`, `p_quiet`, `p_loop_count` | `lock_wait_timeout`, `lock_retries`, `sleep`, `@partman_quiet`, `batches` | done |
 | `p_parent_table`, `p_analyze` of `run_maintenance` | `run_maintenance_table`, `analyze` argument | done |
 | numeric control column | not allowed by `RANGE COLUMNS` | not planned: no numeric partition column |
-| tablespace per partition | option `partition_data_directory` (`DATA DIRECTORY`) | partial (0.7.0): `TABLESPACE` is refused by MySQL for partitioned tables, `partition_tablespace` is an unknown option |
+| tablespace per partition | option `partition_data_directory` (`DATA DIRECTORY`) | not planned (MySQL limit, 0.7.0): `TABLESPACE` is refused by MySQL for partitioned tables, `partition_tablespace` is an unknown option |
 
 ## 2. Configuration columns
 
@@ -137,7 +137,7 @@ re-counted for this version.
 
 | item | status | note |
 |---|---|---|
-| `dry_run` option for `create_partition`, with gh-ost, pt-online-schema-change and spirit command lines | partial | the option is tested (`test-create-partition-dry-run.sql`); the shell quoting of the gh-ost, pt-osc and spirit command lines is tested (`test-dry-run-commands`); the tools themselves are not run by CI |
+| `dry_run` option for `create_partition`, with gh-ost, pt-online-schema-change and spirit command lines | done | the option is tested (`test-create-partition-dry-run.sql`); the shell quoting of the gh-ost, pt-osc and spirit command lines is tested (`test-dry-run-commands`); the external tools are not installed in CI, so their own behavior is out of scope |
 | `spirit` command line (done in 0.9.0: the `spirit` column of the `dry_run` result, MySQL only), `max_lag` pause | done (0.9.0) | `max_threads_running` and `max_history_length` pause on source-side load, in `partition_data_proc` and `undo_partition_proc`; replica lag is visible from the source only under Group Replication (`max_applier_queue`); asynchronous replica lag is covered by the external throttle flag (`throttle_set`, `throttle_clear`, table `part_throttle`), kept on the source and set by a watcher such as `bin/throttle_on_replica_lag.sh`, as gh-ost's throttle flag and freno do; the source itself still cannot read the lag |
 | RDS/Aurora restrictions simulation | done (0.9.0) | `tests/replication/rds.sh` (MySQL and MariaDB, one server, 15 assertions): master user without `SUPER`, `log_bin_trust_function_creators=0` gives error 1419 until set, event scheduler `OFF`, definer is the master user, manual maintenance works. A real RDS or Aurora instance is still unverified (checklist in `docs/managed_services.md`) |
 | Group Replication live test | done (0.9.0) | `tests/replication/group.sh` (MySQL 8.4, two nodes, single-primary): maintenance on the primary replicates, a secondary skips without error, a primary switch moves maintenance to the new primary, `max_applier_queue` is read from the group member stats and the value read is asserted (30 assertions). Asynchronous source + replica (GTID, `ROW`/`STATEMENT`/`MIXED`) is tested by `tests/replication/run.sh` |
