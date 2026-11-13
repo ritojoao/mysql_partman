@@ -1,6 +1,6 @@
 # Usage guide
 
-The long-form walkthrough that used to be the README: install notes, every `create_partition` option, layouts, maintenance, retention, settings, monitoring, data movement and manual procedures. The reference for each object is [mysql_partman.md](mysql_partman.md). Version 0.9.0 is unreleased; 0.8.0 is the last release, and the project has not been used in production yet.
+The long-form walkthrough that used to be the README: install notes, every `create_partition` option, layouts, maintenance, retention, settings, monitoring, data movement and manual procedures. The reference for each object is [mysql_partman.md](mysql_partman.md). Version 0.9.0 is the latest release; 0.8.0 was the one before, and the project has not been used in production yet.
 
 ## Why
 

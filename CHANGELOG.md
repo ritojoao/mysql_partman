@@ -2,7 +2,9 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); older sections keep their original layout.
 
-## 0.9.0 (unreleased)
+## 0.9.0 (2026-11-13)
+
+- License: Apache-2.0. Added `LICENSE` and `NOTICE`; the README, `docs/parity.md` and `docs/release.md` no longer say "all rights reserved".
 
 - Maintenance reads `information_schema.PARTITIONS` less: retention on a time table reuses the bounds decoded for premake when premake created nothing, and on an id table the analyze step and retention each read it once. No change in behaviour; no SQL test was added (existing retention and analyze tests cover it).
 - Premake encodes each partition bound once: the upper bound of one step is reused as the lower bound of the next, in maintenance and in `create_until` chunks. This halves the calls of `_encode_time` (and of a custom encoder function) per run. A dry run no longer decodes the partition layout again after the simulated premake. No change in behaviour; no SQL test was added (existing premake and dry-run tests cover it).

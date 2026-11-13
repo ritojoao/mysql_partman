@@ -1,6 +1,6 @@
 # Parity with pg_partman
 
-An item-by-item gap matrix between mysql_partman 0.9.0 (unreleased) and pg_partman, for maintainers deciding what to
+An item-by-item gap matrix between mysql_partman 0.9.0 and pg_partman, for maintainers deciding what to
 build next. User-facing map: [pg_partman_comparison.md](pg_partman_comparison.md). Milestone view:
 [scope.md](scope.md). This page is stricter than scope.md: a row says `done` only when the behaviour is listed in the
 0.9.0 section of [CHANGELOG.md](../CHANGELOG.md) or an earlier release section, or exists in `sql/` with a test.
@@ -144,7 +144,7 @@ re-counted for this version.
 | MariaDB | partial | 10.11 and 11.4 run the whole suite in CI (experimental until 1.0.0); a few assertions are skipped and a few differences remain, see [mariadb.md](mariadb.md) |
 | managed-services checklist on real RDS and Aurora | open | |
 | 1.0.0 API freeze | open | includes the names of the 0.7.0 options (`datetime_string`, `text_format`, `uuid` values) and whether UUID methods stay experimental |
-| license | open | no `LICENSE` file |
+| license | done (0.9.0) | Apache-2.0: `LICENSE` and `NOTICE` (credits pg_partman) |
 | `ignored_columns` option of `partition_data_proc` and `undo_partition_proc` (pg_partman `p_ignored_columns`) | done (0.9.0) | not for a pmax drain (no source table), where both sides are the same table; without the option a column on one side only is still an error |
 
 ## 5. MySQL-only extras

@@ -61,7 +61,7 @@ Companion documents:
 
 ## Parity matrix
 
-Status: **done** (released, or in the unreleased 0.9.0), **in progress**, **partial** (works with a narrower scope,
+Status: **done** (released, or in 0.9.0), **in progress**, **partial** (works with a narrower scope,
 stated), **not planned** (no MySQL equivalent or decided against), **differs** (exists with different semantics,
 explained in the reference).
 
@@ -246,7 +246,7 @@ Group Replication primary check is done (0.6.0) but has no live test. Open: the 
 real instances. A transportable-tablespace export helper is not built and is not tracked in
 [parity.md](parity.md).
 
-### 0.9.0 (unreleased) MariaDB, then 1.0.0
+### 0.9.0 MariaDB, then 1.0.0
 
 MariaDB 10.11 and 11.4 run the whole suite in CI with the same install file and runtime branches (experimental
 until 1.0.0; status in [mariadb.md](mariadb.md)). `SYSTEM_TIME` tables are refused. Not done for MariaDB:

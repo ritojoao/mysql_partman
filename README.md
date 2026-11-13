@@ -172,4 +172,6 @@ follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 
 ## License
 
-No license has been chosen yet. Until one is added, all rights are reserved.
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). mysql_partman follows the design of
+[pg_partman](https://github.com/pgpartman/pg_partman) (PostgreSQL License). Commercial support and consulting around
+the project are allowed by the license.
