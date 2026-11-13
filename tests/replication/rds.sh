@@ -92,7 +92,7 @@ q "CREATE USER 'admin'@'%' IDENTIFIED BY '$ADMIN_PW';
 tap_plan 15
 
 # ---- the restrictions are really there
-grants="$(AS=admin q "SHOW GRANTS FOR CURRENT_USER()")"
+grants="$(as admin "SHOW GRANTS FOR CURRENT_USER()")"
 if grep -Eiq '\bSUPER\b|ALL PRIVILEGES|SYSTEM_VARIABLES_ADMIN|BINLOG ADMIN' <<< "$grants"; then
   fail "the master user has no SUPER" "$grants"
 else
@@ -104,7 +104,7 @@ eq "binary log is on" "$(q 'SELECT @@GLOBAL.log_bin')" "1"
 eq "log_bin_trust_function_creators is 0" "$(q 'SELECT @@GLOBAL.log_bin_trust_function_creators')" "0"
 
 # ---- install as the master user
-out="$(AS=admin timeout 300 docker exec -i -e MYSQL_PWD="$ADMIN_PW" "$NAME" "$MPM_CLIENT" -uadmin -h127.0.0.1 < "$DIST" 2>&1 || true)"
+out="$(timeout 300 docker exec -i -e MYSQL_PWD="$ADMIN_PW" "$NAME" "$MPM_CLIENT" -uadmin -h127.0.0.1 < "$DIST" 2>&1 || true)"
 if [[ "$out" == *"ERROR 1419"* && "$out" == *"log_bin_trust_function_creators"* ]]; then
   pass "install as the master user fails with error 1419 naming log_bin_trust_function_creators"
 else
