@@ -190,7 +190,7 @@ change tools are not covered.
 
 `tests/replication/group.sh [image]` (default `mysql:8.4`) starts two Group Replication nodes in single-primary mode
 (containers `mpm-gr-*`, own network, removed on exit) and checks that maintenance runs on the primary and replicates,
-that a secondary skips without error, and that maintenance follows a primary switch. It is not part of `tests/run.sh`.
+that a secondary skips without error, and that maintenance follows a primary switch. It is not part of `tests/run.sh`; CI runs it as the `group-replication` job.
 
 ## Test inventory and the mapping to pg_partman
 
