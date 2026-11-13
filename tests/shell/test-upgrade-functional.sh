@@ -166,6 +166,7 @@ run_version() {
     rows_same "$v" t_uuid "$rows_uuid"
   fi
   eq "$v: upgraded maintenance logged ok rows" "$(( ok_after > ok_before ))" "1"
+  n_err=$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'"); (( n_err )) && echo "# error rows: $(q "SELECT CONCAT_WS(' | ', config_id, action, message) FROM partman.part_log WHERE status = 'error' LIMIT 3")" >&2
   eq "$v: no error rows in part_log" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 }
 
