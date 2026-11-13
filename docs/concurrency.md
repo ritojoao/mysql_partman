@@ -82,7 +82,7 @@ queue behind it. One forgotten `BEGIN` or a long report can therefore block main
 
 ### Which partition DDL blocks what
 
-InnoDB, MySQL 8.0 and 8.4, as in [best_practices.md](best_practices.md#know-what-each-ddl-costs):
+InnoDB, MySQL 8.0 and 8.4, as in [best_practices.md](best_practices.md#know-what-each-ddl-costs). The DML column follows the "Permits DML" column of the online DDL table for partitioning operations in the MySQL 8.4 manual; the manual does not name the metadata lock types, so that column is a description, not a quote:
 
 | Statement | Metadata lock | Rows of the table during the statement | Copies rows |
 |---|---|---|---|
