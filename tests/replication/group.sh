@@ -158,7 +158,7 @@ pnames() {
           FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 'app' AND TABLE_NAME = 'ev'"
 }
 
-tap_plan 29
+tap_plan 30
 
 # ---- the group
 eq "member 1 is PRIMARY" "$(role "$N1")" "PRIMARY"
@@ -227,6 +227,8 @@ eq "old primary receives the partitions" "$(pnames v1)" "$(pnames v2)"
 
 # ---- max_applier_queue is readable from the group
 on "$N2" "_load_check reads the applier queue without error" "CALL partman._load_check(NULL, NULL, 1000000, @r); SELECT IF(@r IS NULL, 1, 1/0)"
+# limit -1: any value really read (0 or more) exceeds it, so the reason proves the member stats were read
+on "$N2" "_load_check reads a real applier queue value" "CALL partman._load_check(NULL, NULL, -1, @r); SELECT IF(@r LIKE 'applier queue % > -1', 1, 1/0)"
 
 tap_finish
 (( TAP_FAILED == 0 && TAP_N == TAP_PLAN ))
