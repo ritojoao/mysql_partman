@@ -46,6 +46,70 @@ retention to keep the count bounded.
   rows end up in the wrong partition. mysql_partman does not record or check
   `sql_mode`; note it yourself when you register a table.
 
+### Choosing the partition type
+
+- `RANGE` (or `RANGE COLUMNS`) fits time and id data: range predicates prune to a few partitions and old
+  partitions can be dropped one by one. This is what mysql_partman creates for time and id tables.
+- `LIST` fits a small set of known values (a region code, a status). It prunes on equality and `IN`, but a value
+  with no partition makes the insert fail, and MySQL has no default partition for `LIST`, so there is no catch-all to split.
+- `HASH`, `KEY` and their `LINEAR` forms spread rows evenly, which helps contention, not retention: a range
+  predicate on the key does not prune, and partitions cannot be dropped by age. `LINEAR` makes adding or
+  merging partitions cheaper at the price of a less even spread. mysql_partman uses them only as subpartitions.
+
+mysql_partman: `partition_method`; subpartitions are HASH or KEY only.
+
+### Partition count vs server limits
+
+Besides the 8192 limit, with `innodb_file_per_table` every partition is a separate InnoDB tablespace file, and
+opening a partitioned table opens its partitions. A large count therefore costs file handles and table cache slots on every
+server, replicas included. Size these for the total number of partitions across all partitioned tables, not for
+one table, and check the cost in a test:
+
+- `table_open_cache` (and `table_open_cache_instances`): a table with many partitions is expensive to open and
+  can displace other tables from the cache. Check the manual for how your version counts partitions here.
+- `open_files_limit` (and the operating system limit behind it) must cover the open `.ibd` files.
+- `innodb_open_files`: the limit on open InnoDB tablespace files; when it is below the number of partitions in
+  use, InnoDB closes and reopens files.
+
+See the manual of your version for how each variable is derived. Raising them is cheaper than the stalls that
+follow when they are too low; the status counters `Opened_tables` and `Table_open_cache_misses` show it.
+
+mysql_partman: `status.partitions_left`, `max_partitions_per_run`, [cookbook recipe 6](cookbook.md#6-approaching-8192-partitions).
+
+### Check pruning
+
+Look at the `partitions` column of `EXPLAIN` (MySQL 8.0 shows it without `EXTENDED` or `PARTITIONS`):
+
+```sql
+EXPLAIN SELECT COUNT(*) FROM app.events
+ WHERE created_at >= '2026-11-10' AND created_at < '2026-11-11';
+```
+
+It lists the partitions that will be read. Every partition listed means no pruning: the predicate does not
+use the partition column in the form the partitioning expression needs (a function around the column, a
+type conversion, a column from another table). Only the partition key prunes. pg_partman can add check
+constraints on other columns (`constraint_cols`, `optimize_constraint`); MySQL has no such thing, so put the
+partition column in the predicate, or choose it as the key. Run the check on the queries that matter after
+partitioning and after any change of the layout.
+
+### Timeouts for long statements
+
+`max_execution_time` limits `SELECT` statements only; it does not stop an `ALTER TABLE`. What bounds the wait of
+a partition DDL for its metadata lock is `lock_wait_timeout`, and it bounds only the wait, not the time the
+statement then needs to copy rows. Both matter for `REORGANIZE PARTITION` of a partition with rows and for
+`partition_data_proc` batches: set `lock_wait_timeout` low so they give up instead of queue, keep batches small so
+that each one finishes quickly, and do not rely on `max_execution_time` to cut them short.
+
+mysql_partman: `lock_wait_timeout` and `lock_retries` in `part_config`; `batch_size`, `max_wait` in `partition_data_proc`.
+
+### Sub-day intervals and DST
+
+On a `TIMESTAMP` table the partition bounds are integers computed in the time zone stored in
+`part_config.time_zone`. With a named zone that has daylight saving time, a day is 23 or 25 hours long and,
+with an interval shorter than a day, the hour skipped in spring gets no partition. A fixed offset such as
+`'+00:00'` has no such change; set the session `time_zone` to it before `create_partition` for hourly or
+shorter intervals. See [mysql_partman.md](mysql_partman.md#timestamp-columns-and-time-zones) for the details.
+
 ## Keep the catch-all empty
 
 `REORGANIZE PARTITION` copies the rows of the partitions it reorganizes and holds

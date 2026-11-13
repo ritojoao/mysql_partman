@@ -19,6 +19,8 @@ Recipes that change data or drop things say so. Read the "Check first" step befo
 - [10. Uninstall but keep the partitions](#10-uninstall-but-keep-the-partitions)
 - [11. Upgrade](#11-upgrade)
 - [12. One maintenance event per schema](#12-one-maintenance-event-per-schema)
+- [13. Backup window](#13-backup-window)
+- [14. Scheduler checklist for source and replica](#14-scheduler-checklist-for-source-and-replica)
 
 ## 1. Change the interval of a managed table
 
@@ -381,3 +383,44 @@ events in `partman`. Then stop the all-tables event so a table is not maintained
 SELECT EVENT_NAME, DEFINER, STATUS, CONCAT(INTERVAL_VALUE, ' ', INTERVAL_FIELD) AS every_
   FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman';
 ```
+
+## 13. Backup window
+
+**When.** `xtrabackup` (with `--lock-ddl`) or `mysqldump --single-transaction` runs and a partition DDL in the
+middle would make it wait or fail ([concurrency.md](concurrency.md#backups)).
+
+```sql
+ALTER EVENT partman.run_maintenance_event DISABLE;   -- before the backup starts
+```
+
+A run already in progress finishes first: before starting, check that `SELECT GET_LOCK('partman.maintenance', 0)` returns 1
+(then `SELECT RELEASE_LOCK('partman.maintenance')`); 0 means a run holds it. To pause one table instead use recipe 4.
+After the backup ends:
+
+```sql
+ALTER EVENT partman.run_maintenance_event ENABLE;
+CALL partman.run_maintenance();      -- catch up on premake and retention
+```
+
+An external scheduler is a second thing to stop (recipe 5). Keep the window shorter than the premake covers:
+`premake` partitions of the interval ahead, or rows land in `pmax` (recipe 7). Run this on the server where
+the event is enabled, normally the primary.
+
+**Check.** `information_schema.EVENTS` shows `DISABLED`, then `ENABLED`; the last `part_log` row of the run
+is `ok`.
+
+## 14. Scheduler checklist for source and replica
+
+**When.** Setting up replication, or after a failover (recipe 8 has the steps; this is the list to tick).
+
+| Setting | On the primary | On a replica | Where it is explained |
+|---|---|---|---|
+| `event_scheduler` | `ON` (parameter group on managed services) | may be `ON` | [replication.md](replication.md#the-event-on-replicas), [managed_services.md](managed_services.md) |
+| event `partman.run_maintenance_event` | `ENABLED` | `SLAVESIDE_DISABLED` (`REPLICA_SIDE_DISABLED` since MySQL 8.2) after replication creates it; leave it | [replication.md](replication.md#the-event-on-replicas) |
+| `read_only`, `super_read_only` | 0 | 1, so `run_maintenance()` skips with a `skipped` row | [replication.md](replication.md#run-maintenance-on-the-primary-only) |
+| setting `skip_read_only` | `on` | `on` | same |
+| `sql_log_bin` | leave at 1 | leave at 1: mysql_partman never sets it, and partition DDL must replicate | [replication.md](replication.md#different-layouts-or-retention-on-a-replica) |
+
+After a promotion: enable the event on the new primary, disable it on the old one and make that server
+read-only first. Install and updates run on the primary only. Compare `SHOW CREATE TABLE` on both servers
+for each partitioned table when a run was cut short.

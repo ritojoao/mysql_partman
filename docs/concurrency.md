@@ -80,6 +80,22 @@ queue behind it. One forgotten `BEGIN` or a long report can therefore block main
 - A shorter `lock_wait_timeout` on the table makes the ALTER give up and retry rather than queue. See
   [best_practices.md](best_practices.md#metadata-locks-are-the-real-risk).
 
+### Which partition DDL blocks what
+
+InnoDB, MySQL 8.0 and 8.4, as in [best_practices.md](best_practices.md#know-what-each-ddl-costs):
+
+| Statement | Metadata lock | Rows of the table during the statement | Copies rows |
+|---|---|---|---|
+| `ADD PARTITION` (RANGE/LIST) | waits for open transactions that touched the table, then exclusive for a moment at the start and end | usually reads and writes continue | no |
+| `DROP PARTITION` | same | usually reads and writes continue | no |
+| `EXCHANGE PARTITION` | same | usually reads and writes continue | no (validates the rows; mysql_partman does not use `WITHOUT VALIDATION`) |
+| `REORGANIZE PARTITION` | same | usually reads only | yes, the partitions it reorganizes |
+
+In every case the lock request queues behind open transactions and the statements that arrive after it queue
+behind the request, so a short `lock_wait_timeout` matters more than the statement's own duration. The table
+is a guide, not a measurement; `DROP` and `EXCHANGE PARTITION` can hold stronger locks than shown, so test on a copy of your table: the exact behavior depends on the server version and the table (check the
+manual for your version). Partition DDL on a table has no effect on other tables.
+
 ## Two maintenance runs at once
 
 The hourly event and a manual `CALL partman.run_maintenance()` (or `run_maintenance_table`) can overlap.

@@ -170,6 +170,19 @@ prints the command lines, you run them.
    CALL partman.show_partitions('app.events', 'ASC');
    ```
 
+Tool caveats on partitioned tables (facts from the tools' own documentation; none of this is exercised by CI, so test on a copy):
+
+| Topic | pt-online-schema-change | gh-ost |
+|---|---|---|
+| How changes are kept in step | triggers on the original table | reads the binary log (needs row-based binlog on the server it reads) |
+| Foreign keys | partitioned tables cannot have any, so its foreign key options do not apply | not supported at all |
+| Triggers on the table | check the tool docs for your version | not supported |
+| Disk | needs room for a full second copy of the table | same |
+| Swap | `RENAME TABLE`, needs a metadata lock | cut-over also needs a metadata lock |
+| Partitions added or dropped by maintenance during the copy | not copied to the shadow table (see [replication.md](replication.md#online-schema-change-tools)) | same |
+
+Set `automatic_maintenance = 0` while the tool runs ([concurrency.md](concurrency.md#online-schema-change-tools)).
+
 **The gh-ost, pt-online-schema-change and spirit lines are not exercised by CI. gh-ost has limits with partitioned tables and with foreign keys; check the tool docs and test on a copy first.**
 Reference: [dry_run](mysql_partman.md#dry_run-and-online-schema-change-command-lines).
 

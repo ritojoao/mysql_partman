@@ -252,6 +252,13 @@ All per table, in `partman.part_config`:
 | `long_trx_threshold` | 60 | seconds; a transaction this old holding a metadata lock makes the table be skipped; 0 disables |
 | `analyze_new_partition` | `NULL` | 1 or 0 overrides the `analyze` setting for this table |
 
+Retention with `retention_keep_table = 1` moves the expired partition with `EXCHANGE PARTITION` into a plain table,
+and so needs both tables as InnoDB tablespaces of their own: run with `innodb_file_per_table = ON` (the default),
+as [design_large_drop.md](design_large_drop.md) assumes. MySQL does not put partitioned tables in a shared
+tablespace. mysql_partman does not read the variable itself; with it `OFF` the failure is the server's. If
+`EXCHANGE` is refused for another reason (definitions that differ, instant columns), see the `alert` rows in
+[log_and_errors.md](log_and_errors.md).
+
 Global settings are in `partman.part_settings`: `maintenance_wait`, `analyze` (`off`),
 `skip_read_only` (`on`), `log_retention_days` (90, 0 keeps everything), `default_premake`, `test_hooks` (`off`; tests only, see [testing.md](testing.md)) and `schema_lock_wait` (60 s that
 `run_maintenance_schema` waits for another run before it skips; 0 skips at once).

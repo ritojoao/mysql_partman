@@ -37,6 +37,7 @@ built and tested but behaves differently from pg_partman, for the stated reason;
 | `stop_sub_partition` | none | not planned: the server creates subpartitions with each partition |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)`, `undo_partition_proc(table, target_table, options)` | done (0.6.0), the second is batched and resumable |
 | `config_cleanup` | same | done |
+| `set_publication`, `check_version` | none | not planned: there are no publications and no extension versioning to check |
 | `drop_partition_time`, `drop_partition_id` | same names, `(table, retention, keep_table, retention_schema, dry_run)` | done (0.9.0): the positional form is unchanged; `drop_partition(table, options)` adds `p_keep_index` and `p_reference_timestamp`, see 1.4 |
 
 ### 1.2 Other objects under `sql/functions` and `sql/procedures`
