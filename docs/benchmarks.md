@@ -35,8 +35,8 @@ Machine: WSL2, Docker Desktop. Server 8.4.13. Daily interval, premake 30, tables
 | 5 | 15 | 2.21 s | 160 | 0.19 s |
 | 50 | 150 | 27.61 s | 1600 | 0.63 s |
 
-Same run with `MPM_BENCH_IMAGE=mariadb:11.4` (server 11.4.13), 5 tables only: run 1 took 2.08 s (160 partitions),
-run 2 took 0.19 s, no `part_log` errors.
+Same run with `MPM_BENCH_IMAGE=mariadb:11.4` (server 11.4.13), 5 tables: run 1 took 2.08 s (160 partitions),
+run 2 took 0.19 s. 50 tables: run 1 took 13.06 s (1600 partitions), run 2 took 0.53 s. No `part_log` errors in either.
 
 Run 1 created 145 partitions for 5 tables and 1450 for 50, about 15 to 19 ms per partition. The cost grows roughly
 linearly with the number of partitions created. Run 2 only inspects each table and costs a fraction of a second.
@@ -50,7 +50,7 @@ linearly with the number of partitions created. Run 2 only inspects each table a
   measured; their time depends on the data volume.
 - No concurrent load, no replication, no retention drops, a 64 MB buffer pool and a container limited to 900 MB.
 - `maintenance_wait` stays at its default of 0. A larger value adds that many seconds between tables.
-- One server version. Other versions and MariaDB are not measured.
+- Only MySQL 8.4.13 and MariaDB 11.4.13 are measured. Other versions are not.
 
 ## How to read it
 
