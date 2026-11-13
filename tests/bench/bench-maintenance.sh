@@ -24,10 +24,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sql() { docker exec -i -e MYSQL_PWD="$PW" "$C" mysql -uroot -h127.0.0.1 -N -B "$@"; }
+# MariaDB 11+ images ship only the `mariadb` client and use MARIADB_ROOT_PASSWORD
+case "$IMAGE" in mariadb:*) CLI=mariadb; PWVAR=MARIADB_ROOT_PASSWORD ;; *) CLI=mysql; PWVAR=MYSQL_ROOT_PASSWORD ;; esac
+sql() { docker exec -i -e MYSQL_PWD="$PW" "$C" "$CLI" -uroot -h127.0.0.1 -N -B "$@"; }
 now() { date +%s.%N; }
 
-docker run -d --name "$C" --memory 900m -e MYSQL_ROOT_PASSWORD="$PW" "$IMAGE" \
+docker run -d --name "$C" --memory 900m -e "$PWVAR=$PW" "$IMAGE" \
   --innodb-buffer-pool-size=64M --performance-schema=ON >/dev/null
 for _ in $(seq 1 120); do
   sql -e "SELECT 1" >/dev/null 2>&1 && break

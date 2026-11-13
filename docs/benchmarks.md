@@ -23,7 +23,8 @@ bash tests/bench/bench-maintenance.sh 5
 bash tests/bench/bench-maintenance.sh 50
 ```
 
-Environment variables: `MPM_BENCH_PREMAKE` (default 30), `MPM_BENCH_IMAGE` (default `mysql:8.4`).
+Environment variables: `MPM_BENCH_PREMAKE` (default 30), `MPM_BENCH_IMAGE` (default `mysql:8.4`; `mariadb:*` images are
+supported, the script picks the `mariadb` client and `MARIADB_ROOT_PASSWORD`).
 
 ## Results
 
@@ -33,6 +34,9 @@ Machine: WSL2, Docker Desktop. Server 8.4.13. Daily interval, premake 30, tables
 |---|---|---|---|---|
 | 5 | 15 | 2.21 s | 160 | 0.19 s |
 | 50 | 150 | 27.61 s | 1600 | 0.63 s |
+
+Same run with `MPM_BENCH_IMAGE=mariadb:11.4` (server 11.4.13), 5 tables only: run 1 took 2.08 s (160 partitions),
+run 2 took 0.19 s, no `part_log` errors.
 
 Run 1 created 145 partitions for 5 tables and 1450 for 50, about 15 to 19 ms per partition. The cost grows roughly
 linearly with the number of partitions created. Run 2 only inspects each table and costs a fraction of a second.
