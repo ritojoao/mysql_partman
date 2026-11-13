@@ -192,6 +192,14 @@ change tools are not covered.
 (containers `mpm-gr-*`, own network, removed on exit) and checks that maintenance runs on the primary and replicates,
 that a secondary skips without error, and that maintenance follows a primary switch. It is not part of `tests/run.sh`; CI runs it as the `group-replication` job.
 
+`tests/replication/rds.sh <image>` starts one server set up the way an RDS or Aurora instance is (binary log on,
+`log_bin_trust_function_creators=0`, event scheduler `OFF`) with a master user `admin` that has the RDS master
+privileges and no `SUPER` (container `mpm-rds`, removed on exit). It checks that the restrictions are real (`SET GLOBAL`
+refused with error 1227), that the install fails with error 1419 until the parameter is set, that every routine gets the
+master user as definer, that the maintenance event never runs, and that `create_parent`, `run_maintenance` and the
+`status` view work for the master user (15 assertions, MySQL and MariaDB). It simulates the restrictions only, not a real
+managed instance; see [managed_services.md](managed_services.md). CI runs it as the `rds-simulation` job.
+
 ## Test inventory and the mapping to pg_partman
 
 The tables map each group of pg_partman's pgTAP suite to its counterpart here.

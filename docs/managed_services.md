@@ -3,9 +3,11 @@
 Running mysql_partman on Amazon RDS for MySQL, Amazon Aurora MySQL, Google Cloud SQL for MySQL and
 Azure Database for MySQL Flexible Server.
 
-> **Status: not verified on real instances.** The checklist at the end of this page has not yet been
-> run against RDS, Aurora, Cloud SQL or Azure. The test suite runs on the official `mysql` Docker
-> images only. Statements below are of two kinds:
+> **Status: simulated, not verified on real instances.** `tests/replication/rds.sh` reproduces the RDS
+> restrictions on one Docker server (binary log on, `log_bin_trust_function_creators=0`, event scheduler `OFF`,
+> master user without `SUPER`) and installs and runs maintenance as that user, on MySQL and MariaDB. It does not
+> cover parameter group plumbing, `rdsadmin`, Aurora storage, IAM or failover. The checklist at the end of this page
+> has not yet been run against RDS, Aurora, Cloud SQL or Azure. Statements below are of two kinds:
 >
 > - **Code**: read from the SQL in `sql/` and `build.sh`. These are checked.
 > - **Provider**: how the managed service behaves, from its documentation and from how MySQL works.
