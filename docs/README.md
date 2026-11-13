@@ -42,5 +42,6 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [design_large_drop.md](design_large_drop.md): design note on dropping very large partitions (exchange first,
   hard link helper proposal, claims to verify on a server).
 - [testing.md](testing.md): the test suite.
+- [benchmarks.md](benchmarks.md): maintenance benchmark with many tables and partitions, and measured results.
 - [release.md](release.md): release checklist and `bin/release-check.sh`.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.
