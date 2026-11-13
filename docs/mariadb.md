@@ -2,8 +2,7 @@
 
 ## Status
 
-MariaDB 10.11 and 11.4 are supported and tested in CI with the same test suite as MySQL. The support is experimental
-until 1.0.0: expect gaps on MariaDB that MySQL does not have (see "Known differences").
+MariaDB 10.11 and 11.4 are supported and tested in CI with the same test suite as MySQL. Expect a few differences from MySQL (see "Known differences").
 
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 

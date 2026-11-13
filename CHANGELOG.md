@@ -2,6 +2,14 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); older sections keep their original layout.
 
+## 1.0.0 (2026-11-13)
+
+- Public API frozen (see `docs/api_stability.md`): the objects, parameters and columns listed there change only in a major release. `datetime_string`, `text_format` and `uuid` as a `partition_type` value are part of the freeze; the UUID methods stay labeled experimental.
+- MariaDB 10.11 and 11.4 are no longer labeled experimental: the whole suite passes on both images.
+- `updates/mysql_partman--0.9.0--1.0.0.sql` changes no table (it is `DO 0;`); install `dist/mysql_partman--1.0.0.sql` over 0.9.0.
+- Upgrade tests cover the 0.9.0 to 1.0.0 step, in the layout test and in the functional test (new fixture `tests/fixtures/mysql_partman--0.9.0.sql`).
+- Not part of 1.0.0: the managed-services checklist on a real RDS or Aurora instance (the simulated one ships); it stays open in `docs/parity.md`.
+
 ## 0.9.0 (2026-11-13)
 
 - License: Apache-2.0. Added `LICENSE` and `NOTICE`; the README, `docs/parity.md` and `docs/release.md` no longer say "all rights reserved".

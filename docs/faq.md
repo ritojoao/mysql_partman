@@ -419,7 +419,7 @@ Reference: [README](../README.md#install), [architecture.md](architecture.md#ins
 
 ### Does it work on MariaDB?
 
-Yes, on MariaDB 10.11 and 11.4, as an experimental target until 1.0.0. The same install file is used and CI runs the
+Yes, on MariaDB 10.11 and 11.4, with the same install file. CI runs the
 whole test suite on both versions. A few things differ (views and privileges, the long-transaction pre-check, generated
 control columns); they are listed in [mariadb.md](mariadb.md). The main target remains MySQL 8.0.19 and later (8.0.39
 is the oldest tested), 8.4 and current releases.

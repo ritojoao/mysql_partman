@@ -74,7 +74,7 @@ monitoring and support for production use are available as a service. Contact th
 ## Requirements
 
 - MySQL 8.0 or 8.4. CI runs the suite on `mysql:8.0.39`, `mysql:8.4` and `mysql:latest`.
-- MariaDB 10.11 or 11.4 (experimental until 1.0.0). CI runs the suite on both images; see [docs/mariadb.md](docs/mariadb.md) for the known differences.
+- MariaDB 10.11 or 11.4. CI runs the suite on both images; see [docs/mariadb.md](docs/mariadb.md) for the known differences.
 - An account that can create the `partman` schema and alter the managed tables.
 - `event_scheduler = ON` if you use the installed event. It is ON by default in MySQL 8.0, but OFF in the default
   RDS and Aurora parameter groups.

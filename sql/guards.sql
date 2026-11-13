@@ -78,6 +78,7 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'partman: part_log has an older layout (index ix_config_run missing); finish updates/mysql_partman--0.8.0--0.9.0.sql';
   END IF;
+  -- 0.9.0--1.0.0 changes no table: there is no layout to check for it.
 END$$
 
 DELIMITER ;
