@@ -79,3 +79,16 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 
 The column lists of `part_config`, `part_log`, `part_settings`, `part_async_queue` and `part_throttle` are in `tests/test-api-surface.sql` and in the
 reference, [mysql_partman.md](mysql_partman.md).
+
+## 1.0.0 freeze proposal
+
+Open decision for the maintainer. Recommended answer to each point, so the freeze can be accepted in one step:
+
+| Point | Recommendation | Why |
+|---|---|---|
+| Names of the 0.7.0 options (`datetime_string`, `text_format`) | freeze as they are | they mirror the pg_partman option names; renaming after 1.0.0 would need a deprecation cycle |
+| Values accepted by `partition_type` for UUID | freeze `uuid` as a value; keep UUID *methods* labeled experimental in the docs | the UUID layout depends on server behavior that differs between MySQL and MariaDB |
+| MariaDB support | drop the "experimental" label at 1.0.0 | the full suite passes on 10.11 and 11.4 (5030 assertions) |
+| Managed services | ship 1.0.0 with the simulated checklist and keep the real RDS/Aurora run as a post-1.0.0 task | needs a real instance; a failure there would be a bug fix, not an API change |
+
+After the maintainer agrees: set the version to 1.0.0, move the CHANGELOG entry, run `bin/release-check.sh --final`, tag, push.
