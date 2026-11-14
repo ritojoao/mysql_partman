@@ -54,11 +54,12 @@ A cell with "yes" in the status columns means the action can be written with tha
 | `maintenance` | | | | yes | | yes | yes | `_run_maintenance`, `_maintain_one`, `_maintain_core` | the run or the table as a whole, not one statement; see below |
 | `export` | yes | yes | | yes | | | | `export_partition`, `export_pending`, `record_export`, `_export_step` (via `run_maintenance`) | the cold tier (1.1.0): one row per partition exported, with the `INTO OUTFILE` statement; `ok` with `verified: <n> rows to <target>` (`recorded: <n> rows of <partition> as <format> at <target>` from `record_export`); `error` with `<partition> not exported: <reason>` or `<partition> not verified: <reason>` when the count differs or the server refuses (a missing privilege, `secure_file_priv`), and `export failed: errno <n>: <message>` or `cold tier step failed: errno <n>: <message>` for a failure around it; `dry_run` with the statement |
 | `export_drop` | yes | yes | yes | yes | yes | | | `_export_warm_drop` (via `run_maintenance`) | `DROP TABLE` of an archive table whose export is `verified` and older than `export_warm_retention` (via `_exec`); `alert` with `archive table <name> not dropped: it has <n> rows, the manifest <m>`, or when `export_warm_retention` is not `'<n> <unit>'` with n of 1 or more or is out of range; `error` with `archive table <name> not dropped, count failed: errno <n>: <message>` |
+| `restore` | | yes | | yes | | yes | | `restore_partition` | the cold tier coming back (1.1.0): `ok` with `restored <n> rows into <schema>.<table> from <uri>` and the `LOAD DATA` statement; `skip` when MySQL refuses `LOAD DATA` inside the routine (error 1295): `table <schema>.<table> created empty: run the statement, then restore_partition with verify`, the statement is the one to run; `dry_run` with the statement; `error` with `<partition> not restored: errno <n>: <message>` or `<partition> not restored: table <n>, manifest <m>`, after the table of the call was dropped |
 | `convert_verify` | | yes | | yes | | | | `convert_verify` | one row per call: the counts and the checksums of the plain table and of its partitioned copy; `ok` when they are equal, `error` when they differ (whether or not `strict` raised) |
 | `convert_cutover` | yes | yes | yes | yes | | | | `convert_cutover` | every step of the swap: the validation, the `ALTER TABLE ... AUTO_INCREMENT`, the `RENAME TABLE`, `tail: <n> rows copied from <old> to <new>`, the verification, the `part_config` row moved (via `_exec` for the statements); `dry_run` with the plan; `error` for a failure, with the state of the names (see the table below) |
 
 Status values, all of them: `ok`, `dry_run`, `retry`, `error`, `alert`, `skip`, `skipped`. Seven statuses,
-fifteen actions.
+sixteen actions.
 
 Messages of `maintenance` rows:
 
@@ -493,6 +494,36 @@ routines that call them later.
 | `a maintenance run or another manual operation holds the lock partman.maintenance; try again later` | `export_partition` waited `lock_wait_timeout` seconds | try again later |
 
 A failed export is not an error of the call: it is a `failed` row in `part_export` and an `error` row in `part_log`.
+
+### restore_partition
+
+| message | cause | what to do |
+|---|---|---|
+| `not managed: <table>` | as in [Shared by routines that take a table name](#shared-by-routines-that-take-a-table-name) | register the table |
+| `partition name is required` | `p_partition` is NULL or empty | pass the partition name |
+| `unknown option <key>` | a key other than `target`, `restore_schema`, `replace`, `allow_live`, `dry_run`, `verify` | remove it |
+| `option <key> must be true, false, 1 or 0` | `replace`, `allow_live`, `dry_run` or `verify` has another value | pass `true`, `false`, `1` or `0` |
+| `options verify and dry_run cannot be combined` | both are true | pass one |
+| `option target must be a string` | `target` is not a JSON string | pass a string |
+| `target is longer than 512 characters` | `target` is too long | shorten it |
+| `target must be s3-<region>://bucket/prefix or file:///dir/prefix` | another form | use one of them |
+| `option restore_schema must be a string` | `restore_schema` is not a JSON string | pass a string |
+| `restore_schema is longer than 64 characters` | the name is too long | shorten it |
+| `a maintenance run or another manual operation holds the lock partman.maintenance; try again later` | the lock was not free within `lock_wait_timeout` seconds | try again later |
+| `managed table <schema>.<table> does not exist` | the table in `part_config` is gone | check `part_config` |
+| `no verified export of <partition> in part_export` | no manifest row with status `verified` and format `csv` or `text` | `export_partition` first, or check `part_export` |
+| `parquet cannot be restored by the server, read it with DuckDB` | the latest verified export is Parquet | read it with DuckDB, see [tiered_storage.md](tiered_storage.md#restore) |
+| `format <format> cannot be restored by the server, use an external tool` | the verified export has another format | use the tool that wrote it |
+| `manifest of <partition> has no row count` | `rows_exported` is NULL | export again with `overwrite` |
+| `partition <partition> still exists in <table>: pass allow_live` | the partition is still in the managed table | pass `"allow_live": true` if that is what you want |
+| `schema <schema> does not exist` | `restore_schema` (or `retention_schema`) is not a schema | create it or pass another |
+| `table <schema>.<table> already exists: pass replace` | the archive table exists | pass `"replace": true` |
+| `table <schema>.<table> does not exist: nothing to verify` | `verify` without the table of a first call | call without `verify` first |
+| `restore failed errno <n>: <server text>` | the load was refused (a missing file, the `FILE` privilege, `secure_file_priv`); the text is cut at 128 characters | fix the cause; the table of the call was dropped |
+| `restore row count differs: table <n>, manifest <m>` | the loaded table has another count | check the files and the format; the table of the call was dropped |
+
+The refusals before the load create nothing and log no `restore` row. The two last messages log an `error` row. The
+`pending` answer of MySQL is not an error: it is a `skip` row and a result row.
 
 ### convert_verify
 

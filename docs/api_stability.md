@@ -8,7 +8,7 @@ which are internal, and how each may change. `tests/test-api-surface.sql` checks
 - Routines in `partman` whose name does not start with an underscore: their names, the names and the order of
   their parameters, and the parameter modes (`IN`, `OUT`). Data types and lengths are not part of the check.
 - The option keys accepted in the JSON `p_options` arguments (`create_partition`, `drop_partition`, `partition_data_proc`,
-  `partition_data_async`, `undo_partition_proc`, `maintenance_event_definition`, and from 1.1.0 `export_partition`, `record_export`, `convert_verify`, `convert_cutover`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
+  `partition_data_async`, `undo_partition_proc`, `maintenance_event_definition`, and from 1.1.0 `export_partition`, `record_export`, `restore_partition`, `convert_verify`, `convert_cutover`) and their meaning, as documented in [mysql_partman.md](mysql_partman.md).
 - The views `partman.partitions` and `partman.status` and their columns, in order.
 - The columns of the tables `partman.part_config`, `partman.part_log`, `partman.part_settings`, `partman.part_async_queue`, `partman.part_throttle` and (from 1.1.0) `partman.part_export`, in order, and
   the setting names in `part_settings`.
@@ -61,6 +61,7 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 | `partition_data_proc` | `IN p_table, IN p_source_table, IN p_options` | Move rows into a managed table in batches, one transaction per batch. |
 | `partition_gap_fill` | `IN p_table, IN p_dry_run` | Split partitions that span more than one interval into interval-sized partitions. |
 | `record_export` | `IN p_table, IN p_partition, IN p_options` | *1.1.0.* Register an export made outside the server (`bin/export_parquet.sh`) in the manifest, after comparing the row count. |
+| `restore_partition` | `IN p_table, IN p_partition, IN p_options` | *1.1.0.* Bring a cold partition back as an archive table: load the verified export, compare the count with the manifest (on MySQL a second call with `{"verify": true}` after the client ran the `LOAD DATA`). |
 | `run_analyze` | `IN p_table` | `ANALYZE TABLE` on one managed table, or on all of them when NULL. |
 | `run_maintenance` | (none) | Maintain every table with `automatic_maintenance = 1`. |
 | `run_maintenance_proc` | `IN p_wait, IN p_analyze` | Same work as `run_maintenance()`, with the wait and analyze arguments. |
@@ -91,12 +92,12 @@ Every change in 1.1.0 is an addition, as the rules above allow in a minor releas
 
 | Addition | Kind |
 | --- | --- |
-| `export_partition`, `export_pending`, `record_export`, `convert_verify`, `convert_cutover` | new routines |
+| `export_partition`, `export_pending`, `record_export`, `restore_partition`, `convert_verify`, `convert_cutover` | new routines |
 | `part_config.export_target`, `export_format`, `export_warm_retention` | trailing columns, after `created_at` |
 | `part_export` | new table |
 | `status.event_scheduler` | trailing column of the view |
 | option `dry_run` of `partition_data_proc` and `undo_partition_proc` | new optional key |
-| `part_log.action` values `export`, `export_drop`, `convert_verify`, `convert_cutover` | new values |
+| `part_log.action` values `export`, `export_drop`, `restore`, `convert_verify`, `convert_cutover` | new values |
 | a second `partition_data_proc` over a finished copy copies only the new rows (it raised a duplicate key error) | a call that failed now works |
 | `run_maintenance` logs an alert for a `time` partition whose name differs from its bound | new alert, nothing renamed |
 

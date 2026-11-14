@@ -137,7 +137,8 @@ explained in the reference).
 | online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | done: howto and `docs/migrate_to_partman.md` (0.6.0); the `dry_run` option of `create_partition` generates gh-ost, pt-osc and spirit command lines (spirit in 0.9.0), which CI checks for quoting but does not run |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | done (0.6.0) |
 | `config_cleanup` | same | done (0.4.0) |
-| tiered storage (no counterpart: pg_partman detaches or drops) | hot, warm and cold: `export_partition`, `export_pending`, `record_export`, columns `export_target`, `export_format`, `export_warm_retention`, table `part_export`, `bin/export_parquet.sh`; the cold step of `run_maintenance` | done (1.1.0), beyond pg_partman |
+| tiered storage (no counterpart: pg_partman detaches or drops) | hot, warm and cold: `export_partition`, `export_pending`, `record_export`, `restore_partition`, columns `export_target`, `export_format`, `export_warm_retention`, table `part_export`, `bin/export_parquet.sh`; the cold step of `run_maintenance` | done (1.1.0), beyond pg_partman |
+| restore of cold data (no counterpart: pg_partman has no cold tier) | `restore_partition`: the verified export loaded back into the archive table `<table>_<partition>`, count compared with the manifest; two calls on MySQL (`LOAD DATA` is refused in a routine), one on MariaDB; Parquet is not restored by the server | done (1.1.0), beyond pg_partman |
 | safe conversion of a plain table (no counterpart) | `convert_verify` (count and checksum) and `convert_cutover` (one atomic `RENAME TABLE`, tail copy, strict verification, `rollback`, `dry_run`) | done (1.1.0), beyond pg_partman |
 
 ### Sub-partitioning

@@ -7,7 +7,7 @@ MariaDB 10.11 and 11.4 are supported and tested in CI with the same test suite a
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- every test file runs (236 files: 196 in `tests/*.sql` and 40 in `tests/shell/*.sh`) and 0 assertions fail. The same
+- every test file runs (239 files: 197 in `tests/*.sql` and 42 in `tests/shell/*.sh`) and 0 assertions fail. The same
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 

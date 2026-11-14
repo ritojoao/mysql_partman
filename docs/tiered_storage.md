@@ -195,37 +195,95 @@ Drop an archive table by hand only when its row is `verified` and `rows_table = 
 
 ## Restore
 
-Reading cold data back is manual. Create a table of the same shape, then load the files.
-
-**Aurora MySQL**, from S3, with the options that match how the file was written *(provider)*:
-
-```sql
-CREATE TABLE app.events_restore LIKE app.events_p20260101;   -- the archive table is gone
-
-LOAD DATA FROM S3 's3-eu-west-1://my-bucket/archive/app/events/p20260101.part_00000'
-  INTO TABLE app.events_restore
-  FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"'
-  LINES TERMINATED BY '\n'
-  IGNORE 1 LINES;
-```
-
-The `IGNORE 1 LINES` is for a file written with a header (`FORMAT CSV HEADER`). Aurora may write a large export
-as several files: load each one. List the prefix with `aws s3 ls` to see the real names.
-
-**MySQL and MariaDB elsewhere**, from a file the server can read (`secure_file_priv`), or `LOCAL` from the client
-when `local_infile` is enabled:
+`partman.restore_partition` brings a cold partition back as a warm one: it creates the archive table
+`<table>_<partition>` (the name retention gives it) and loads the files of the verified export into it.
 
 ```sql
-LOAD DATA INFILE '/var/lib/mysql-files/archive/app/events/p20260101.csv'
-  INTO TABLE app.events_restore
-  FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"'
-  LINES TERMINATED BY '\n';
+CALL partman.restore_partition(p_table, p_partition, p_options);
 ```
 
-**Parquet** is read by DuckDB or any Parquet tool, for example
-`duckdb -c "SELECT count(*) FROM read_parquet('events_p20260101.parquet')"`. To put it back into MySQL, read it
-with DuckDB and insert through its `mysql` extension, or export it to CSV and use `LOAD DATA`.
+It reads the `verified` manifest row of the partition (format `csv` or `text`), creates the table like the managed
+table without partitioning, loads the files, counts the rows and compares the count with `rows_exported` of the
+manifest. It never changes the managed table or `part_export`. The table goes to `restore_schema` when given, else
+`part_config.retention_schema`, else the schema of the managed table.
 
-After loading, compare `SELECT COUNT(*)` of the restored table with `rows_exported` of the manifest. To put the
-rows back into the live table, load them into a partition that exists for that range (see
-[cookbook.md](cookbook.md#3-restore-an-archived-partition), restore an archived partition).
+### Round trip
+
+Export, drop the archive table, restore. The example is a self-managed server with
+`export_target = 'file:///var/lib/mysql-files/archive/app/events'` (inside `secure_file_priv`):
+
+```sql
+CALL partman.export_partition('app.events', 'p20260101', NULL);       -- manifest row: verified
+DROP TABLE app.events_p20260101;                                       -- the warm copy goes
+
+CALL partman.restore_partition('app.events', 'p20260101', NULL);      -- MariaDB: loads inside the call
+```
+
+The result is one row: `action` `restore`, the `statement` (the `LOAD DATA`) and `message` `restored: <n> rows`.
+
+**MySQL needs two calls.** MySQL refuses `LOAD DATA` inside a stored routine, even through a prepared statement
+(error 1295). The first call creates the empty table, returns the statement and the message `pending: run the
+statement with the client, then call restore_partition with {"verify": true}` (one `part_log` row with status
+`skip`). Run the statement with the client, then call again:
+
+```sql
+CALL partman.restore_partition('app.events', 'p20260101', NULL);
+-- pending: app.events_p20260101 exists and is empty; the result holds the statement:
+LOAD DATA INFILE '/var/lib/mysql-files/archive/app/events_p20260101.csv'
+  INTO TABLE `app`.`events_p20260101` CHARACTER SET utf8mb4
+  FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n';
+CALL partman.restore_partition('app.events', 'p20260101', '{"verify": true}');
+-- restored: <n> rows
+```
+
+The second call loads nothing: it counts the table and finishes. The code takes this path on any error 1295 at the
+load, whatever the server. `verify` without the table of a first call is refused.
+
+### Options
+
+All optional; an unknown key is refused.
+
+| option | default | meaning |
+| --- | --- | --- |
+| `target` | `target_uri` of the manifest row | where the files are: `s3-<region>://bucket/prefix` or `file:///dir/prefix`, same layout as `export_partition` |
+| `restore_schema` | `retention_schema`, else the schema of the managed table | schema of the new table; it must exist |
+| `replace` | false | replace an existing archive table. The old one is renamed `<name>_mpmold`, dropped when the load is verified and put back when it fails. Without it an existing table is refused |
+| `allow_live` | false | restore although the partition still exists in the managed table; refused without it |
+| `dry_run` | false | return the `LOAD DATA` statement, create nothing, take no lock |
+| `verify` | false | the second step after a `pending` result; cannot be combined with `dry_run` |
+
+The call takes `GET_LOCK('partman.maintenance')` like the exports (not on a dry run).
+
+### When the count differs
+
+The new table is counted and must have exactly `rows_exported` rows of the manifest. If it has another count, or the
+server refuses the load (a missing file, the `FILE` privilege, `secure_file_priv`), the call drops the table it
+created, puts a replaced table back and fails with `restore row count differs: table <n>, manifest <m>` or
+`restore failed errno <n>: <server text>`. Nothing partial stays. `part_log` gets an `error` row.
+
+### What it cannot restore
+
+- **Parquet.** The server cannot read it. `restore_partition` refuses a Parquet export with `parquet cannot be restored
+  by the server, read it with DuckDB`: read the file with DuckDB (`read_parquet`) and insert through its `mysql`
+  extension, or export it to CSV and load that. Any other format is refused with `use an external tool`.
+- **Aurora MySQL from S3.** On an `s3-<region>://` target the statement is `LOAD DATA FROM S3 PREFIX '<uri>.part_'`,
+  with `IGNORE 1 LINES` for CSV because the S3 export writes a header; Aurora may write a large export as several
+  `.part_` files *(provider)*. This path was only checked as text with `dry_run`. It was never run against Aurora,
+  and the header handling is an assumption. A `file:///` export has no header and no `IGNORE`.
+
+### Types
+
+The round trip was checked on `file:///` exports, in `csv` and `text`, on MySQL 8.4 and MariaDB 11.4: the row
+count and an `MD5` of all rows are equal before and after for `DATETIME(6)`, `DECIMAL` (negative and large), `NULL`
+in every nullable column and `VARCHAR` in utf8mb4 (accents, a four-byte emoji, a double quote, a comma, a
+backslash, a line feed, a carriage return with a line feed, a tab, an empty string, the text `N` and `NULL`, and a
+literal `\N` inside a `TEXT`). `NULL` stays distinct from the empty string. The statement adds `CHARACTER SET
+utf8mb4`.
+
+### Into the live table
+
+`restore_partition` makes a table, not a partition. To put the rows back into the managed table, load them into a
+partition that exists for that range, see [cookbook.md](cookbook.md#3-restore-an-archived-partition) (restore an
+archived partition), with the restored table as the source. The reference is
+[mysql_partman.md](mysql_partman.md#restore_partition); the messages are in
+[log_and_errors.md](log_and_errors.md#restore_partition).

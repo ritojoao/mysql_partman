@@ -47,7 +47,7 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
 - Time partitions (second to year) and integer id partitions, with `premake` partitions kept ahead of the data.
 - Hot, warm and cold tiers (1.1.0): retention keeps old partitions as archive tables, and `export_target` sends them
   to S3 (Aurora MySQL), a directory or, with `bin/export_parquet.sh`, Parquet. A manifest records every export, and an
-  archive table is dropped only after its row count matches. See [docs/tiered_storage.md](docs/tiered_storage.md).
+  archive table is dropped only after its row count matches. `restore_partition` loads a cold partition back. See [docs/tiered_storage.md](docs/tiered_storage.md).
 - Safe conversion of a big plain table: `convert_verify` and `convert_cutover`, with rollback
   ([docs/migrate_to_partman.md](docs/migrate_to_partman.md)).
 - Control columns: `DATE`, `DATETIME`, `TIMESTAMP` (with a stored time zone), integer epoch columns and integer `id`

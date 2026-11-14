@@ -96,9 +96,25 @@ MySQL or MariaDB, RDS included. Needs `duckdb` on the PATH. The password comes f
   retention drop must wait. `export_pending` therefore only looks at archive tables; exporting a live partition is
   an explicit `export_partition` call.
 
+## Restore (built)
+
+`restore_partition(p_table, p_partition, p_options)` is the way back, cold to warm. It reads the `verified` manifest
+row, creates the archive table `<table>_<partition>` like the managed table without partitioning and loads the
+files with `LOAD DATA FROM S3 PREFIX` (Aurora MySQL) or `LOAD DATA INFILE` (`file:///`). It then counts the table
+against `rows_exported`; on a difference or a server error it drops what it created (and puts a replaced table
+back) and fails, so nothing partial stays. `part_export` is never changed.
+
+- MySQL refuses `LOAD DATA` inside a routine (error 1295), so there the call is in two steps: the first creates the
+  empty table and returns the statement (`skip` in `part_log`), the client runs it, the second call with
+  `{"verify": true}` counts. MariaDB loads inside the call.
+- Parquet cannot be restored by the server; the call says so and points to DuckDB.
+- A live partition is refused unless `allow_live` is set; an existing table is refused unless `replace` is set.
+- The S3 path was only checked as text with `dry_run`; it never ran against Aurora.
+
+The restore produces a table, not a partition: moving the rows into the managed table stays a manual step.
+
 ## Out of scope
 
-- Reading cold data back (restore). The doc shows how: `LOAD DATA FROM S3` on Aurora, `LOAD DATA INFILE` elsewhere.
 - Server-side Parquet on Aurora (not supported by the server).
 - Compression of the CSV (Aurora does not support it; the Parquet script does).
 

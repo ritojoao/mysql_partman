@@ -1155,6 +1155,27 @@ Registers an export made outside the server (`bin/export_parquet.sh`): it writes
 
 Result set and `partman.partman_result`, one row: `action`, `statement` (NULL), `message` (`verified` or the reason).
 
+### restore_partition
+
+```sql
+CALL partman.restore_partition(p_table, p_partition, p_options);
+```
+
+Brings a cold partition back as a warm one. It reads the `verified` manifest row of the partition (format `csv` or `text`), creates the archive table `<table>_<partition>` (the name retention uses) like the managed table without partitioning, in `restore_schema`, else `retention_schema`, else the schema of the managed table, loads the files and compares `COUNT(*)` with `rows_exported`. The statement is `LOAD DATA FROM S3 PREFIX '<uri>.part_'` for an `s3-<region>://` URI (with `IGNORE 1 LINES` for csv; never run against Aurora, only `dry_run` is tested) and `LOAD DATA INFILE '<file>'` for `file:///`, with `CHARACTER SET utf8mb4`. A Parquet export is refused: the server cannot read it. It does not change the managed table or `part_export`, and takes `GET_LOCK('partman.maintenance')` (not on a dry run).
+
+MariaDB loads inside the call. MySQL refuses `LOAD DATA` inside a routine (error 1295): the call leaves the empty table and returns the statement with the message `pending: run the statement with the client, then call restore_partition with {"verify": true}` (log status `skip`); the client runs the statement and calls again with `{"verify": true}`, which counts the table and finishes. The code takes this path on any error 1295 at the load.
+
+| option | default | meaning |
+|---|---|---|
+| `target` | `target_uri` of the manifest row | where the files are; `s3-<region>://...` or `file:///...`, up to 512 characters |
+| `restore_schema` | `part_config.retention_schema`, else the managed table's schema | schema of the new table, up to 64 characters; it must exist |
+| `replace` | false | replace an existing archive table: it is renamed `<name>_mpmold`, dropped when the count is right, put back on a failure. Without it an existing table is refused |
+| `allow_live` | false | restore although the partition still exists in the managed table |
+| `dry_run` | false | return the statement, create nothing, no lock |
+| `verify` | false | second step after `pending`; cannot be combined with `dry_run`; skips the creation and the load |
+
+When the count differs from the manifest, or the server refuses the load, the table created by the call is dropped, a replaced table is put back and the call fails (`restore row count differs`, `restore failed errno <n>`); nothing partial stays. Result set and `partman.partman_result`, one row: `action` (`restore`), `statement` and `message` (`restored: <n> rows`, the `pending: ...` text, or NULL on a dry run). Log action `restore`, statuses `ok`, `dry_run`, `skip` and `error`. Guide: [tiered_storage.md](tiered_storage.md#restore).
+
 ### Warm drop in maintenance
 
 After the export, `run_maintenance` drops an archive table (log action `export_drop`) only when its manifest row is `verified` with `rows_table = rows_exported`, `finished_at` is older than `export_warm_retention`, the table still exists and its `COUNT(*)` still equals the manifest. Otherwise the table stays and an `export_drop` `alert` is logged. A bad `export_warm_retention` (not `'<n> <unit>'`, or n below 1) is an `alert` and drops nothing. A failure in the export or the drop is logged and does not stop the other tables. `run_maintenance_table` with `p_dry_run` logs what would be exported and dropped.

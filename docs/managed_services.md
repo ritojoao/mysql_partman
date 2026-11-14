@@ -416,7 +416,9 @@ For a plain dump, `bin/dump_partition.sh` dumps the archive table with `mysqldum
 table only with `--drop`; see [Scripts in the reference](mysql_partman.md#scripts).
 
 For the three tiers (hot, warm, cold), the `export_*` settings, the manifest, Parquet and the restore, see
-[tiered_storage.md](tiered_storage.md).
+[tiered_storage.md](tiered_storage.md). To bring an exported partition back, `partman.restore_partition` loads it with
+`LOAD DATA FROM S3 PREFIX` on Aurora MySQL; that statement was only checked as text with `dry_run` and never run
+against Aurora ([tiered_storage.md](tiered_storage.md#restore)).
 
 ## Manual verification checklist
 
