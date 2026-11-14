@@ -17,7 +17,8 @@ Every change is an addition (see `docs/api_stability.md`, "Additions in 1.1.0");
 - `updates/mysql_partman--1.0.0--1.1.0.sql` adds the three `part_config` columns, creates `part_export` and rewords the comment of `part_log.action`; the install file refuses the 1.0.0 layout until it is applied. Install `dist/mysql_partman--1.1.0.sql` after it.
 - Tests: 48 new SQL files (`test-cold-*`, `test-conv-*`, `test-dflt-*`, `test-idx-*`, `test-mnt-*`) and 13 new shell files (the same families, `test-cold-update.sh` for the 1.0.0 to 1.1.0 step and `test-export-parquet-script.sh` for the script); 236 files in all. `tests/pending/` holds one file that is not run (`test-mnt-tz-datetime-session.sql`). `tests/test-api-surface.sql` pins the new routines, `part_export` and the new columns; `docs/testing.md` names every file.
 - Docs: the reference (`docs/mysql_partman.md`), `docs/log_and_errors.md`, `docs/api_stability.md`, `docs/parity.md`, `docs/scope.md`, `docs/pg_partman_comparison.md`, `docs/upgrading.md` and the README cover the above. The previous dist is kept in `tests/fixtures/mysql_partman--1.0.0.sql` and `dist/mysql_partman--1.0.0.sql` is the released file of `v1.0.0`.
-- Not part of 1.1.0: a real Aurora S3 export, a routine that reads cold data back (the doc shows `LOAD DATA`), server-side Parquet.
+- Not part of 1.1.0: a real Aurora S3 export or restore (the statements are checked with `dry_run` only) and server-side Parquet (the server cannot write it; use `bin/export_parquet.sh`).
+- Test matrix: `mysql:latest` is now MySQL 26.10, where `MD5()` and `SHA1()` no longer exist and plain `EXPLAIN` prints a tree. The product uses neither function and passes on it; the tests use `SHA2()` and `EXPLAIN FORMAT=TRADITIONAL`. MariaDB 10.11 does not prune `DATE(col) = const`, MariaDB 11.4 does (`docs/best_practices.md`).
 
 ## 1.0.0 (2026-11-13)
 

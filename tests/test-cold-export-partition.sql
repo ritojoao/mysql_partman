@@ -27,7 +27,7 @@ INSERT INTO t.events VALUES
 UPDATE partman.part_config SET export_target = @tgt WHERE table_name = 'events';
 
 -- state of the manifest outside one partition, to see that nothing else changes
-CREATE FUNCTION t.snap(p_except VARCHAR(64)) RETURNS CHAR(32) READS SQL DATA
+CREATE FUNCTION t.snap(p_except VARCHAR(64)) RETURNS CHAR(64) READS SQL DATA
   RETURN (SELECT SHA2(GROUP_CONCAT(CONCAT_WS('|', id, partition_name, format, status, COALESCE(rows_table, 'n'),
                                             COALESCE(rows_exported, 'n'), COALESCE(target_uri, 'n'),
                                             COALESCE(error, 'n'), started_at, COALESCE(finished_at, 'n')) ORDER BY id), 256)

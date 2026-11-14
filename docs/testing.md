@@ -141,8 +141,8 @@ Matrix:
 |---|---|
 | `mysql:8.0.39` | oldest supported |
 | `mysql:8.4` | LTS |
-| `mysql:latest` | current release |
-| `mariadb:10.11`, `mariadb:11.4` | experimental MariaDB support; see [mariadb.md](mariadb.md); the test containers enable the `wait/lock/metadata/sql/mdl` instrument, so the long-transaction pre-check is tested there |
+| `mysql:latest` | current release (26.10 on 2026-11-14: no `MD5()` or `SHA1()`, `EXPLAIN` prints a tree by default) |
+| `mariadb:10.11`, `mariadb:11.4` | MariaDB support; see [mariadb.md](mariadb.md); the test containers enable the `wait/lock/metadata/sql/mdl` instrument, so the long-transaction pre-check is tested there |
 
 CI (GitHub Actions) runs the same script with one job per image. A failure on any image, MySQL or
 MariaDB, fails the build.
