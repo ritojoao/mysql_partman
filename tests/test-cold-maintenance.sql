@@ -125,13 +125,13 @@ CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SC
 CALL tap.log_count_is('t.other', 'export_drop', 'alert', 3, 'no new alert');
 
 -- ---- run_maintenance with dry_run: no export, no drop, no manifest change --------------------------------------
-SET @h = (SELECT MD5(GROUP_CONCAT(CONCAT_WS('|', id, status, started_at, finished_at) ORDER BY id)) FROM partman.part_export);
+SET @h = (SELECT SHA2(GROUP_CONCAT(CONCAT_WS('|', id, status, started_at, finished_at) ORDER BY id), 256) FROM partman.part_export);
 SET @n_tab = (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't');
 SET @n_files = (SELECT COUNT(*) FROM partman.part_export);
 CALL tap.set_now('2026-11-20 12:00:00');
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.events'', 0, 1)', 'a dry run of the maintenance in the far future');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE action = ''export_drop'' AND status = ''dry_run''', '2', 'dry run: the two archives past the window would be dropped (export_drop dry_run rows)');
-CALL tap.query_is('SELECT MD5(GROUP_CONCAT(CONCAT_WS(''|'', id, status, started_at, finished_at) ORDER BY id)) = @h FROM partman.part_export', '1',
+CALL tap.query_is('SELECT SHA2(GROUP_CONCAT(CONCAT_WS(''|'', id, status, started_at, finished_at) ORDER BY id), 256) = @h FROM partman.part_export', '1',
                   'dry run: the manifest is unchanged');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t''', @n_tab, 'dry run: no table dropped');
 CALL tap.finish();

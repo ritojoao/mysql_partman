@@ -91,10 +91,10 @@ CALL tap.log_count_is('t.logs', 'export', 'ok', 2, 'part_log: two ok rows for lo
 CALL tap.log_count_is('t.plain', 'export', 'ok', 0, 'part_log: no export row for plain');
 
 -- ---- a second call finds nothing to do ---------------------------------------------------------------
-SET @h = (SELECT MD5(GROUP_CONCAT(CONCAT_WS('|', id, status, started_at, finished_at) ORDER BY id)) FROM partman.part_export);
+SET @h = (SELECT SHA2(GROUP_CONCAT(CONCAT_WS('|', id, status, started_at, finished_at) ORDER BY id), 256) FROM partman.part_export);
 CALL tap.lives_ok('CALL partman.export_pending(NULL)', 'second export_pending(NULL)');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.partman_result', '0', 'second call: empty result');
-CALL tap.query_is('SELECT MD5(GROUP_CONCAT(CONCAT_WS(''|'', id, status, started_at, finished_at) ORDER BY id)) = @h FROM partman.part_export', '1',
+CALL tap.query_is('SELECT SHA2(GROUP_CONCAT(CONCAT_WS(''|'', id, status, started_at, finished_at) ORDER BY id), 256) = @h FROM partman.part_export', '1',
                   'second call: manifest unchanged');
 CALL tap.log_count_is(NULL, 'export', 'ok', 4, 'second call: no new export row in part_log');
 

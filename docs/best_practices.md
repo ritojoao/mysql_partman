@@ -78,7 +78,7 @@ mysql_partman: `status.partitions_left`, `max_partitions_per_run`, [cookbook rec
 
 ### Check pruning
 
-Look at the `partitions` column of `EXPLAIN` (MySQL 8.0 shows it without `EXTENDED` or `PARTITIONS`):
+Look at the `partitions` column of `EXPLAIN` (MySQL 8.0 and 8.4 show it without `EXTENDED` or `PARTITIONS`; MySQL 26.10 prints a tree by default, so write `EXPLAIN FORMAT=TRADITIONAL`):
 
 ```sql
 EXPLAIN SELECT COUNT(*) FROM app.events
@@ -287,22 +287,21 @@ Counts come from a table with 7 partitions (5 premade, the first one, `pmax`), d
 | predicate on another column only | all 7 |
 | `YEAR(col) = ...` | all 7 |
 | `DATE_FORMAT(col, ...) = ...` | all 7 |
-| `DATE(col) = const` | MariaDB 1, MySQL all 7 |
+| `DATE(col) = const` | MariaDB 11.4: 1; MariaDB 10.11 and MySQL: all 7 |
 | prepared statement with `?` parameters | 1, same as the literal |
 | `DELETE` and `UPDATE` for one day | 1 (`EXPLAIN DELETE` and `EXPLAIN UPDATE` show it) |
 | `DELETE` on another column | all 7 |
 
 For a `TIMESTAMP` table (`RANGE (UNIX_TIMESTAMP(col))`): `UNIX_TIMESTAMP(col)` in the predicate touches every
-partition, and `DATE(col)` touches 1 on MariaDB and all of them on MySQL.
+partition, and `DATE(col)` touches 1 on MariaDB 11.4 and all of them on MariaDB 10.11 and on MySQL.
 
 - Wrapping the column in `YEAR`, `DATE_FORMAT`, `UNIX_TIMESTAMP` or, on MySQL, `DATE` defeats pruning. Compare the bare
-  column with constants instead. `DATE(col)` pruning on MariaDB is a server difference; do not rely on it if the same SQL
+  column with constants instead. `DATE(col)` pruning is a server difference (MariaDB 11.4 only, measured; not on 10.11 or MySQL); do not rely on it if the same SQL
   runs on MySQL.
 - The same literals can touch two partitions on a `TIMESTAMP` table when the session `time_zone` differs from the
   table's: a one-day range touches 1 partition from a UTC session and 2 (`p20261110,p20261111`) from a `+05:00`
   session. Build the bounds with `FROM_UNIXTIME(...)` from epoch values, and the range touches 1 again.
-- Plain `EXPLAIN` shows the partitions on MySQL 8; MariaDB needs `EXPLAIN PARTITIONS`. The tests use the second
-  form on MariaDB and the first on MySQL.
+- Plain `EXPLAIN` shows the partitions column on MySQL 8.0 and 8.4; on MySQL 26.10 the default format is a tree and `EXPLAIN FORMAT=TRADITIONAL` gives the column; MariaDB needs `EXPLAIN PARTITIONS`. The tests use `EXPLAIN FORMAT=TRADITIONAL` on MySQL and `EXPLAIN PARTITIONS` on MariaDB.
 - Rows in `pmax` are read by a query that asks for their dates and by an open range, and by no other query. After
   `run_maintenance` empties it, the same date lists its own partition (`test-idx-pruning.sh`).
 - `SELECT ... PARTITION (p)` lists only that partition. An unknown name gives error 1735. `INSERT ... PARTITION (p)` with a

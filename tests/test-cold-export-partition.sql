@@ -28,9 +28,9 @@ UPDATE partman.part_config SET export_target = @tgt WHERE table_name = 'events';
 
 -- state of the manifest outside one partition, to see that nothing else changes
 CREATE FUNCTION t.snap(p_except VARCHAR(64)) RETURNS CHAR(32) READS SQL DATA
-  RETURN (SELECT MD5(GROUP_CONCAT(CONCAT_WS('|', id, partition_name, format, status, COALESCE(rows_table, 'n'),
+  RETURN (SELECT SHA2(GROUP_CONCAT(CONCAT_WS('|', id, partition_name, format, status, COALESCE(rows_table, 'n'),
                                             COALESCE(rows_exported, 'n'), COALESCE(target_uri, 'n'),
-                                            COALESCE(error, 'n'), started_at, COALESCE(finished_at, 'n')) ORDER BY id))
+                                            COALESCE(error, 'n'), started_at, COALESCE(finished_at, 'n')) ORDER BY id), 256)
             FROM partman.part_export WHERE partition_name <> p_except);
 
 -- ---- 1. csv, live partition, target and format from part_config ---------------------------------------

@@ -13,8 +13,8 @@ CALL partman.create_parent('t.events', 'created_at', 'time', '1 day', 3);
 INSERT INTO t.events (created_at, user_id) SELECT '2026-11-10 08:00:00', 1 FROM information_schema.COLUMNS LIMIT 200;
 INSERT INTO t.events (created_at, user_id) SELECT '2026-11-11 08:00:00', 2 FROM information_schema.COLUMNS LIMIT 100;
 INSERT INTO t.events (created_at, user_id) SELECT '2026-11-12 08:00:00', 3 FROM information_schema.COLUMNS LIMIT 50;
-SET @cfg_before = (SELECT MD5(GROUP_CONCAT(CONCAT_WS('|', table_schema, table_name, partition_type, partition_method, premake, retention, retention_keep_table)
-                                           ORDER BY table_schema, table_name)) FROM partman.part_config);
+SET @cfg_before = (SELECT SHA2(GROUP_CONCAT(CONCAT_WS('|', table_schema, table_name, partition_type, partition_method, premake, retention, retention_keep_table)
+                                           ORDER BY table_schema, table_name), 256) FROM partman.part_config);
 SET @log_before = (SELECT COUNT(*) FROM partman.part_log);
 SET @layout_before = (SELECT GROUP_CONCAT(CONCAT(PARTITION_NAME, ':', PARTITION_DESCRIPTION) ORDER BY PARTITION_ORDINAL_POSITION)
                         FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'events');
@@ -26,8 +26,8 @@ CALL tap.lives_ok('ALTER TABLE t.events OPTIMIZE PARTITION p20261112', 'OPTIMIZE
 CALL tap.query_is('SELECT COUNT(*) FROM t.events', '350', 'no row lost');
 CALL tap.query_is('SELECT GROUP_CONCAT(CONCAT(PARTITION_NAME, '':'', PARTITION_DESCRIPTION) ORDER BY PARTITION_ORDINAL_POSITION)
                     FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''events''', @layout_before, 'partition names and bounds unchanged');
-CALL tap.query_is('SELECT MD5(GROUP_CONCAT(CONCAT_WS(''|'', table_schema, table_name, partition_type, partition_method, premake, retention, retention_keep_table)
-                                           ORDER BY table_schema, table_name)) FROM partman.part_config', @cfg_before, 'part_config unchanged');
+CALL tap.query_is('SELECT SHA2(GROUP_CONCAT(CONCAT_WS(''|'', table_schema, table_name, partition_type, partition_method, premake, retention, retention_keep_table)
+                                           ORDER BY table_schema, table_name), 256) FROM partman.part_config', @cfg_before, 'part_config unchanged');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log', @log_before, 'nothing was logged by the manual statements');
 CALL tap.query_is('SELECT COUNT(*) FROM t.events PARTITION (p20261110) FORCE INDEX (ix_user) WHERE user_id = 1', '200', 'the index of a rebuilt/analyzed partition still works');
 

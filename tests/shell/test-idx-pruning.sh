@@ -10,13 +10,13 @@ tap_plan 48
 
 # touched TZ SQL: how many partitions EXPLAIN lists for SQL under session time zone TZ (0 when none).
 touched() {
-  local tz="$1" stmt="$2" pre=EXPLAIN list
+  local tz="$1" stmt="$2" pre="EXPLAIN FORMAT=TRADITIONAL" list
   is_mariadb && pre="EXPLAIN PARTITIONS"
   list=$(q "SET SESSION time_zone='$tz'; $pre $stmt" | head -n 1 | cut -f4)
   if [[ -z "$list" || "$list" == NULL ]]; then echo 0; else tr ',' '\n' <<< "$list" | wc -l | tr -d ' '; fi
 }
 listed() {
-  local tz="$1" stmt="$2" pre=EXPLAIN
+  local tz="$1" stmt="$2" pre="EXPLAIN FORMAT=TRADITIONAL"
   is_mariadb && pre="EXPLAIN PARTITIONS"
   q "SET SESSION time_zone='$tz'; $pre $stmt" | head -n 1 | cut -f4
 }
@@ -48,15 +48,15 @@ eq "predicate on another column only: all 7" "$(touched $U "SELECT * FROM t.e WH
 
 # ---- a function around the column ---------------------------------------------------------------------
 eq "YEAR(col) = 2026: no pruning, all 7" "$(touched $U "SELECT * FROM t.e WHERE YEAR(created_at) = 2026")" "7"
-if is_mariadb; then
-  eq "MariaDB: DATE(col) = const is rewritten to a range and prunes: 1" "$(touched $U "SELECT * FROM t.e WHERE DATE(created_at) = '2026-11-11'")" "1"
+if is_mariadb && [ "$(q "SELECT SUBSTRING_INDEX(VERSION(), '.', 1)")" -ge 11 ]; then
+  eq "MariaDB 11+: DATE(col) = const is rewritten to a range and prunes: 1" "$(touched $U "SELECT * FROM t.e WHERE DATE(created_at) = '2026-11-11'")" "1"
 else
-  eq "MySQL: DATE(col) = const does not prune: all 7" "$(touched $U "SELECT * FROM t.e WHERE DATE(created_at) = '2026-11-11'")" "7"
+  eq "MySQL and MariaDB 10.x: DATE(col) = const does not prune: all 7" "$(touched $U "SELECT * FROM t.e WHERE DATE(created_at) = '2026-11-11'")" "7"
 fi
 eq "DATE_FORMAT(col, ...) does not prune on either server: all 7" "$(touched $U "SELECT * FROM t.e WHERE DATE_FORMAT(created_at, '%Y-%m-%d') = '2026-11-11'")" "7"
 
 # ---- prepared statement, DELETE and UPDATE, explicit partition ----------------------------------------
-pre=EXPLAIN; is_mariadb && pre="EXPLAIN PARTITIONS"
+pre="EXPLAIN FORMAT=TRADITIONAL"; is_mariadb && pre="EXPLAIN PARTITIONS"
 eq "prepared statement with parameters prunes at execute: p20261111" \
    "$(q "PREPARE s FROM '$pre SELECT * FROM t.e WHERE created_at >= ? AND created_at < ?'; SET @a = '2026-11-11', @b = '2026-11-12'; EXECUTE s USING @a, @b;" | head -n 1 | cut -f4)" "p20261111"
 eq "EXPLAIN DELETE with a one-day range: 1 partition" "$(touched $U "DELETE FROM t.e WHERE created_at >= '2026-11-12' AND created_at < '2026-11-13'")" "1"
@@ -86,10 +86,10 @@ eq "TIMESTAMP, session +05:00: bounds given as FROM_UNIXTIME of the UTC day touc
    "$(touched '+05:00' "SELECT * FROM t.ts WHERE created_at >= FROM_UNIXTIME(1794355200) AND created_at < FROM_UNIXTIME(1794441600)")" "1"
 eq "TIMESTAMP: UNIX_TIMESTAMP(col) in the predicate does not prune: all 6" \
    "$(touched '+00:00' "SELECT * FROM t.ts WHERE UNIX_TIMESTAMP(created_at) >= 1794355200 AND UNIX_TIMESTAMP(created_at) < 1794441600")" "6"
-if is_mariadb; then
-  eq "TIMESTAMP, MariaDB: DATE(col) = const (session UTC) prunes: 1" "$(touched '+00:00' "SELECT * FROM t.ts WHERE DATE(created_at) = '2026-11-11'")" "1"
+if is_mariadb && [ "$(q "SELECT SUBSTRING_INDEX(VERSION(), '.', 1)")" -ge 11 ]; then
+  eq "TIMESTAMP, MariaDB 11+: DATE(col) = const (session UTC) prunes: 1" "$(touched '+00:00' "SELECT * FROM t.ts WHERE DATE(created_at) = '2026-11-11'")" "1"
 else
-  eq "TIMESTAMP, MySQL: DATE(col) = const does not prune: all 6" "$(touched '+00:00' "SELECT * FROM t.ts WHERE DATE(created_at) = '2026-11-11'")" "6"
+  eq "TIMESTAMP, MySQL and MariaDB 10.x: DATE(col) = const does not prune: all 6" "$(touched '+00:00' "SELECT * FROM t.ts WHERE DATE(created_at) = '2026-11-11'")" "6"
 fi
 
 # ---- pmax ----------------------------------------------------------------------------------------------

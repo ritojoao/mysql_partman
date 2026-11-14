@@ -21,7 +21,7 @@ trap cleanup EXIT
 
 # cs TABLE: count and checksum over every column; strings by their bytes, NULL apart from the empty string
 cs() {
-  q "SET SESSION group_concat_max_len = 1000000; SELECT CONCAT(COUNT(*), '/', MD5(GROUP_CONCAT(CONCAT_WS('|', id, created_at, COALESCE(amount, 'null'), HEX(COALESCE(name, '')), ISNULL(name), HEX(COALESCE(body, '')), ISNULL(body), COALESCE(flag, 'null')) ORDER BY id SEPARATOR '#'))) FROM $1" 2>&1
+  q "SET SESSION group_concat_max_len = 1000000; SELECT CONCAT(COUNT(*), '/', SHA2(GROUP_CONCAT(CONCAT_WS('|', id, created_at, COALESCE(amount, 'null'), HEX(COALESCE(name, '')), ISNULL(name), HEX(COALESCE(body, '')), ISNULL(body), COALESCE(flag, 'null')) ORDER BY id SEPARATOR '#'), 256)) FROM $1" 2>&1
 }
 # rst PARTITION [OPTIONS_JSON]: restore_partition; when the server answers 'pending' run the statement with the client and
 # verify. Sets RST_RC and RST_OUT of the last call, RST_MODE (direct or pending) and RST_LOAD (client load exit code).

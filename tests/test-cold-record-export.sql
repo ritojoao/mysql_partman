@@ -77,7 +77,7 @@ CALL tap.query_is('SELECT CONCAT_WS(''|'', status, rows_table, rows_exported) FR
 
 -- ---- refusals: error "partman: ", the manifest and the tables are not touched --------------------------
 SET @n_exp = (SELECT COUNT(*) FROM partman.part_export);
-SET @h = (SELECT MD5(GROUP_CONCAT(CONCAT_WS('|', id, status, rows_exported, target_uri, started_at, finished_at) ORDER BY id)) FROM partman.part_export);
+SET @h = (SELECT SHA2(GROUP_CONCAT(CONCAT_WS('|', id, status, rows_exported, target_uri, started_at, finished_at) ORDER BY id), 256) FROM partman.part_export);
 CALL tap.throws_ok('CALL partman.record_export(''t.events'', ''p20261110'', NULL)', '^partman: option rows is required$', 'NULL options are refused');
 CALL tap.throws_ok('CALL partman.record_export(''t.events'', ''p20261110'', ''{"format": "parquet"}'')', '^partman: option rows is required$', 'rows is required');
 CALL tap.throws_ok('CALL partman.record_export(''t.events'', ''p20261110'', ''{"rows": -1}'')', '^partman: option rows must be an integer >= 0$', 'rows -1 is refused');
@@ -92,7 +92,7 @@ CALL tap.throws_ok('CALL partman.record_export(''t.events'', '''', ''{"rows": 2}
 CALL tap.throws_ok('CALL partman.record_export(''t.events'', ''p19990101'', ''{"rows": 2}'')',
                    '^partman: no archive table and no partition named p19990101$', 'an unknown partition is refused');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_export', @n_exp, 'refused calls added no manifest row');
-CALL tap.query_is('SELECT MD5(GROUP_CONCAT(CONCAT_WS(''|'', id, status, rows_exported, target_uri, started_at, finished_at) ORDER BY id)) = @h FROM partman.part_export',
+CALL tap.query_is('SELECT SHA2(GROUP_CONCAT(CONCAT_WS(''|'', id, status, rows_exported, target_uri, started_at, finished_at) ORDER BY id), 256) = @h FROM partman.part_export',
                   '1', 'refused calls changed no manifest row');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA IN (''t'', ''t_archive'')', @n_tables, 'record_export dropped and created no table');
 CALL tap.query_is('SELECT COUNT(*) FROM t.events_p20261110', '2', 'the archive rows are intact');
