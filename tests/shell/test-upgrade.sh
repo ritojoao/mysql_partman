@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upgrades: 0.2.0 -> 0.3.0 (guard, data kept, layout), 0.3.0 -> 0.4.0 (no table change), 0.4.0 -> 0.5.0
 # (partition_method, epoch, has_pmax, time_zone), 0.5.0 -> 0.6.0 (undo and partition_data markers), 0.6.0 -> 0.7.0
-# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), 0.8.0 -> 0.9.0 (three column comments, time_encoder and time_decoder, an index and the new tables part_async_queue and part_throttle), and the chain 0.2.0 -> 0.9.0, 0.9.0 -> 1.0.0 (no table change).
+# (subpartition and placement columns), 0.7.0 -> 0.8.0 (no table change), 0.8.0 -> 0.9.0 (three column comments, time_encoder and time_decoder, an index and the new tables part_async_queue and part_throttle), and the chain 0.2.0 -> 1.1.0, 0.9.0 -> 1.0.0 (no table change), 1.0.0 -> 1.1.0 (export columns, part_export, a comment).
 # The upgraded layout must equal a fresh install of the same version.
 # Drops and reinstalls schema partman; leaves a fresh install of the current version.
 # Usage: test-upgrade.sh <container>   (PW in the environment)
@@ -27,6 +27,8 @@ FIX8="$ROOT/tests/fixtures/mysql_partman--0.8.0.sql"
 UPD89="$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql"
 FIX9="$ROOT/tests/fixtures/mysql_partman--0.9.0.sql"
 UPD910="$ROOT/updates/mysql_partman--0.9.0--1.0.0.sql"
+FIX10="$ROOT/tests/fixtures/mysql_partman--1.0.0.sql"
+UPD1011="$ROOT/updates/mysql_partman--1.0.0--1.1.0.sql"
 
 # has desc text pattern: text must contain pattern (fixed string).
 has() {
@@ -41,11 +43,11 @@ snapshot() {
             COLUMN_TYPE AS a, IS_NULLABLE AS b, COALESCE(COLUMN_DEFAULT, 'NULL') AS c,
             CONCAT_WS('|', EXTRA, COLLATION_NAME, COLUMN_COMMENT) AS d
        FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME IN ('part_config', 'part_log')
+      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME IN ('part_config', 'part_log', 'part_export')
      UNION ALL
      SELECT 'index', TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE, '', ''
        FROM information_schema.STATISTICS
-      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME IN ('part_config', 'part_log')"
+      WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME IN ('part_config', 'part_log', 'part_export')"
 }
 
 # same_layout desc A B: the two snapshots hold the same rows.
@@ -61,11 +63,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 177
+tap_plan 193
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 177; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 193; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -293,16 +295,42 @@ log090=$(q "SELECT COUNT(*) FROM partman.part_log")
 parts_before=$(parts t up)
 out=$(sql < "$UPD910" 2>&1) && pass "update 0.9.0--1.0.0 applies" || fail "update 0.9.0--1.0.0 applies" "$out"
 eq "update 0.9.0--1.0.0 changed no table" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log090"
-out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 0.9.0" || fail "$VERSION installs over 0.9.0" "$out"
-eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+out=$(sql < "$FIX10" 2>&1) && pass "1.0.0 installs over 0.9.0" || fail "1.0.0 installs over 0.9.0" "$out"
+eq "version 1.0.0" "$(q 'SELECT partman.version()')" "1.0.0"
 eq "config row survived unchanged over 0.9.0" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg090"
-eq "status view works on $VERSION over 0.9.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
-do_sql "run_maintenance on $VERSION over 0.9.0" "CALL partman.run_maintenance()"
-eq "no errors logged on $VERSION over 0.9.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
-eq "partitions unchanged by maintenance on $VERSION over 0.9.0" "$(parts t up)" "$parts_before"
+eq "status view works on 1.0.0 over 0.9.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
+do_sql "run_maintenance on 1.0.0 over 0.9.0" "CALL partman.run_maintenance()"
+eq "no errors logged on 1.0.0 over 0.9.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on 1.0.0 over 0.9.0" "$(parts t up)" "$parts_before"
 out=$(sql < "$UPD910" 2>&1) && pass "update 0.9.0--1.0.0 twice is harmless" || fail "update 0.9.0--1.0.0 twice is harmless" "$out"
 snapshot cols_chain_100
-same_layout "$VERSION layout equals the 0.9.0 layout" cols_chain_090 cols_chain_100
+same_layout "1.0.0 layout equals the 0.9.0 layout" cols_chain_090 cols_chain_100
+
+# 1.0.0 -> 1.1.0 (three part_config columns, the table part_export, a comment of part_log.action), same database
+cfg100=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
+log100=$(q "SELECT COUNT(*) FROM partman.part_log")
+parts_before=$(parts t up)
+out=$(sql < "$DIST" 2>&1) && rc=0 || rc=$?
+if (( rc != 0 )) && [[ "$out" == *"partman: part_config has an older layout; apply updates/mysql_partman--1.0.0--1.1.0.sql first"* ]]; then
+  pass "$VERSION is refused on the 1.0.0 layout, with the update named"
+else fail "$VERSION is refused on the 1.0.0 layout, with the update named" "exit $rc" "$out"; fi
+out=$(sql < "$UPD1011" 2>&1) && pass "update 1.0.0--1.1.0 applies" || fail "update 1.0.0--1.1.0 applies" "$out"
+eq "update 1.0.0--1.1.0 added part_export, empty" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_export'), '/', (SELECT COUNT(*) FROM partman.part_export))")" "1/0"
+eq "update 1.0.0--1.1.0 added the export columns with their defaults" "$(q "SELECT CONCAT_WS('|', COUNT(*), MIN(IFNULL(export_target, 'NULL')), MIN(export_format), MIN(IFNULL(export_warm_retention, 'NULL'))) FROM partman.part_config WHERE table_name = 'up'")" "1|NULL|csv|NULL"
+eq "update 1.0.0--1.1.0 kept the log" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log100"
+out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 1.0.0" || fail "$VERSION installs over 1.0.0" "$out"
+eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+eq "config row survived unchanged over 1.0.0" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg100"
+eq "the 1.1.0 routines exist over 1.0.0" "$(q "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export', 'convert_verify', 'convert_cutover', 'restore_partition')")" "convert_cutover,convert_verify,export_partition,export_pending,record_export"
+eq "status view works on $VERSION over 1.0.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
+do_sql "run_maintenance on $VERSION over 1.0.0" "CALL partman.run_maintenance()"
+eq "no errors logged on $VERSION over 1.0.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on $VERSION over 1.0.0" "$(parts t up)" "$parts_before"
+out=$(sql < "$UPD1011" 2>&1) && rc=0 || rc=$?
+if (( rc != 0 )) && [[ "$out" == *"partman: update 1.0.0--1.1.0 already applied"* ]]; then
+  pass "update 1.0.0--1.1.0 twice is refused, with the guard message"
+else fail "update 1.0.0--1.1.0 twice is refused, with the guard message" "exit $rc" "$out"; fi
+snapshot cols_chain_110
 
 settings_chain=$(q "SELECT GROUP_CONCAT(CONCAT_WS('|', name, value, description) ORDER BY name SEPARATOR ';') FROM partman.part_settings")
 q "DROP DATABASE partman"
@@ -326,9 +354,13 @@ out=$(sql < "$FIX9" 2>&1) && pass "fresh 0.9.0 install" || fail "fresh 0.9.0 ins
 snapshot cols_fresh_090
 same_layout "0.8.0 plus update equals the fresh 0.9.0 layout" cols_chain_090 cols_fresh_090
 q "DROP DATABASE partman"
-out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
+out=$(sql < "$FIX10" 2>&1) && pass "fresh 1.0.0 install" || fail "fresh 1.0.0 install" "$out"
 snapshot cols_fresh_100
-same_layout "0.9.0 plus update equals the fresh $VERSION layout" cols_chain_100 cols_fresh_100
+same_layout "0.9.0 plus update equals the fresh 1.0.0 layout" cols_chain_100 cols_fresh_100
+q "DROP DATABASE partman"
+out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
+snapshot cols_fresh_110
+same_layout "1.0.0 plus update equals the fresh $VERSION layout" cols_chain_110 cols_fresh_110
 eq "part_settings after the upgrade equals a fresh $VERSION install" "$(q "SELECT GROUP_CONCAT(CONCAT_WS('|', name, value, description) ORDER BY name SEPARATOR ';') FROM partman.part_settings")" "$settings_chain"
 
 # ---- 0.3.0 -> 0.4.0 on a fresh 0.3.0 install ------------------------------------------------
