@@ -2,12 +2,12 @@
 -- modes (no data types: they print differently on MariaDB) and column names. A change of any of them fails here.
 -- An intended change updates this file in the same commit; see docs/api_stability.md. Internal routines (names
 -- starting with an underscore) are not checked.
-CALL tap.plan(48);
+CALL tap.plan(49);
 SET SESSION group_concat_max_len = 1000000;
 
 -- routines
 CALL tap.query_is('SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY BINARY ROUTINE_NAME SEPARATOR '','') FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ''partman'' AND LEFT(ROUTINE_NAME, 1) <> ''_''',
-                  'check_default,check_unique,config_cleanup,create_parent,create_partition,create_partition_id,create_partition_time,drop_partition,drop_partition_id,drop_partition_time,dump_partitioned_table_definition,export_partition,export_pending,maintenance_event_definition,partition_data_async,partition_data_async_cancel,partition_data_async_run,partition_data_proc,partition_gap_fill,record_export,run_analyze,run_maintenance,run_maintenance_proc,run_maintenance_schema,run_maintenance_table,show_partition_info,show_partition_name,show_partitions,throttle_clear,throttle_set,throttle_status,undo_partition,undo_partition_proc,version', 'public routines');
+                  'check_default,check_unique,config_cleanup,create_parent,create_partition,create_partition_id,create_partition_time,drop_partition,drop_partition_id,drop_partition_time,dump_partitioned_table_definition,export_partition,export_pending,maintenance_event_definition,partition_data_async,partition_data_async_cancel,partition_data_async_run,partition_data_proc,partition_gap_fill,record_export,restore_partition,run_analyze,run_maintenance,run_maintenance_proc,run_maintenance_schema,run_maintenance_table,show_partition_info,show_partition_name,show_partitions,throttle_clear,throttle_set,throttle_status,undo_partition,undo_partition_proc,version', 'public routines');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''check_default'' AND ORDINAL_POSITION > 0',
                   'IN p_exact_count', 'parameters of check_default');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''check_unique'' AND ORDINAL_POSITION > 0',
@@ -44,6 +44,8 @@ CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, 
                   'IN p_table, IN p_dry_run', 'parameters of partition_gap_fill');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''run_analyze'' AND ORDINAL_POSITION > 0',
                   'IN p_table', 'parameters of run_analyze');
+CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''restore_partition'' AND ORDINAL_POSITION > 0',
+                  'IN p_table, IN p_partition, IN p_options', 'parameters of restore_partition');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''run_maintenance'' AND ORDINAL_POSITION > 0',
                   '', 'parameters of run_maintenance');
 CALL tap.query_is('SELECT COALESCE(GROUP_CONCAT(CONCAT(COALESCE(PARAMETER_MODE, ''IN''), '' '', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '', ''), '''') FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ''partman'' AND SPECIFIC_NAME = ''run_maintenance_proc'' AND ORDINAL_POSITION > 0',
