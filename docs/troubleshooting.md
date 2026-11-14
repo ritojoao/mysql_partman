@@ -11,6 +11,7 @@ pages linked in each entry; the full list of `part_log` messages and errors is i
 - [A partition is missing (gap)](#a-partition-is-missing-gap)
 - [A run stopped early on load limits](#a-run-stopped-early-on-load-limits)
 - [Error rows in part_log](#error-rows-in-part_log)
+- [Server crash during an operation](#server-crash-during-an-operation)
 - [An upgrade left a version mismatch](#an-upgrade-left-a-version-mismatch)
 - [A replica differs from the source](#a-replica-differs-from-the-source)
 
@@ -300,6 +301,51 @@ cause. Then run `CALL partman.run_maintenance_table('app.events', NULL, 0);` for
 `maintenance_last_run` again. Rows older than `log_retention_days` (90 by default) are purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them), not in a dry run and not for `run_maintenance_table`.
 
 See [cookbook.md](cookbook.md#9-read-part_log-for-failures) and [monitoring.md](monitoring.md#queries).
+
+## Server crash during an operation
+
+**Symptom.** The server was killed (power loss, OOM killer, `kill -9`) while `run_maintenance`,
+`partition_data_proc`, `convert_cutover`, `export_partition` or `restore_partition` was running. Nothing in
+`part_log` says what happened: a process that dies writes no error row.
+
+**What the tests prove.** `tests/shell/test-crash-*.sh` start a server, kill it with `SIGKILL` in the middle of each
+operation, start it again on the same data directory and run the same call again. On MySQL 8.4 and MariaDB 11.4,
+for the crash points below, no row was lost or duplicated (row count and `CRC32` sum equal), `part_config` and the
+partition list were consistent, and the same call, or the recovery in the table, converged. Other servers (MariaDB
+10.11, MySQL 8.0) and other crash points are not measured. A server without atomic DDL can leave a partition `ALTER`
+half done: compare `SHOW CREATE TABLE` with `part_config` before you run anything.
+
+**Check.**
+
+```sql
+SELECT id, logged_at, action, status, message FROM partman.part_log ORDER BY id DESC LIMIT 20;
+SELECT table_name, partition_data_in_progress, partition_data_position FROM partman.part_config WHERE partition_data_in_progress = 1;
+SELECT partition_name, status, rows_table, rows_exported, error FROM partman.part_export WHERE status <> 'verified';
+SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = 'app' AND (TABLE_NAME LIKE '%\_old' OR TABLE_NAME LIKE '%\_new' OR TABLE_NAME LIKE 'events\_p%');
+SHOW CREATE TABLE app.events;
+```
+
+**What you may find, and what to do.**
+
+| Operation | State after the restart | Recovery |
+|---|---|---|
+| `run_maintenance` (premake `REORGANIZE`, retention `EXCHANGE`) | Each partition `ALTER` is done or rolled back as a whole; steps finished before the crash stay. No row lost. An empty archive table `<table>_<partition>` may exist next to a table that still holds the partition (the crash came after `CREATE TABLE ... LIKE`, before the `EXCHANGE`). | Run `CALL partman.run_maintenance();` again. An empty archive table of the same shape is reused; a non-empty one is refused (see "Retention did not drop anything"). The second run changes nothing. |
+| `partition_data_proc` (copy of a source table, or drain of `pmax`) | Only whole batches landed (one transaction each). `partition_data_in_progress` is 1 and the position is kept. Nothing is locked. | Call it again with the same arguments: it resumes. Do not drop the target to start over. |
+| `convert_cutover`, crash before the `RENAME` (for example while it waits for a metadata lock) | Nothing changed: both tables keep their names and rows, `part_config` still names `<t>_new`, no `<t>_old`. | Run the same call again. |
+| `convert_cutover`, crash after the `RENAME` (during the tail copy) | The swap is whole (the `RENAME` is one atomic statement): `<t>` is the partitioned table, `<t>_old` the plain one with every row. `part_config` still names `<t>_new` and there is no `done` row for `convert_cutover` in `part_log`. The partitioned table holds part of the tail. | `CALL partman.convert_cutover('app.events', 'app.events_new', '{"rollback": true}');` swaps back with every row. Then call `convert_cutover` again. |
+| `export_partition` to `file:///` | A partial file is left, and the manifest row is `exported`, never `verified`. A call without `overwrite` is refused (a manifest row exists). With `overwrite` the server refuses to write over the partial file (`INTO OUTFILE` never replaces a file): the row becomes `failed`, `error` says the file exists. | Remove the partial file on the server host, then call `export_partition` with `{"overwrite": true}`; the row ends `verified` with the row count. Check `rows_exported` against the table. |
+| `restore_partition` (MariaDB: the load runs inside the call) | The `LOAD DATA` is one transaction and is rolled back: the archive table exists and is empty, or does not exist. No `ok` row of action `restore` in `part_log`. The export manifest is untouched. | Call it again with `{"replace": true}` (without it an existing table is refused). The call counts the rows against the manifest before it logs `ok`. |
+
+On MySQL `restore_partition` does not load inside the call (error 1295), so that crash point does not exist there;
+the client runs the `LOAD DATA`. That case is not covered by a crash test; if the server dies during that load, use
+`replace` and let the call verify the row count.
+
+If a table is in a state this page does not list, do not run `run_maintenance` on it until you know whether the rows
+are in the table, in an archive table or in `<t>_old`; count them in each place first.
+
+See [best_practices.md](best_practices.md), [migrate_to_partman.md](migrate_to_partman.md) and
+[tiered_storage.md](tiered_storage.md).
 
 ## An upgrade left a version mismatch
 
