@@ -154,7 +154,7 @@ CREATE TABLE IF NOT EXISTS part_log (
   config_id    INT UNSIGNED NULL,
   table_schema VARCHAR(64)  NULL,
   table_name   VARCHAR(64)  NULL,
-  action       VARCHAR(32)  NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance, export, export_drop',
+  action       VARCHAR(32)  NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance, export, export_drop, restore',
   status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip, skipped',
   statement    TEXT         NULL,
   message      TEXT         NULL,
@@ -4547,6 +4547,230 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS _restore_one;
+
+DELIMITER $$
+
+-- Bring one exported partition back into an archive table (cold -> warm). Behind restore_partition. The caller holds
+-- partman.maintenance when it needs it. Writes part_log (action 'restore'); changes nothing in part_export.
+--   p_target    '' = the target_uri of the manifest row; else s3-<region>://bucket/prefix or file:///dir/prefix (same
+--               layout export_partition writes), already checked
+--   p_schema    '' = part_config.retention_schema, else the schema of the managed table
+--   p_dry_run   log and return the LOAD statement, create nothing
+--   p_replace   1 = an existing archive table is replaced (kept until the load is verified); 0 = it is an error
+--   p_allow_live 1 = restore even when the partition still exists in the managed table
+--   p_verify    1 = second step after a pending load: count the table loaded by the client and finish (see below)
+--   p_pending   OUT 1 = the server refused LOAD DATA inside a routine (errno 1295, MySQL and possibly Aurora): the empty
+--               table is kept and the statement is returned for the client to run, then restore_partition is called
+--               again with verify
+-- The archive table is created like the managed table without partitioning, loaded, and counted: only when COUNT(*)
+-- equals rows_exported of the manifest does the restore stand. Any other outcome drops the new table (and puts a
+-- replaced table back) and raises an error.
+CREATE PROCEDURE _restore_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
+                              IN p_schema VARCHAR(64), IN p_dry_run BOOL, IN p_replace BOOL, IN p_allow_live BOOL,
+                              IN p_verify BOOL, OUT p_statement LONGTEXT, OUT p_rows BIGINT, OUT p_pending BOOL)
+BEGIN
+  DECLARE v_schema, v_table, v_rschema, v_aschema, v_archive, v_old, v_safe VARCHAR(64);
+  DECLARE v_format VARCHAR(8);
+  DECLARE v_uri VARCHAR(1024);
+  DECLARE v_afq, v_fq VARCHAR(300);
+  DECLARE v_stmt TEXT;
+  DECLARE v_fields VARCHAR(100);
+  DECLARE v_expected, v_count BIGINT;
+  DECLARE v_exists, v_hasold, v_created BOOL DEFAULT FALSE;
+  DECLARE v_errno, v_step INT DEFAULT 0;
+  DECLARE v_emsg TEXT;
+  DECLARE v_lwt INT UNSIGNED;
+  DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    RESIGNAL;
+  END;
+
+  SELECT table_schema, table_name, retention_schema, lock_wait_timeout
+    INTO v_schema, v_table, v_rschema, v_lwt FROM part_config WHERE id = p_id;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
+                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE = 'BASE TABLE') THEN
+    CALL _fail(CONCAT('managed table ', v_schema, '.', v_table, ' does not exist'));
+  END IF;
+
+  -- the manifest: the latest verified export the server can read
+  SELECT format, target_uri, rows_exported INTO v_format, v_uri, v_expected
+    FROM part_export
+   WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = p_partition
+     AND status = 'verified' AND format IN ('csv', 'text')
+   ORDER BY finished_at DESC, id DESC LIMIT 1;
+  IF v_format IS NULL THEN
+    SET v_format = (SELECT format FROM part_export
+                     WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = p_partition
+                       AND status = 'verified' ORDER BY finished_at DESC, id DESC LIMIT 1);
+    IF v_format = 'parquet' THEN
+      CALL _fail('parquet cannot be restored by the server, read it with DuckDB');
+    ELSEIF v_format IS NOT NULL THEN
+      CALL _fail(CONCAT('format ', v_format, ' cannot be restored by the server, use an external tool'));
+    END IF;
+    CALL _fail(CONCAT('no verified export of ', p_partition, ' in part_export'));
+  END IF;
+  IF v_expected IS NULL THEN
+    CALL _fail(CONCAT('manifest of ', p_partition, ' has no row count'));
+  END IF;
+
+  IF p_target <> '' THEN
+    SET v_safe = REPLACE(REPLACE(p_partition, '/', '_'), '\\', '_');
+    IF LEFT(p_target, 3) = 's3-' THEN
+      SET v_uri = CONCAT(p_target, '_', v_safe);
+    ELSE
+      SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, IF(v_format = 'csv', '.csv', '.txt'));
+    END IF;
+  END IF;
+
+  IF NOT p_allow_live AND NOT p_verify AND EXISTS (SELECT 1 FROM information_schema.PARTITIONS
+                                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                                     AND PARTITION_NAME = p_partition) THEN
+    CALL _fail(CONCAT('partition ', p_partition, ' still exists in ', v_table, ': pass allow_live'));
+  END IF;
+
+  SET v_aschema = COALESCE(NULLIF(p_schema, ''), NULLIF(v_rschema, ''), v_schema),
+      v_archive = _archive_name(v_schema, v_table, p_partition),
+      v_fq = CONCAT(_qi(v_schema), '.', _qi(v_table)),
+      v_afq = CONCAT(_qi(v_aschema), '.', _qi(v_archive));
+  IF NOT EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = v_aschema) THEN
+    CALL _fail(CONCAT('schema ', v_aschema, ' does not exist'));
+  END IF;
+  SET v_exists = EXISTS (SELECT 1 FROM information_schema.TABLES
+                          WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive);
+  IF p_verify THEN
+    IF NOT v_exists THEN
+      CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' does not exist: nothing to verify'));
+    END IF;
+  ELSEIF v_exists AND NOT p_replace THEN
+    CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' already exists: pass replace'));
+  END IF;
+
+  -- the statement
+  SET v_fields = IF(v_format = 'csv',
+                    ' FIELDS TERMINATED BY '','' OPTIONALLY ENCLOSED BY ''"'' LINES TERMINATED BY ''\\n''', '');
+  IF LEFT(v_uri, 3) = 's3-' THEN
+    -- Aurora writes the object <uri>.part_00000 (more parts for a large export); the csv export has a header line
+    SET v_stmt = CONCAT('LOAD DATA FROM S3 PREFIX ', QUOTE(CONCAT(v_uri, '.part_')), ' INTO TABLE ', v_afq,
+                        ' CHARACTER SET utf8mb4', v_fields, IF(v_format = 'csv', ' IGNORE 1 LINES', ''));
+  ELSE
+    SET v_stmt = CONCAT('LOAD DATA INFILE ', QUOTE(v_uri), ' INTO TABLE ', v_afq, ' CHARACTER SET utf8mb4', v_fields);
+  END IF;
+  SET p_statement = v_stmt, p_rows = NULL, p_pending = FALSE;
+  IF p_dry_run THEN
+    CALL _log(p_id, 'restore', 'dry_run', v_stmt, NULL);
+  ELSE
+    SET SESSION lock_wait_timeout = LEAST(GREATEST(v_lwt, 1), 3600);
+    SET v_old = LEFT(CONCAT(v_archive, '_mpmold'), 64);
+    IF p_verify THEN
+      SET v_created = TRUE,
+          v_hasold = EXISTS (SELECT 1 FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_old);
+    END IF;
+    SET v_errno = 0, v_emsg = NULL;
+    BEGIN
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_emsg = MESSAGE_TEXT;
+      IF v_exists AND NOT p_verify THEN
+        SET @partman_q = CONCAT('DROP TABLE IF EXISTS ', _qi(v_aschema), '.', _qi(v_old));
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET @partman_q = CONCAT('RENAME TABLE ', v_afq, ' TO ', _qi(v_aschema), '.', _qi(v_old));
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET v_hasold = TRUE;
+      END IF;
+      IF NOT p_verify THEN
+        SET @partman_q = CONCAT('CREATE TABLE ', v_afq, ' LIKE ', v_fq);
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET v_created = TRUE;
+        IF EXISTS (SELECT 1 FROM information_schema.PARTITIONS
+                    WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive AND PARTITION_NAME IS NOT NULL) THEN
+          SET @partman_q = CONCAT('ALTER TABLE ', v_afq, ' REMOVE PARTITIONING');
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+        END IF;
+        SET v_step = 1;
+        SET @partman_q = v_stmt;
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+      END IF;
+      SET v_step = 2;
+      SET @partman_rows = NULL;
+      SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_rows FROM ', v_afq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_count = @partman_rows;
+    END;
+    -- Runs after success and after failure; a failed PREPARE leaves nothing to deallocate, so errors are ignored.
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+      DEALLOCATE PREPARE partman_q;
+      SET @partman_q = NULL;
+    END;
+
+    IF v_errno = 1295 AND v_step = 1 THEN
+      -- LOAD DATA is not allowed in a routine here: keep the empty table, the client loads it and calls verify
+      SET SESSION lock_wait_timeout = v_old_lwt;
+      SET p_pending = TRUE;
+      CALL _log(p_id, 'restore', 'skip', v_stmt,
+                CONCAT('table ', v_aschema, '.', v_archive, ' created empty: run the statement, then restore_partition with verify'));
+    ELSEIF v_errno = 0 AND v_count = v_expected THEN
+      IF v_hasold THEN
+        BEGIN
+          DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+          SET @partman_q = CONCAT('DROP TABLE ', _qi(v_aschema), '.', _qi(v_old));
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+          SET @partman_q = NULL;
+        END;
+      END IF;
+      SET SESSION lock_wait_timeout = v_old_lwt;
+      SET p_rows = v_count;
+      CALL _log(p_id, 'restore', 'ok', v_stmt,
+                CONCAT('restored ', v_count, ' rows into ', v_aschema, '.', v_archive, ' from ', v_uri));
+    ELSE
+      -- undo: drop the table this call created, put a replaced one back; nothing partial stays
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        IF v_created THEN
+          SET @partman_q = CONCAT('DROP TABLE IF EXISTS ', v_afq);
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+        END IF;
+        IF v_hasold THEN
+          SET @partman_q = CONCAT('RENAME TABLE ', _qi(v_aschema), '.', _qi(v_old), ' TO ', v_afq);
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+        END IF;
+        SET @partman_q = NULL;
+      END;
+      SET SESSION lock_wait_timeout = v_old_lwt;
+      IF v_errno <> 0 THEN
+        SET v_emsg = CONCAT('errno ', v_errno, ': ', v_emsg);
+        CALL _log(p_id, 'restore', 'error', v_stmt, CONCAT(p_partition, ' not restored: ', v_emsg));
+        CALL _fail(CONCAT('restore failed ', v_emsg));
+      END IF;
+      CALL _log(p_id, 'restore', 'error', v_stmt,
+                CONCAT(p_partition, ' not restored: table ', v_count, ', manifest ', v_expected));
+      CALL _fail(CONCAT('restore row count differs: table ', v_count, ', manifest ', v_expected));
+    END IF;
+  END IF;
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS _retention_apply;
 
 DELIMITER $$
@@ -7573,6 +7797,118 @@ BEGIN
   INSERT INTO partman_result
   SELECT action, statement, IF(status = 'ok', 'verified', message) FROM part_log
    WHERE id > v_base AND config_id = v_id AND action = 'export' AND status IN ('ok', 'error') ORDER BY id;
+  CALL _emit_result(NULL);
+END$$
+
+DELIMITER ;
+DROP PROCEDURE IF EXISTS restore_partition;
+
+DELIMITER $$
+
+-- Bring a cold partition back (cold -> warm): load the verified export of one partition into an archive table named
+-- <table>_<partition> (as retention names it), in retention_schema or the schema of the managed table. The table is
+-- created like the managed table without partitioning. The files are the ones export_partition wrote: Aurora MySQL
+-- LOAD DATA FROM S3, MySQL and MariaDB LOAD DATA INFILE (inside secure_file_priv, FILE privilege). A parquet export
+-- cannot be restored by the server. The manifest row (part_export, status verified) gives format, file and row count.
+-- Options (JSON, all optional):
+--   target       where the files are; default the target_uri of the manifest row
+--   restore_schema  schema of the new table; default part_config.retention_schema, else the schema of the managed table
+--   replace      true = replace an existing archive table (kept until the load is verified); default false: refused
+--   allow_live   true = restore although the partition still exists in the managed table; default false: refused
+--   dry_run      true = return the LOAD statement, create nothing
+--   verify       true = second step after a pending load (see below): count the table and finish; with replace, the
+--                replaced table is dropped on success and put back on a mismatch
+-- The new table is counted: COUNT(*) must equal rows_exported of the manifest, else the table is dropped and the call
+-- fails with 'restore row count differs'. A server error (missing file, privilege) fails with 'restore failed errno
+-- N: ...', also without leaving a table. part_log action restore; part_export is not changed.
+-- MySQL does not allow LOAD DATA inside a routine (errno 1295; Aurora may behave the same): the call then leaves the empty
+-- table, returns the statement with the message 'pending: ...' (part_log status skip) and the client runs the statement
+-- and calls restore_partition again with {"verify": true}. MariaDB loads inside the call.
+-- Result set and partman.partman_result, one row: action, statement, message ('restored: N rows', NULL for a dry run).
+CREATE PROCEDURE restore_partition(IN p_table VARCHAR(261), IN p_partition VARCHAR(64), IN p_options JSON)
+BEGIN
+  DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
+  DECLARE v_target VARCHAR(512) DEFAULT '';
+  DECLARE v_rschema VARCHAR(64) DEFAULT '';
+  DECLARE v_dry, v_replace, v_live, v_verify TINYINT;
+  DECLARE v_pending BOOL;
+  DECLARE v_stmt LONGTEXT;
+  DECLARE v_rows BIGINT;
+  DECLARE v_lwt INT UNSIGNED;
+  DECLARE v_base BIGINT;
+  DECLARE v_locked BOOL DEFAULT FALSE;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    IF v_locked THEN
+      DO RELEASE_LOCK('partman.maintenance');
+    END IF;
+    RESIGNAL;
+  END;
+
+  IF v_id IS NULL THEN
+    CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
+  END IF;
+  IF p_partition IS NULL OR p_partition = '' THEN
+    CALL _fail('partition name is required');
+  END IF;
+  CALL _option_keys(p_options, 'target,restore_schema,replace,allow_live,dry_run,verify');
+  CALL _option_bool(p_options, 'dry_run', 0, FALSE, v_dry);
+  CALL _option_bool(p_options, 'replace', 0, FALSE, v_replace);
+  CALL _option_bool(p_options, 'allow_live', 0, FALSE, v_live);
+  CALL _option_bool(p_options, 'verify', 0, FALSE, v_verify);
+  IF v_verify AND v_dry THEN
+    CALL _fail('options verify and dry_run cannot be combined');
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.target') THEN
+    IF JSON_TYPE(JSON_EXTRACT(p_options, '$.target')) <> 'STRING' THEN
+      CALL _fail('option target must be a string');
+    END IF;
+    SET v_target = JSON_UNQUOTE(JSON_EXTRACT(p_options, '$.target'));
+    IF CHAR_LENGTH(v_target) > 512 THEN
+      CALL _fail('target is longer than 512 characters');
+    END IF;
+    IF NOT (v_target REGEXP '^s3-[A-Za-z0-9-]+://.' OR v_target REGEXP '^file:///.') THEN
+      CALL _fail('target must be s3-<region>://bucket/prefix or file:///dir/prefix');
+    END IF;
+  END IF;
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.restore_schema') THEN
+    IF JSON_TYPE(JSON_EXTRACT(p_options, '$.restore_schema')) <> 'STRING' THEN
+      CALL _fail('option restore_schema must be a string');
+    END IF;
+    SET v_rschema = JSON_UNQUOTE(JSON_EXTRACT(p_options, '$.restore_schema'));
+    IF CHAR_LENGTH(v_rschema) > 64 THEN
+      CALL _fail('restore_schema is longer than 64 characters');
+    END IF;
+  END IF;
+  SET v_lwt = LEAST(GREATEST((SELECT lock_wait_timeout FROM part_config WHERE id = v_id), 1), 3600);
+
+  SET @partman_run_id = NULL;
+  SET v_base = COALESCE((SELECT MAX(id) FROM part_log), 0);
+  IF NOT v_dry THEN
+    IF COALESCE(GET_LOCK('partman.maintenance', v_lwt), 0) <> 1 THEN
+      CALL _fail('a maintenance run or another manual operation holds the lock partman.maintenance; try again later');
+    END IF;
+    SET v_locked = TRUE;
+  END IF;
+  CALL _restore_one(v_id, p_partition, v_target, v_rschema, v_dry, v_replace, v_live, v_verify, v_stmt, v_rows, v_pending);
+  IF v_locked THEN
+    DO RELEASE_LOCK('partman.maintenance');
+    SET v_locked = FALSE;
+  END IF;
+
+  DROP TEMPORARY TABLE IF EXISTS partman_result;
+  CREATE TEMPORARY TABLE partman_result (
+    action    VARCHAR(32) NOT NULL,
+    statement LONGTEXT NULL,
+    message   TEXT NULL
+  );
+  INSERT INTO partman_result
+  SELECT action, statement,
+         CASE status WHEN 'ok' THEN CONCAT('restored: ', v_rows, ' rows')
+                     WHEN 'skip' THEN 'pending: run the statement with the client, then call restore_partition with {"verify": true}'
+                     ELSE message END
+    FROM part_log
+   WHERE id > v_base AND config_id = v_id AND action = 'restore' AND status IN ('ok', 'dry_run', 'skip') ORDER BY id;
   CALL _emit_result(NULL);
 END$$
 
