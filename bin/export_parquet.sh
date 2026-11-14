@@ -20,7 +20,15 @@
 # (--defaults-file, mode 600, [client] user/password/host/port) or use the MYSQL_PWD environment variable;
 # --host, --port and --user override the file. For DuckDB the connection string is written to a private
 # temporary file (mode 600) that is removed on exit, not passed as an argument.
-# S3 targets use the AWS credentials of the environment (DuckDB credential chain).
+# S3 targets use the AWS credentials of the environment (DuckDB httpfs, CREATE SECRET ... PROVIDER credential_chain:
+# AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION, AWS_PROFILE or an instance role).
+# Without credentials DuckDB fails at once and nothing is recorded.
+#
+# Verified against DuckDB 2.0.0 (extension mysql) with mysql:8.4 and mariadb:11.4: the same connection string
+# (host= port= user= passwd= database=) works for both; DuckDB exits non-zero on SQL errors read from stdin.
+# Note: a recent mariadb client verifies the server certificate by default; with a self-signed server certificate
+# the final CALL then fails with a TLS error (the file is kept): fix the certificate, or point MYSQL at a wrapper that
+# adds --skip-ssl-verify-server-cert (or put the CA in the option file).
 set -euo pipefail
 
 PROG=export_parquet
