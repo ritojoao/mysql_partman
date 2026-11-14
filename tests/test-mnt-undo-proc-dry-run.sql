@@ -1,5 +1,4 @@
--- PENDING: no dry_run
--- undo_partition_proc has no dry_run option: it rejects the key, so a DBA cannot preview the data move that
+-- Pins dry_run of undo_partition_proc: a DBA previews the data move that
 -- empties a partitioned table into a plain one (rows, batches, partitions that would go). Expected: with
 -- {"dry_run": true} the call succeeds, moves nothing, leaves undo_in_progress at 0 and logs dry_run rows only.
 -- Source: gaps-tools-issues.md Top 15 item 6 (dry-run mode for every mutating procedure); no single PGP issue number.

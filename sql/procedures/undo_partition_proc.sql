@@ -19,11 +19,12 @@ DELIMITER $$
 --                   batch the load and the external throttle flag (partman.throttle_set) are read; a pause longer than max_wait
 --                   stops the run before the batch, as when batches is reached, and logs
 --                   'paused: <status> <value> > <limit> for <n> s, run stopped'
+--                   dry_run (false: true = return the plan in partman_result, move nothing, mark nothing, log one dry_run row)
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
 -- partition was emptied are found by the final check, which then stops with an error and keeps the table.
 CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(261), IN p_target_table VARCHAR(261), IN p_options JSON)
-BEGIN
+undo_main: BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_schema, v_table, v_tgt_schema, v_tgt_table, v_part VARCHAR(64);
   DECLARE v_lock VARCHAR(64);
@@ -41,6 +42,8 @@ BEGIN
   DECLARE v_ig_i INT;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE v_errno INT;
+  DECLARE v_dry BOOL DEFAULT FALSE;
+  DECLARE v_est BIGINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_errmsg = MESSAGE_TEXT;
@@ -69,13 +72,14 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,keep_partitions,lock_wait_timeout,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait,dry_run');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
   CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_opt_lwt);
   CALL _option_bool(p_options, 'delete_source', 1, FALSE, v_delete);
   CALL _option_bool(p_options, 'keep_partitions', 0, FALSE, v_keep);
+  CALL _option_bool(p_options, 'dry_run', 0, FALSE, v_dry);
   CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
   CALL _option_int(p_options, 'max_applier_queue', NULL, 1, 2147483647, TRUE, v_max_app);
@@ -115,7 +119,7 @@ BEGIN
     CALL _fail(CONCAT('table is not partitioned: ', p_table));
   END IF;
 
-  IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
+  IF NOT v_dry AND NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
   -- read the flags again under the lock: another run may have changed them since the first read
@@ -156,6 +160,42 @@ BEGIN
       CALL _pk_columns(v_schema, v_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
       CALL _move_columns(v_schema, v_table, v_tgt_schema, v_tgt_table, v_ign, v_cols);
     END IF;
+  END IF;
+
+  IF v_dry THEN
+    -- the plan only: no row moves, no partition goes, no flag is set
+    SET v_est = COALESCE((SELECT SUM(TABLE_ROWS) FROM information_schema.PARTITIONS
+                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                             AND PARTITION_NAME IS NOT NULL AND (SUBPARTITION_NAME IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)), 0);
+    SET v_msg = IF(v_empty, 'the table is empty, nothing to move',
+                   CONCAT(IF(v_undo, 'an unfinished run would resume; ', ''), 'move about ', v_est, ' rows into ', v_tgt_schema, '.', v_tgt_table,
+                          ', ', v_size, ' rows per batch, about ', CEILING(v_est / v_size), ' batches, oldest partition first'));
+    DROP TEMPORARY TABLE IF EXISTS partman_result;
+    CREATE TEMPORARY TABLE partman_result (
+      action    VARCHAR(32) NOT NULL,
+      statement LONGTEXT NULL,
+      message   TEXT NULL
+    );
+    INSERT INTO partman_result VALUES ('undo', NULL, v_msg);
+    IF NOT v_empty THEN
+      INSERT INTO partman_result VALUES ('undo',
+        CONCAT('INSERT INTO ', v_tgt_fq, ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_fq, ' PARTITION (<partition>) WHERE <batch> ORDER BY ', v_pk),
+        'one statement per batch, each followed by the delete of the same rows');
+    END IF;
+    IF NOT v_keep THEN
+      INSERT INTO partman_result
+      SELECT 'undo', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(PARTITION_NAME)), 'when the partition is empty'
+        FROM information_schema.PARTITIONS
+       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
+         AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
+       ORDER BY PARTITION_ORDINAL_POSITION;
+    END IF;
+    IF NOT v_keep THEN
+      INSERT INTO partman_result VALUES ('undo', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), 'at the end, when the table is empty');
+    END IF;
+    CALL _log(v_id, 'undo', 'dry_run', NULL, v_msg);
+    CALL _emit_result(NULL);
+    LEAVE undo_main;
   END IF;
 
   IF v_undo THEN

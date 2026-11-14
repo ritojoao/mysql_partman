@@ -1,7 +1,6 @@
--- PENDING: no dry_run
--- partition_data_proc has no dry_run option: it rejects the key, so a DBA cannot preview a pmax drain or a
+-- Pins dry_run of partition_data_proc: a DBA previews a pmax drain or a
 -- conversion data move (batches, partitions that would be created, rows that would move) before running it on
--- a large table. Expected: with {"dry_run": true} the call succeeds, moves nothing, leaves partition_data_in_progress
+-- a large table. With {"dry_run": true} the call succeeds, moves nothing, leaves partition_data_in_progress
 -- at 0 and logs dry_run rows only.
 -- Source: gaps-tools-issues.md Top 15 item 6 (dry-run mode for every mutating procedure); no single PGP issue number.
 CALL tap.plan(6);

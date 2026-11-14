@@ -1,6 +1,6 @@
 -- partition_data_proc option "analyze": ANALYZE TABLE on the managed table once, when the run has finished. Absent
 -- or false: no ANALYZE. Not run after a stop by batches, only when the resumed run finishes. An invalid value is
--- refused before anything moves. Works for a source copy and both pmax drain methods. There is no dry run option.
+-- refused before anything moves. Works for a source copy and both pmax drain methods. An unknown option is refused.
 CALL tap.plan(29);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
@@ -45,7 +45,7 @@ CREATE TABLE t.n_bad (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
 CALL partman.create_partition('t.n_bad', 'id', '4', '{"premake": 1}');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"analyze": "yes"}'')', '^partman: option analyze must be true, false, 1 or 0$', 'invalid: a string is refused');
 CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"analyze": 2}'')', '^partman: option analyze must be true, false, 1 or 0$', 'invalid: 2 is refused');
-CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"dry_run": true}'')', '^partman: unknown option dry_run$', 'no dry run option');
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.n_bad'', ''t.src'', ''{"no_such_option": true}'')', '^partman: unknown option no_such_option$', 'unknown option refused');
 CALL tap.query_is('SELECT COUNT(*) FROM t.n_bad', '0', 'invalid: nothing copied');
 CALL tap.log_count_is('t.n_bad', 'partition_data', NULL, 0, 'invalid: no partition_data row');
 

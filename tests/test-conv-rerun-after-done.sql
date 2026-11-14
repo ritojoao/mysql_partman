@@ -1,4 +1,4 @@
--- PENDING: partition_data_proc restarts from the first row of the source after a finished run and fails on a duplicate key
+-- Pins that partition_data_proc is idempotent after a finished run (no duplicate key error, only new rows copied, no stuck marker)
 -- Source: docs/migrate_to_partman.md section B ("a finished partition_data_proc starts again from the first row of the
 -- source, and rows that are already in the new table fail with a duplicate key"), docs/mysql_partman_howto.md; the
 -- guide works around it with a plain INSERT ... SELECT for the tail.
