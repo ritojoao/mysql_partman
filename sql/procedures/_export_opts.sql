@@ -8,25 +8,32 @@ DELIMITER $$
 CREATE PROCEDURE _export_opts(IN p_id INT UNSIGNED, IN p_options JSON, IN p_server BOOL,
                               OUT p_target VARCHAR(512), OUT p_format VARCHAR(8))
 BEGIN
-  SELECT export_target, export_format INTO p_target, p_format FROM part_config WHERE id = p_id;
+  DECLARE v_target, v_format TEXT;
+  SELECT export_target, export_format INTO v_target, v_format FROM part_config WHERE id = p_id;
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.target') THEN
     IF JSON_TYPE(JSON_EXTRACT(p_options, '$.target')) <> 'STRING' THEN
       CALL _fail('option target must be a string');
     END IF;
-    SET p_target = JSON_UNQUOTE(JSON_EXTRACT(p_options, '$.target'));
+    SET v_target = JSON_UNQUOTE(JSON_EXTRACT(p_options, '$.target'));
   END IF;
   IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.format') THEN
     IF JSON_TYPE(JSON_EXTRACT(p_options, '$.format')) <> 'STRING' THEN
       CALL _fail('option format must be a string');
     END IF;
-    SET p_format = LOWER(JSON_UNQUOTE(JSON_EXTRACT(p_options, '$.format')));
+    SET v_format = LOWER(JSON_UNQUOTE(JSON_EXTRACT(p_options, '$.format')));
   END IF;
-  IF p_target IS NULL OR p_target = '' THEN
+  IF v_target IS NULL OR v_target = '' THEN
     CALL _fail('no target: pass the option target or set part_config.export_target');
   END IF;
-  IF CHAR_LENGTH(p_target) > 512 THEN
+  IF CHAR_LENGTH(v_target) > 512 THEN
     CALL _fail('target is longer than 512 characters');
   END IF;
+  SET p_target = v_target;
+  -- a format longer than 8 characters can never be valid; the message depends on the mode
+  IF v_format IS NOT NULL AND CHAR_LENGTH(v_format) > 8 THEN
+    CALL _fail(IF(p_server, 'format must be csv or text', 'format must be 1 to 8 lower case letters or digits'));
+  END IF;
+  SET p_format = v_format;
   IF p_server THEN
     IF p_format NOT IN ('csv', 'text') THEN
       CALL _fail('format must be csv or text');

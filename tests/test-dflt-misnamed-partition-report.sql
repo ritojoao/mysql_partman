@@ -1,9 +1,4 @@
--- PENDING: a partition whose name does not match its bound (hand made REORGANIZE) is not reported anywhere:
--- partition_gap_fill plans nothing (bounds are contiguous), check_default only reads pmax, maintenance logs
--- nothing. A DBA expects an alert in part_log so the odd name is found before retention or a drop-by-name
--- acts on it. Source: PGP #776 family (retention works from real child boundaries, custom/wide partitions)
--- and research item A20/C2 (gaps-tools-issues.md). Expected: run_maintenance leaves an `alert` row for table x
--- that names p20261299; nothing else changes.
+-- pins: run_maintenance logs one alert in part_log that names a partition whose name does not match its bound; nothing else changes
 CALL tap.plan(5);
 CALL tap.set_now('2026-12-02 12:00:00');
 SET @partman_quiet = 1;
