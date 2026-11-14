@@ -9,7 +9,7 @@ N="${1:-50}"
 PREMAKE="${MPM_BENCH_PREMAKE:-30}"
 IMAGE="${MPM_BENCH_IMAGE:-mysql:8.4}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIST="$ROOT/dist/mysql_partman--1.0.0.sql"
+DIST="$ROOT/dist/mysql_partman--1.1.0.sql"
 PW="bench-$$"
 C="mpm-bench-$$"
 

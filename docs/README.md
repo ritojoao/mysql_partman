@@ -33,7 +33,7 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 
 ## Migration
 
-- [migrate_to_partman.md](migrate_to_partman.md): partitioning a table that already has data, and the way back.
+- [migrate_to_partman.md](migrate_to_partman.md): partitioning a table that already has data (including `convert_verify` and `convert_cutover`), and the way back.
 - [upgrading.md](upgrading.md): moving between mysql_partman versions.
 
 ## For contributors

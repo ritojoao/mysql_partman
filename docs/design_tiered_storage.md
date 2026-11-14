@@ -1,16 +1,16 @@
 # Design: hot, warm and cold tiers (1.1.0)
 
-Status: design, not yet implemented.
+Status: implemented in 1.1.0. This page keeps the reasoning; the notes marked "as built" say where the code differs from the first plan. User guide: [tiered_storage.md](tiered_storage.md); reference: [mysql_partman.md](mysql_partman.md).
 
 ## Goal
 
 Keep old partitions cheap without losing them. Three tiers, one pipeline:
 
-| Tier | Where the data lives | Already in 1.0.0 |
+| Tier | Where the data lives | In 1.0.0 |
 | --- | --- | --- |
 | hot | partition of the managed table | yes |
 | warm | archive table `<table>_<partition>` (plain table, optionally in `retention_schema`) | yes: `retention_keep_table = 1` runs `ALTER TABLE ... EXCHANGE PARTITION` |
-| cold | files in object storage (Aurora MySQL: S3) or in a directory | no, only a manual recipe in [managed_services.md](managed_services.md#exporting-an-archived-partition-to-s3) |
+| cold | files in object storage (Aurora MySQL: S3) or in a directory | no, only a manual recipe in [managed_services.md](managed_services.md#exporting-an-archived-partition-to-s3); added in 1.1.0 |
 
 MySQL can turn a partition into a table: `EXCHANGE PARTITION` swaps a partition with an empty table of the same
 shape, no data is copied. That is the warm tier. This design adds the cold tier and the moves between tiers.
@@ -33,9 +33,9 @@ Parquet, then reports back to the manifest.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `export_target` | `VARCHAR(512) NULL` | Where to export. `s3-<region>://bucket/prefix` or `file:///dir/prefix`. NULL = no cold tier. |
+| `export_target` | `VARCHAR(512) NULL` | Where to export. `s3-<region>://bucket/prefix` or `file:///dir/prefix`. NULL = no cold tier. The server-side routines refuse any other form. |
 | `export_format` | `VARCHAR(8) NOT NULL DEFAULT 'csv'` | `csv` or `text`. |
-| `export_warm_retention` | `VARCHAR(32) NULL` | Interval the archive table stays after its export is verified, for example `7 days`. NULL = keep the archive table until someone drops it. `0` is not allowed: use `'1 day'` or more. |
+| `export_warm_retention` | `VARCHAR(32) NULL` | Interval the archive table stays after its export is verified, for example `7 days`. NULL = keep the archive table until someone drops it. `0` is not allowed: use `'1 day'` or more; a bad value logs an `export_drop` alert and drops nothing. |
 
 ### 2. Table `part_export` (manifest, one row per exported partition)
 
@@ -52,11 +52,18 @@ or file path actually written), `format`, `rows_table` (COUNT(*) before), `rows_
   (returns the statement and writes nothing), `overwrite` (default 0). It counts rows first, runs the
   `SELECT ... INTO OUTFILE`, compares `ROW_COUNT()` with the count, writes the manifest and `part_log`. A mismatch sets
   `status = 'failed'` and changes nothing else. It never drops anything.
+  As built: the export runs under `GET_LOCK('partman.maintenance')` (not for `dry_run`); a failed export is not an
+  error of the call (read the result or `part_export`); the statement is `FORMAT CSV HEADER` or `FORMAT TEXT` on S3,
+  and plain `INTO OUTFILE` on `file:///` with no header (CSV: comma, optional double quotes, `
+`; text: the
+  server defaults). `overwrite` replaces the manifest row on every target, and adds `OVERWRITE ON` only on S3: on
+  `file:///` the server itself refuses to write over an existing file, which becomes a `failed` row.
 - `export_pending(IN p_table VARCHAR(261))` Exports every archive table of the parent that has no `verified` row.
   NULL = all managed tables with `export_target`.
 - `record_export(IN p_table, IN p_partition, IN p_options JSON)` Registers an export made outside the server
   (the Parquet script). Options: `target`, `format`, `rows`. It compares `rows` with `COUNT(*)` of the archive
-  table and sets `verified` or `failed`. Same manifest, same warm-drop rule.
+  table (the live partition when there is no archive table) and sets `verified` or `failed`. Same manifest, same
+  warm-drop rule. As built, `format` is 1 to 8 lower case letters or digits here, so `parquet` is accepted.
 
 ### 4. Maintenance integration
 
@@ -68,13 +75,16 @@ or file path actually written), `format`, `rows_table` (COUNT(*) before), `rows_
    row count of the manifest differs from the table.
 
 A failure in the export is logged and does not stop the other tables or the next steps of the same run.
+As built: the drop also needs `rows_table = rows_exported` and `COUNT(*)` of the archive table equal to the manifest;
+otherwise the table stays and an `export_drop` alert is logged. `dry_run` of `run_maintenance_table` logs what would
+be exported and dropped.
 
 ### 5. Client-side Parquet: `bin/export_parquet.sh`
 
 Reads the archive table through DuckDB (`mysql` extension), writes `COPY ... TO '<target>' (FORMAT parquet,
 COMPRESSION zstd)` to S3 or a local path, then calls `partman.record_export(...)` with the row count. Works on any
 MySQL or MariaDB, RDS included. Needs `duckdb` on the PATH. The password comes from `--defaults-file` or
-`MYSQL_PWD`, never from an argument (same rule as `bin/dump_partition.sh`). `--dry-run` prints the plan.
+`MYSQL_PWD`, never from an argument (same rule as `bin/dump_partition.sh`). `--dry-run` prints the plan. As built, the script is tested without a server by `tests/shell/test-export-parquet-script.sh`.
 
 ## Safety rules
 

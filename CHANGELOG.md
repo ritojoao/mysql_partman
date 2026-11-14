@@ -2,6 +2,22 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); older sections keep their original layout.
 
+## 1.1.0 (2026-11-14)
+
+Every change is an addition (see `docs/api_stability.md`, "Additions in 1.1.0"); no 1.0.0 call changes.
+
+- Cold tier (hot, warm and cold storage; `docs/tiered_storage.md`, `docs/design_tiered_storage.md`). New routines `export_partition(p_table, p_partition, p_options)`, `export_pending(p_table)` and `record_export(p_table, p_partition, p_options)`; new table `part_export`, the manifest (one row per partition and format, status `exported`, `verified` or `failed`); three trailing columns in `part_config`: `export_target`, `export_format` (default `csv`) and `export_warm_retention`; new `part_log` actions `export` and `export_drop`. `export_partition` writes with `SELECT ... INTO OUTFILE S3` on Aurora MySQL (`FORMAT CSV HEADER` or `FORMAT TEXT`) or `SELECT ... INTO OUTFILE` on a `file:///` target (no header), counts the rows before and after and never drops anything; `overwrite` replaces the manifest row, and adds `OVERWRITE ON` only on S3. `run_maintenance` exports the archive tables after retention and drops an archive table only when its manifest row is `verified` with equal counts, older than `export_warm_retention`, and the table still has the manifest's row count; a failure is logged and does not stop the other tables.
+- `bin/export_parquet.sh`: reads an archive table through DuckDB, writes Parquet to S3 or a local path and calls `record_export`. Refuses `--password`; `--dry-run` prints the plan.
+- Safe table conversion (`docs/migrate_to_partman.md`). New routines `convert_verify(p_source, p_new, p_options)` (row count and `CRC32` checksum of a plain table against its partitioned copy; options `checksum`, `checksum_columns`, `where`, `strict`) and `convert_cutover(p_table, p_new, p_options)` (validation, `AUTO_INCREMENT` margin, one atomic `RENAME TABLE` with no `LOCK TABLES`, tail copy, strict verification, `part_config` row renamed; options `dry_run`, `pre_verify`, `auto_increment_margin`, `batch_size`, `lock_wait_timeout`, `old_name`, `rollback`, `copy_back`). New `part_log` actions `convert_verify` and `convert_cutover`.
+- `dry_run` option for `partition_data_proc` and `undo_partition_proc`: the plan is returned in `partman_result`, nothing moves, no marker is set, one `dry_run` row is logged.
+- `partition_data_proc` over a source it already finished no longer raises a duplicate key error: when the target holds the first row of the source and the source keeps its rows, only the new rows are copied.
+- The view `partman.status` has a last column, `event_scheduler` (`ON`, `OFF` or `DISABLED`).
+- `run_maintenance` logs one `maintenance` alert when the name of a `time` partition does not match its lower bound (a hand made `REORGANIZE PARTITION`); nothing is renamed.
+- `updates/mysql_partman--1.0.0--1.1.0.sql` adds the three `part_config` columns, creates `part_export` and rewords the comment of `part_log.action`; the install file refuses the 1.0.0 layout until it is applied. Install `dist/mysql_partman--1.1.0.sql` after it.
+- Tests: 48 new SQL files (`test-cold-*`, `test-conv-*`, `test-dflt-*`, `test-idx-*`, `test-mnt-*`) and 13 new shell files (the same families, `test-cold-update.sh` for the 1.0.0 to 1.1.0 step and `test-export-parquet-script.sh` for the script); 236 files in all. `tests/pending/` holds one file that is not run (`test-mnt-tz-datetime-session.sql`). `tests/test-api-surface.sql` pins the new routines, `part_export` and the new columns; `docs/testing.md` names every file.
+- Docs: the reference (`docs/mysql_partman.md`), `docs/log_and_errors.md`, `docs/api_stability.md`, `docs/parity.md`, `docs/scope.md`, `docs/pg_partman_comparison.md`, `docs/upgrading.md` and the README cover the above. The previous dist is kept in `tests/fixtures/mysql_partman--1.0.0.sql` and `dist/mysql_partman--1.0.0.sql` is the released file of `v1.0.0`.
+- Not part of 1.1.0: a real Aurora S3 export, a routine that reads cold data back (the doc shows `LOAD DATA`), server-side Parquet.
+
 ## 1.0.0 (2026-11-13)
 
 - Public API frozen (see `docs/api_stability.md`): the objects, parameters and columns listed there change only in a major release. `datetime_string`, `text_format` and `uuid` as a `partition_type` value are part of the freeze; the UUID methods stay labeled experimental.

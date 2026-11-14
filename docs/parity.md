@@ -1,9 +1,9 @@
 # Parity with pg_partman
 
-An item-by-item gap matrix between mysql_partman 0.9.0 and pg_partman, for maintainers deciding what to
+An item-by-item gap matrix between mysql_partman 1.1.0 and pg_partman, for maintainers deciding what to
 build next. User-facing map: [pg_partman_comparison.md](pg_partman_comparison.md). Milestone view:
 [scope.md](scope.md). This page is stricter than scope.md: a row says `done` only when the behaviour is listed in the
-0.9.0 section of [CHANGELOG.md](../CHANGELOG.md) or an earlier release section, or exists in `sql/` with a test.
+section of [CHANGELOG.md](../CHANGELOG.md) for its release or an earlier one, or exists in `sql/` with a test.
 
 Sources: the pg_partman 5.5.0 clone (`doc/pg_partman.md`, `sql/functions`, `sql/procedures`, `sql/tables/tables.sql`,
 `test/`) as read for the 0.6.0 version of this page, and this repository (`sql/`, `tests/`, `docs/`, `CHANGELOG.md`).
@@ -101,6 +101,7 @@ built and tested but behaves differently from pg_partman, for the stated reason;
 | `undo_in_progress` | same | done |
 | `async_partitioning_in_progress` | `partition_data_in_progress`, `partition_data_position` | done |
 | `ignore_default_data` | none; rows in `pmax` are alerted and repaired (`pmax_repair_max_rows`) | done, differs: no column; rows in `pmax` are alerted by `check_default` and small amounts are split out by maintenance |
+| none (beyond pg_partman) | `export_target`, `export_format`, `export_warm_retention` (1.1.0) | done, beyond pg_partman: the cold tier, see section 5 |
 | `template_table`, `constraint_cols`, `optimize_constraint`, `constraint_valid`, `inherit_privileges`, `jobmon`, `sub_partition_set_full`, `retention_keep_publication`, `subscription_refresh`, `detach_before_drop`, `maintenance_role` | none | not planned: see scope.md. `subscription_refresh` and `retention_keep_publication` have no MySQL object to act on |
 
 `part_config_sub` (28 columns) has no counterpart table. The subpartition settings are the columns
@@ -125,6 +126,9 @@ Counts here are the files present in this tree, not a claim about pg_partman's c
 | retention | `test-time-retention-*`, `test-id-retention`, `test-retention-keep-index`, `test-archive-*` | none |
 | default-table data | `test-check-default`, `test-pmax-repair`, `test-no-pmax`, `test-partition-data-pmax`, `test-partition-data-stage` | none |
 | dump definition | `test-dump-definition` | none |
+| cold tier (beyond pg_partman) | `test-cold-*` (6 SQL files), `shell/test-cold-lock.sh`, `shell/test-cold-update.sh`, `shell/test-export-parquet-script.sh` | S3 is tested as text (`dry_run`); a real Aurora S3 export is unverified |
+| table conversion (beyond pg_partman) | `test-conv-*` (16 SQL files), `shell/test-conv-*.sh` (5 files) | none known |
+| default-table drain, indexes, maintenance and visibility (pinned behavior) | `test-dflt-*` (7), `test-idx-*` (8), `test-mnt-*` (11), `shell/test-dflt-*`, `shell/test-idx-*`, `shell/test-mnt-*` | `tests/pending/test-mnt-tz-datetime-session.sql`: a `DATETIME` table follows the zone of the calling session (documented, not run by `tests/run.sh`) |
 | no search path | `test-no-default-schema` | none |
 | tablespace | `test-data-directory` | `TABLESPACE`: not planned |
 | non-superuser | `shell/test-least-privilege.sh` | not run on real RDS or Aurora: open |
@@ -145,6 +149,11 @@ re-counted for this version.
 | managed-services checklist on real RDS and Aurora | open (post-1.0.0) | needs a real instance; 1.0.0 ships with the simulated checklist |
 | 1.0.0 API freeze | done (1.0.0) | `datetime_string`, `text_format` and `uuid` as a `partition_type` value are frozen; the UUID methods stay labeled experimental; see `docs/api_stability.md` |
 | license | done (0.9.0) | Apache-2.0: `LICENSE` and `NOTICE` (credits pg_partman) |
+| Hot, warm and cold tiers (beyond pg_partman) | done (1.1.0) | `part_config.export_target`, `export_format`, `export_warm_retention`, table `part_export`, `export_partition`, `export_pending`, `record_export`, the cold step of `run_maintenance` and `bin/export_parquet.sh`; `test-cold-*`. pg_partman has no counterpart (it detaches or drops). Server-side export is CSV or text: `INTO OUTFILE S3` on Aurora MySQL, `INTO OUTFILE` on `file:///` (no header); Parquet is written by the client script and registered with `record_export`; nothing is dropped before a verified manifest row with equal counts. Not covered: reading cold data back, a real Aurora S3 run |
+| `convert_cutover` (beyond pg_partman) | done (1.1.0) | day D of a plain-to-partitioned conversion in one call: one atomic `RENAME TABLE` (no `LOCK TABLES`, works on MariaDB), `AUTO_INCREMENT` margin, tail copy, strict verification, `rollback`, `dry_run`; `test-conv-cutover-*`. pg_partman converts with `partition_data_proc` and a manual rename |
+| `convert_verify` (beyond pg_partman) | done (1.1.0) | row count and `CRC32` checksum of the plain table against its partitioned copy, with `where`, `checksum_columns` and `strict`; `test-conv-verify-before-swap.sql`, `test-conv-cutover-verify-strict.sql` |
+| `dry_run` of `partition_data_proc` and `undo_partition_proc`, a second `partition_data_proc` over a finished copy | done (1.1.0) | the plan is returned and nothing moves; a rerun copies only the new rows; `test-mnt-partition-data-proc-dry-run.sql`, `test-mnt-undo-proc-dry-run.sql`, `test-dflt-drain-dry-run.sql`, `test-conv-rerun-after-done.sql` |
+| alert for a partition whose name does not match its bound, `status.event_scheduler` | done (1.1.0) | `test-dflt-misnamed-partition-report.sql`, `test-mnt-scheduler-off-alert.sql`; nothing is renamed |
 | `ignored_columns` option of `partition_data_proc` and `undo_partition_proc` (pg_partman `p_ignored_columns`) | done (0.9.0) | not for a pmax drain (no source table), where both sides are the same table; without the option a column on one side only is still an error |
 
 ## 5. MySQL-only extras
@@ -161,6 +170,8 @@ re-counted for this version.
 - `allow_copy`: offline partitioning of a table that already has rows.
 - A persisted, resumable `partition_data_proc` with a `delete_source` mode and an advisory lock.
 - Refusal of `EXCHANGE PARTITION` on tables with `INSTANT` columns; archive-table reuse after an interrupted run.
+- Tiered storage: archive tables (warm) exported to S3 or a directory (cold) with a verified manifest, dropped only after that (1.1.0).
+- Safe table conversion: `convert_verify` and `convert_cutover`, one atomic `RENAME TABLE`, rollback (1.1.0).
 - Built-in logging and views (`part_log` with purge, `status`, `partitions`, `part_settings`).
 - `bin/create_definer.sql`, `bin/dump_partition.sh`, `bin/upgrade.sh`, a vendored TAP library with simulated time
   (`tap.set_now`), a Docker image matrix and upgrade tests from every release fixture.

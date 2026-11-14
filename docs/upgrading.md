@@ -29,7 +29,7 @@ never takes a password itself. Set `MPM_CLIENT` to use another client binary (de
 
 ```bash
 bin/upgrade.sh --dry-run -- -h db.example.com -u admin -p    # list the files, apply nothing
-bin/upgrade.sh --dist dist/mysql_partman--0.9.0.sql --updates updates -- -u admin -p
+bin/upgrade.sh --dist dist/mysql_partman--1.1.0.sql --updates updates -- -u admin -p
 ```
 
 What it does:
@@ -59,10 +59,28 @@ mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
 mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql    # no table changes
 mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # refuses an unsupported server; three column comments, part_config.time_encoder and time_decoder, part_async_queue, part_throttle, settings test_hooks and schema_lock_wait, three setting descriptions, index ix_config_run; refuses a second run
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < updates/mysql_partman--0.9.0--1.0.0.sql    # no table changes (a placeholder, `DO 0;`)
+mysql -u root -p < updates/mysql_partman--1.0.0--1.1.0.sql    # refuses an unsupported server; part_config.export_target, export_format and export_warm_retention, the table part_export, the comment of part_log.action; refuses a second run
+mysql -u root -p < dist/mysql_partman--1.1.0.sql
 ```
 
 Start at the file whose `<from>` is your installed version. Check the result with `SELECT partman.version();`.
+
+## From 1.0.0 to 1.1.0
+
+1. Back up schema `partman` (see Rollback).
+2. Apply `updates/mysql_partman--1.0.0--1.1.0.sql`. It adds the trailing columns `export_target`, `export_format`
+   (default `csv`) and `export_warm_retention` to `part_config`, which rebuilds that small table, creates
+   `part_export` (the manifest of the cold tier) and rewords the comment of `part_log.action`. It changes no managed
+   table and no existing value, and refuses a second run with `partman: update 1.0.0--1.1.0 already applied`.
+3. Load `dist/mysql_partman--1.1.0.sql`, or run `bin/upgrade.sh`, which does both steps. The install file is
+   refused on the 1.0.0 layout with `partman: part_config has an older layout; apply updates/mysql_partman--1.0.0--1.1.0.sql first`.
+
+Nothing is exported until you set `export_target` on a table. The new routines are `export_partition`,
+`export_pending`, `record_export`, `convert_verify` and `convert_cutover`; the view `status` gains the last column
+`event_scheduler`. The `partition_data_proc` and `undo_partition_proc` options gain `dry_run`. All of them are
+additions: no 1.0.0 call changes ([api_stability.md](api_stability.md)). `tests/shell/test-cold-update.sh` runs this
+step from the dist file of the tag `v1.0.0`.
 
 ## The "older layout" error
 
@@ -81,7 +99,7 @@ The dist file is also refused when `part_log` lacks the index `ix_config_run`, w
 
 ## What the updates touch
 
-Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue` and `partman.part_throttle` and add the settings `test_hooks` and `schema_lock_wait` to `partman.part_settings` (and reword three setting descriptions). They never alter a managed table or
+Update scripts run DDL on `partman.part_config`, `partman.part_log` and, from 0.9.0, create `partman.part_async_queue` and `partman.part_throttle` and add the settings `test_hooks` and `schema_lock_wait` to `partman.part_settings` (and reword three setting descriptions). From 1.1.0 they also create `partman.part_export`. They never alter a managed table or
 its partitions. Existing `part_config` rows keep their values and get defaults in new columns.
 
 ## Pausing the event
@@ -103,7 +121,7 @@ same definer, so routines keep the same owner:
 
 ```bash
 ./build.sh --definer 'partman_admin@%'
-bin/upgrade.sh --dist dist/mysql_partman--0.9.0.sql -- -u admin -p
+bin/upgrade.sh --dist dist/mysql_partman--1.1.0.sql -- -u admin -p
 ```
 
 Check the output file name before passing it to `--dist`.

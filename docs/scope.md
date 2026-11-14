@@ -137,6 +137,8 @@ explained in the reference).
 | online partitioning of an existing table | howto: build `<table>_new`, `partition_data_proc`, rename swap; or generated gh-ost / pt-osc / spirit command lines | done: howto and `docs/migrate_to_partman.md` (0.6.0); the `dry_run` option of `create_partition` generates gh-ost, pt-osc and spirit command lines (spirit in 0.9.0), which CI checks for quoting but does not run |
 | `undo_partition`, `undo_partition_proc` | `undo_partition(table, keep_config)` (`REMOVE PARTITIONING`, blocking copy) and `undo_partition_proc(table, target_table, options)` (batched) | done (0.6.0) |
 | `config_cleanup` | same | done (0.4.0) |
+| tiered storage (no counterpart: pg_partman detaches or drops) | hot, warm and cold: `export_partition`, `export_pending`, `record_export`, columns `export_target`, `export_format`, `export_warm_retention`, table `part_export`, `bin/export_parquet.sh`; the cold step of `run_maintenance` | done (1.1.0), beyond pg_partman |
+| safe conversion of a plain table (no counterpart) | `convert_verify` (count and checksum) and `convert_cutover` (one atomic `RENAME TABLE`, tail copy, strict verification, `rollback`, `dry_run`) | done (1.1.0), beyond pg_partman |
 
 ### Sub-partitioning
 
@@ -252,6 +254,16 @@ MariaDB 10.11 and 11.4 run the whole suite in CI with the same install file and 
 until 1.0.0; status in [mariadb.md](mariadb.md)). `SYSTEM_TIME` tables are refused. Not done for MariaDB:
 `CONVERT PARTITION TO TABLE`, `DROP PARTITION IF EXISTS`. 1.0.0: upgrade path tested from every released version,
 migration guides (hand-rolled procedures, yahoo partition manager, Zabbix scripts), license chosen, API frozen.
+
+### 1.1.0 Tiered storage and safe conversion
+
+Beyond pg_partman, and tracked in [parity.md](parity.md). The cold tier exports archive tables (warm) to S3 on Aurora MySQL
+or to a directory, writes a manifest (`part_export`), and drops an archive table only after a verified export;
+Parquet is written by the client script `bin/export_parquet.sh` and registered with `record_export`
+([design_tiered_storage.md](design_tiered_storage.md)). `convert_verify` and `convert_cutover` finish the
+online conversion of a large plain table. `dry_run` reaches `partition_data_proc` and `undo_partition_proc`,
+`status` gains `event_scheduler`, and maintenance alerts on a partition whose name does not match its bound.
+Not done: reading cold data back through a routine (the doc shows `LOAD DATA`), server-side Parquet, a real Aurora S3 run.
 
 ## Open decisions
 

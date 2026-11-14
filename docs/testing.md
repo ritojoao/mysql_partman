@@ -379,6 +379,69 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-build-definer.sh` (8) | `build.sh --definer` refuses an account that would break `sed` or the generated SQL, before it writes anything; needs no server | 0.9.0 |
 | `shell/test-async-busy-retry.sh` (8) | async worker and a table busy with a manual run (another session holds `partman_data_<id>`): the job returns to `pending` with a message that says it will retry, `runs` is 1, `part_log` has the `ok` row 'waits: the table is busy', and after the lock is released the next run sets it `done` | 0.9.0 |
 | `shell/test-manual-lock.sh` (39) | `drop_partition_*`, `partition_gap_fill`, `create_partition_*`, `undo_partition` and `config_cleanup` take `partman.maintenance`: while another session holds it they wait `lock_wait_timeout` and raise an error, changing nothing; a dry run takes no lock; the lock is released; `drop_partition_*`, `partition_gap_fill`, `create_partition_*` and `undo_partition` are also refused while another session holds `partman_data_<id>`, changing nothing and leaving `partman.maintenance` free | 0.9.0 |
+| `test-cold-export-partition.sql` (106) | `export_partition` on `file:///` in `csv` and `text`, file and manifest checked, the S3 statement as text on a dry run, `overwrite`, refusals, a failed export written to `part_export` | 1.1.0 |
+| `test-cold-export-pending.sql` (51) | `export_pending`: only archive tables without a `verified` manifest row, one table or all with `export_target`, a failed row replaced, one failure does not stop the next | 1.1.0 |
+| `test-cold-record-export.sql` (48) | `record_export` (the call of `bin/export_parquet.sh`): equal counts `verified`, a difference `failed`, a row replaced, option checks | 1.1.0 |
+| `test-cold-maintenance.sql` (54) | the cold step of `run_maintenance`: retention makes the archive table, the export follows, the warm drop waits for `export_warm_retention`; a failure is logged and the run goes on; dry run | 1.1.0 |
+| `test-cold-drop-safety.sql` (43) | an archive table is never dropped without a `verified` row with equal counts older than the retention; a changed table or a bad `export_warm_retention` is an alert | 1.1.0 |
+| `test-cold-option-overflow.sql` (7) | a target of 513 or more characters or a format of 9 or more is refused with a `partman:` message, not errno 1406 | 1.1.0 |
+| `shell/test-cold-lock.sh` (31) | `export_partition`, `export_pending` and `record_export` take `partman.maintenance`: another holder makes them wait and raise, a dry run takes no lock | 1.1.0 |
+| `shell/test-cold-update.sh` (44) | update 1.0.0 to 1.1.0 from the dist file of the tag `v1.0.0`: the new dist refuses the 1.0.0 layout and names the update, the update adds the three columns, `part_export` and the comment, a second run is refused, the 1.0.0 routines still run | 1.1.0 |
+| `shell/test-export-parquet-script.sh` (30) | `bin/export_parquet.sh` against stub `duckdb` and `mysql` clients: arguments, `--dry-run`, refusal of `--password`, exit codes, the `record_export` call; needs no server | 1.1.0 |
+| `test-conv-verify-before-swap.sql` (8) | `convert_verify`: row count and checksum of the plain table against the partitioned copy before the swap | 1.1.0 |
+| `test-conv-happy-path.sql` (32) | whole conversion of a plain table of 20000 rows: copy up to D-1, tail, swap, counts, partitions | 1.1.0 |
+| `test-conv-rerun-after-done.sql` (8) | `partition_data_proc` over a finished copy: no duplicate key error, only new rows copied, no stuck marker | 1.1.0 |
+| `test-conv-tail-idempotent.sql` (17) | the tail copy of the rows written after the last batch can run again with no duplicates | 1.1.0 |
+| `test-conv-resume-batches.sql` (27) | the copy stopped by `batches` or by an error and resumed to the same result | 1.1.0 |
+| `test-conv-rollback.sql` (24) | the manual rollback after the swap (`RENAME TABLE` back) and what it keeps | 1.1.0 |
+| `test-conv-autoincrement.sql` (12) | the `AUTO_INCREMENT` counter across the swap | 1.1.0 |
+| `test-conv-autoincrement-old-counter.sql` (3) | ids the old table already handed out stay below the counter of the new one | 1.1.0 |
+| `test-conv-grants-views-triggers.sql` (22) | what the swap does to grants, views and triggers around the table | 1.1.0 |
+| `test-conv-pk-without-partition-column.sql` (18) | the new table's keys must include the partition column; the refusal and the fix | 1.1.0 |
+| `test-conv-cutover-happy.sql` (25) | `convert_cutover` in one call: swap, tail, verification, `part_config` row renamed, `part_log` steps | 1.1.0 |
+| `test-conv-cutover-dry-run.sql` (16) | `convert_cutover` with `dry_run`: plan and statements returned, nothing changes, no lock taken | 1.1.0 |
+| `test-conv-cutover-refusals.sql` (17) | refusals before any change: foreign key, different columns, no primary key, an existing old table, `already converted` | 1.1.0 |
+| `test-conv-cutover-rollback.sql` (23) | `convert_cutover` with `rollback` and `copy_back`, rows written meanwhile copied to the plain table | 1.1.0 |
+| `test-conv-cutover-verify-strict.sql` (22) | `pre_verify` and the strict verification after the swap: a copy that differs stops the call and says where the names are | 1.1.0 |
+| `test-conv-cutover-mariadb-no-lock-tables.sql` (4) | the single `RENAME TABLE` swap that the `LOCK TABLES` recipe cannot do on MariaDB (error 1192) | 1.1.0 |
+| `shell/test-conv-concurrent-writes.sh` (25) | a conversion with an application writing the whole time: no row lost | 1.1.0 |
+| `shell/test-conv-cutover-concurrent-writes.sh` (11) | `convert_cutover` while another session inserts one row per statement: every row is in the new table | 1.1.0 |
+| `shell/test-conv-cutover-lock-wait.sh` (15) | `convert_cutover` with a transaction left open on the table: the `RENAME` waits, then stops with both names and all data as they were | 1.1.0 |
+| `shell/test-conv-rename-atomic.sh` (19) | the swap `RENAME` seen from other sessions: no moment without the table name | 1.1.0 |
+| `shell/test-conv-resume-kill.sh` (15) | the copy killed in the middle (`KILL` of the connection) resumes to the same result | 1.1.0 |
+| `test-dflt-drain-dry-run.sql` (9) | `dry_run` of `partition_data_proc` on a pmax drain: plan, no change, no marker | 1.1.0 |
+| `test-dflt-drain-intervals.sql` (25) | pmax drain for a month and a day interval across month, year and short-month boundaries | 1.1.0 |
+| `test-dflt-drain-small-batch.sql` (31) | a `batch_size` far below the rows per partition, by both methods | 1.1.0 |
+| `test-dflt-maintenance-pmax-rows.sql` (26) | `run_maintenance` when pmax already holds rows of the range the new partitions will cover | 1.1.0 |
+| `test-dflt-misnamed-partition-report.sql` (5) | `run_maintenance` logs one alert naming a partition whose name does not match its bound; nothing else changes | 1.1.0 |
+| `test-dflt-resume-interrupted.sql` (27) | a pmax drain that stops half way (`batches`, or a position left by a dead session) resumes where it left off | 1.1.0 |
+| `test-dflt-wrong-bounds.sql` (23) | partitions changed by hand with `REORGANIZE`: a wide partition is split back, a hole is filled | 1.1.0 |
+| `shell/test-dflt-reorganize-concurrent.sh` (10) | the `reorganize` drain of pmax while another session keeps inserting | 1.1.0 |
+| `test-idx-exchange.sql` (23) | `EXCHANGE PARTITION` needs identical structure and indexes (error 1736); retention and archive on that | 1.1.0 |
+| `test-idx-foreign-key.sql` (13) | foreign keys and partitioning exclude each other (error 1506, both directions) | 1.1.0 |
+| `test-idx-local-index.sql` (13) | indexes are local to a partition: `ADD INDEX` on the parent reaches every partition and new ones | 1.1.0 |
+| `test-idx-maintenance.sql` (18) | `ANALYZE`, `CHECK`, `REBUILD` and `OPTIMIZE PARTITION` by hand leave layout and `part_config` as they were | 1.1.0 |
+| `test-idx-null-pmax.sql` (13) | NULL in the control column lands in the lowest partition, a server behavior that pmax checks must account for | 1.1.0 |
+| `test-idx-partition-limit.sql` (16) | the 8192 partition limit (error 1499, subpartitions included) | 1.1.0 |
+| `test-idx-timezone.sql` (13) | bounds do not depend on the session `time_zone` of the caller of `run_maintenance` | 1.1.0 |
+| `test-idx-unique-key.sql` (17) | a PK or UNIQUE key without the partition column (error 1503) and the message the product adds | 1.1.0 |
+| `shell/test-idx-pruning.sh` (48) | partition pruning: how many partitions `EXPLAIN` says a query touches, for the predicates DBAs use | 1.1.0 |
+| `shell/test-idx-show-create.sh` (8) | `SHOW CREATE TABLE` of a managed table lists an added index once, before the partition clause | 1.1.0 |
+| `test-mnt-dry-run.sql` (28) | every procedure that changes partitions and has a dry run: plan logged, nothing changed | 1.1.0 |
+| `test-mnt-partition-data-proc-dry-run.sql` (6) | `dry_run` of `partition_data_proc` for a pmax drain and for a source table | 1.1.0 |
+| `test-mnt-undo-proc-dry-run.sql` (6) | `dry_run` of `undo_partition_proc`: plan returned, no row moves, no marker | 1.1.0 |
+| `test-mnt-isolation.sql` (24) | a managed table that was renamed, dropped, un-partitioned or lost its pmax outside partman does not stop the others | 1.1.0 |
+| `test-mnt-premake-gap.sql` (26) | premake fills contiguously from the last existing partition: a table already ahead gets none, a gap is closed | 1.1.0 |
+| `test-mnt-retention-archive.sql` (30) | retention archive paths: `keep_table` 0 and 1, `retention_schema`, a name over 64 characters, an archive table left by an earlier run | 1.1.0 |
+| `test-mnt-retention-catalog.sql` (13) | retention reads its limits from the real bounds in the catalog, never from the partition name | 1.1.0 |
+| `test-mnt-retention-unit.sql` (27) | a wrong or odd retention value never drops recent data | 1.1.0 |
+| `test-mnt-scheduler-off-alert.sql` (1) | the view `status` has the column `event_scheduler` | 1.1.0 |
+| `test-mnt-timezone.sql` (21) | the session time zone of whoever runs maintenance does not change the partitions of a `TIMESTAMP` table | 1.1.0 |
+| `test-mnt-visibility.sql` (30) | what a DBA sees without reading the catalog: views `partitions` and `status`, `show_*`, with the caller's privileges | 1.1.0 |
+| `shell/test-mnt-lock-isolation.sh` (13) | a table that cannot be altered because another session holds a metadata lock is skipped and the others are maintained | 1.1.0 |
+| `shell/test-mnt-single-flight.sh` (15) | maintenance runs one at a time: a second call during a long run logs `skip` and returns | 1.1.0 |
+
+`tests/pending/` holds tests of behavior that is documented but that a DBA may expect to differ; `tests/run.sh` does not run them. At 1.1.0 it has one file, `test-mnt-tz-datetime-session.sql`: a `DATETIME` table has no stored zone, so `run_maintenance` uses `NOW()` of the calling session (see [faq.md](faq.md)).
 
 Every new feature lands with its test file in the same change, and a bug fix
 lands with a test that fails without it.

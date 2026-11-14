@@ -22,7 +22,8 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
 | Nobody adds next month's partition, inserts fail or pile up in `pmax` | `premake` partitions are always created ahead of the data |
 | Retention is a hand-typed `DROP PARTITION`, late or on the wrong range | Retention runs on schedule, by `DROP` or by `EXCHANGE` into an archive table |
 | `pmax` swells, and splitting it later rewrites rows | Rows never wait in `pmax`; a drain procedure exists for the ones that already do |
-| Moving a live table onto partitions means one blocking copy | Batched online copy with `partition_data_proc`, plus the way back |
+| Moving a live table onto partitions means one blocking copy | Batched online copy with `partition_data_proc`, then `convert_cutover`: one atomic rename, a checked tail and a way back |
+| Old data is either kept on expensive disks or deleted for good | Hot, warm and cold: archive tables, then CSV or Parquet in S3 or a directory, dropped only after the counts match |
 | "What did the cron job do last night?" | Every statement it runs is in `part_log`, and `partman.status` shows the health of each table |
 
 ## Why you will like it
@@ -31,17 +32,24 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
 - **Familiar by design.** The model, the table names and the test categories follow
   [pg_partman](https://github.com/pgpartman/pg_partman). If you know one, you already know the other
   ([map](docs/pg_partman_comparison.md), [parity matrix](docs/parity.md)).
-- **Safe to try.** Dry run for maintenance and for `create_partition`: you get the plan, the `ALTER`, and ready-made
-  gh-ost, pt-online-schema-change and spirit command lines before anything changes.
+- **Safe to try.** Dry run for maintenance, for `create_partition`, for the drain and for the undo: you get the plan,
+  the `ALTER`, and ready-made gh-ost, pt-online-schema-change and spirit command lines before anything changes.
+- **Safe to convert.** `convert_verify` compares counts and checksums before the swap; `convert_cutover` swaps the
+  names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
 - **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
   awareness, and an optional least-privilege definer account.
-- **Tested hard.** 175 test files and 5,030 assertions pass on MySQL 8.0, 8.4, 9 and MariaDB 11.8, including a
+- **Tested hard.** 236 test files pass on MySQL 8.0, 8.4, 9 and MariaDB 11.8, including a
   simulated RDS, asynchronous replication and a two-node Group Replication cluster.
 - **Open and friendly.** Apache-2.0. Use it, fork it, build a business around it.
 
 ## What it does
 
 - Time partitions (second to year) and integer id partitions, with `premake` partitions kept ahead of the data.
+- Hot, warm and cold tiers (1.1.0): retention keeps old partitions as archive tables, and `export_target` sends them
+  to S3 (Aurora MySQL), a directory or, with `bin/export_parquet.sh`, Parquet. A manifest records every export, and an
+  archive table is dropped only after its row count matches. See [docs/tiered_storage.md](docs/tiered_storage.md).
+- Safe conversion of a big plain table: `convert_verify` and `convert_cutover`, with rollback
+  ([docs/migrate_to_partman.md](docs/migrate_to_partman.md)).
 - Control columns: `DATE`, `DATETIME`, `TIMESTAMP` (with a stored time zone), integer epoch columns and integer `id`
   columns. `BINARY(16)` UUID columns (v7, experimental, and v1) and text columns that hold a time are supported too.
 - `HASH` and `KEY` subpartitions under the managed partitions.

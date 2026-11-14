@@ -201,8 +201,30 @@ app.events_new`. If you do not move the row back, call `config_cleanup` with the
 maintenance on that row logs an `unexpected layout` error and changes nothing. Rows written to the partitioned table after
 the swap stay in it until you copy them back (`tests/test-conv-rollback.sql`).
 
-*Planned.* A helper that automates the cut-over and the verification is being designed. This recipe is the
-supported path until it ships; it is not part of the current routines.
+### Day D in one call (1.1.0)
+
+`convert_verify` and `convert_cutover` automate the checks and the swap of the recipe above. The copy up to D-1 is
+still `partition_data_proc` (the call can be repeated: a second run over a finished copy copies only the new rows).
+
+```sql
+-- any time before day D, while the source takes writes: compare what is already copied
+CALL partman.convert_verify('app.events', 'app.events_new',
+                            '{"where": "created_at < ''2026-11-14''"}');
+
+-- day D: look at the plan, then run it
+CALL partman.convert_cutover('app.events', 'app.events_new', '{"dry_run": true}');
+CALL partman.convert_cutover('app.events', 'app.events_new', NULL);
+
+-- the way back, with the same two names
+CALL partman.convert_cutover('app.events', 'app.events_new', '{"rollback": true}');
+```
+
+`convert_cutover` validates (foreign keys, columns, primary key, the old name), raises the `AUTO_INCREMENT` of the new
+table, swaps the names with one atomic `RENAME TABLE` (no `LOCK TABLES`, so it also works on MariaDB), copies the rows
+the old table gained since the last batch, verifies count and checksum, and renames the `part_config` row. The old
+table stays as `events_old`; dropping it is yours. If a transaction holds a metadata lock on the table the `RENAME`
+waits `lock_wait_timeout` seconds and then stops with both names as they were. Options and refusals:
+[mysql_partman.md](mysql_partman.md#convert_cutover), [log_and_errors.md](log_and_errors.md#convert_cutover).
 
 ## Online with gh-ost or pt-online-schema-change
 
