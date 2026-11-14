@@ -1,7 +1,4 @@
--- PENDING: a target of 513+ characters or a format of 9+ characters in the JSON options fails with error 1406
--- "Data too long for column 'p_target' / 'p_format'" instead of a "partman: ..." error. _export_opts has OUT p_target
--- VARCHAR(512) and OUT p_format VARCHAR(8): the SET from the option overflows the OUT parameter before the
--- CHAR_LENGTH(p_target) > 512 and format checks can run (export_partition and record_export, MySQL 8.4 and MariaDB 11.4).
+-- pins: export_partition/record_export refuse a target of 513+ characters or a format of 9+ characters with a partman error, not errno 1406
 CALL tap.plan(7);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;

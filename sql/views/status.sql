@@ -9,6 +9,7 @@
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
 --                           ok, dry_run, skip, skipped, retry, alert, error
 --   errors_24h, alerts_24h  part_log rows with that status in the last 24 hours (manual calls included)
+--   event_scheduler         @@event_scheduler of the server (ON, OFF or DISABLED); the maintenance event needs ON
 --   partitions_left         distance to the 8192 limit; with subpartitions, each partition counts as many as it has
 CREATE OR REPLACE VIEW status AS
 SELECT c.table_schema, c.table_name,
@@ -31,7 +32,8 @@ SELECT c.table_schema, c.table_name,
          WHERE l.config_id = c.id AND l.status = 'error' AND l.logged_at > NOW() - INTERVAL 1 DAY) AS errors_24h,
        (SELECT COUNT(*) FROM part_log AS l
          WHERE l.config_id = c.id AND l.status = 'alert' AND l.logged_at > NOW() - INTERVAL 1 DAY) AS alerts_24h,
-       8192 - COALESCE(a.n_parts, 0) * COALESCE(c.sub_partitions, 1) AS partitions_left
+       8192 - COALESCE(a.n_parts, 0) * COALESCE(c.sub_partitions, 1) AS partitions_left,
+       _event_scheduler() AS event_scheduler
   FROM part_config AS c
   LEFT JOIN (SELECT y.cid,
                     COUNT(*) AS n_parts,
