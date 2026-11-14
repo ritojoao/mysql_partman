@@ -1,23 +1,8 @@
--- PENDING: no pre-swap verification routine
--- Source: gaps-tools-issues.md Top 15 item 5 (row count and checksum before and after the swap, pg_partman issue
--- #665) and section B; docs/migrate_to_partman.md checks only with a hand-written COUNT(*) after the swap.
--- Nothing in partman verifies a copy today. The proposed routine, not implemented:
---   CALL partman.convert_verify(p_source, p_new, p_options)
---     p_source   'schema.table' the plain table being converted (the one that will become <t>_old)
---     p_new      'schema.table' the partitioned table being filled (<t>_new)
---     p_options  JSON, all optional: {"checksum": true, "key": "id", "from": <key>, "to": <key>, "batch_size": 5000}
--- Expected result, a result set of one row per check, plus an error when the tables cannot be compared:
---   check            status   detail
---   row_count        ok       'source 600, new 600'               ("mismatch" with both numbers when they differ)
---   key_range        ok       'min 1, max 600 on both sides'
---   checksum         ok       'crc over 600 rows equal'           (per key range, so it can run in short transactions;
---                                                                 "mismatch" names the first key range that differs)
---   missing_in_new   ok       '0 rows'                            (rows of source with no counterpart, by primary key)
---   extra_in_new     ok       '0 rows'
--- Rules: it reads only, takes no table lock beyond a consistent read, logs one row in part_log (action 'convert_verify'),
--- does not change part_config, and refuses ("partman: ...") when p_new is not managed or the columns differ.
--- The test below fails today with error 1305 (PROCEDURE partman.convert_verify does not exist). Run by hand:
---   mysql ... < tests/pending/test-conv-verify-before-swap.sql   (not part of tests/run.sh)
+-- convert_verify: row count and checksum of the plain table against the partitioned copy, before the swap
+-- (gaps-tools-issues.md Top 15 item 5, pg_partman issue #665). Pins: the call runs on a complete copy, logs one
+-- convert_verify row (ok or error), names the check that fails ("verification failed: row_count" or ": checksum", the
+-- checksum finds a changed value although the counts agree), and refuses the same table twice and a missing table.
+-- Plan: 8 assertions.
 CALL tap.plan(8);
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
