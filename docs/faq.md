@@ -117,6 +117,33 @@ if the partitions are wanted.
 
 Reference: [part_config](mysql_partman.md#part_config), [The catch-all partition](architecture.md#the-catch-all-partition).
 
+### How do I drain a large pmax?
+
+`CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 10000, "sleep": 1}');` empties `pmax` in slices.
+`batch_size` may be smaller than the rows of one partition; the drain stays correct and a second call is a no-op. The
+default method `reorganize` blocks writes to the rows of each slice, `"method": "stage"` goes through a staging table.
+A stopped drain (`"batches": N`, a failure, a dead session) resumes with the same call; rows that reached `pmax` meanwhile
+are drained too. Pinned by `test-dflt-drain-small-batch.sql` and `test-dflt-resume-interrupted.sql`.
+
+Reference: [Rows are piling up in pmax](troubleshooting.md#rows-are-piling-up-in-pmax),
+[partition_data_proc](mysql_partman.md#partition_data_proc).
+
+### My maintenance does not create partitions after the server was down. Why?
+
+The run needs more partitions than `max_partitions_per_run` (default 100), so it logs an `alert` and creates nothing,
+on every run, until the limit is raised. Raise it once, run maintenance once, and every partition up to now plus `premake`
+is created without a hole.
+
+Reference: [Maintenance created nothing after a long stop](troubleshooting.md#maintenance-created-nothing-after-a-long-stop).
+
+### A partition has a name that does not match its bound. Is that a problem?
+
+The product goes by the bound, not by the name: gap fill plans nothing, maintenance neither fails nor duplicates, and rows stay
+put. It does not report the odd name, so look for it with `show_partitions` before using retention or a drop by name
+(not reported as an alert; the test for that is still pending).
+
+Reference: [A partition name does not match its bound](troubleshooting.md#a-partition-name-does-not-match-its-bound).
+
 ### How do I split a partition that spans several intervals?
 
 `partition_gap_fill` splits partitions wider than the interval with `REORGANIZE PARTITION`. Splitting a
@@ -345,6 +372,10 @@ SELECT table_schema, table_name, maintenance_last_run, seconds_since_last_run, l
 `SLAVESIDE_DISABLED`; that is normal. A server that is read-only logs one `skipped` row and does nothing.
 `maintenance_last_run` is `NULL` for a table that never ran and for one whose last run failed; read the `error`
 rows of `partman.part_log`.
+
+The scheduler state is not a column of `partman.status`; the check is the `SELECT @@event_scheduler` above. The
+`DATETIME` control column and the session `time_zone` are covered in
+[Which time zone do the partitions use?](#which-time-zone-do-the-partitions-use).
 
 Reference: [Scheduling](mysql_partman.md#scheduling), [monitoring.md](monitoring.md),
 [managed_services.md](managed_services.md#the-event-scheduler).

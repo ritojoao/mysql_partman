@@ -90,7 +90,16 @@ row with a date far in the future.
   `CALL partman.run_maintenance_table('app.events', NULL, 0);` does it now.
 - More rows: `CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 10000, "sleep": 1}');` drains
   `pmax` in slices. Each slice is a `REORGANIZE` that blocks writes to its rows, so use a quiet time. Stop with
-  `"batches": N` and call again to resume.
+  `"batches": N` and call again to resume. Details, all pinned by tests:
+  - `batch_size` may be far below the rows of one partition (7 against 40 rows a day): a day is then drained in several
+    slices, nothing is lost or duplicated, and a second call on the drained table does nothing and raises no key error
+    (`test-dflt-drain-small-batch.sql`).
+  - Two methods drain: the default `reorganize`, and `"method": "stage"`, which moves the rows through a staging table
+    named `<table>_pmax_stage`. Both give the same result (`test-dflt-drain-small-batch.sql`).
+  - A stopped drain (`batches`, a failure, or a session that died) leaves `partition_data_in_progress = 1` and the
+    position in `partition_data_position`. Call again with the same options to resume; rows that reached `pmax`
+    meanwhile are drained too, and the resume is logged. A drain with the other method is refused until the run ends.
+    The stage table is kept for the resume (`test-dflt-resume-interrupted.sql`).
 - Alert `more than max_partitions_per_run (<n>) partitions needed; nothing created`: look at
   `MAX(<control column>)` and at the rows in `pmax`. Fix or delete a bad row (a typo date, a huge id), or raise
   `max_partitions_per_run` if the jump is real.
@@ -99,6 +108,49 @@ row with a date far in the future.
 - Raise `premake` if the insert rate needs it.
 
 See [cookbook.md](cookbook.md#7-rows-landing-in-pmax) and [faq.md](faq.md#rows-are-in-pmax-what-happens-and-what-do-i-do).
+
+## Maintenance created nothing after a long stop
+
+**Symptom.** The scheduler or the whole server was down for a long time, maintenance runs again and still no partition
+appears. `partman.status.alerts_24h` grows by one per run, `premade` stays low, and `part_log` has `premake` alerts.
+
+**Cause.** `premake` fills contiguously from the last existing partition up to now plus `premake`. When that needs more
+partitions than `max_partitions_per_run` (default 100), the run logs the alert `more than max_partitions_per_run (<n>)
+partitions needed; nothing created` and creates nothing. It is an alert, not an error, and a second run is refused the
+same way: there is no partial progress (`tests/test-mnt-premake-gap.sql`, `tests/test-idx-partition-limit.sql`).
+
+**Fix.** Raise the limit once, run maintenance, then put it back if you want the guard:
+
+```sql
+UPDATE partman.part_config SET max_partitions_per_run = 400 WHERE table_schema = 'app' AND table_name = 'events';
+CALL partman.run_maintenance_table('app.events', NULL, 0);
+```
+
+One call creates every missing partition up to now plus `premake`, with no hole (a scheduler down for 11 months on a daily
+table: 339 partitions plus `pmax`). Check the total against the 8192 limit first
+(see [cookbook.md](cookbook.md#6-approaching-8192-partitions)). If the alert shows after a normal run instead, a row with a far
+future date is the likely cause (see [Rows are piling up in pmax](#rows-are-piling-up-in-pmax)).
+
+## A partition name does not match its bound
+
+**Symptom.** A partition such as `p20261299`, or one named after the last of three merged days, sits in a table made with
+`REORGANIZE PARTITION` by hand. Nothing complains.
+
+**Cause.** The product trusts the bound, never the name. `partition_gap_fill` plans nothing when the bounds are contiguous,
+`check_default` only reads `pmax`, and `run_maintenance` neither fails nor creates a duplicate; rows stay where they are and
+maintenance keeps adding partitions after the odd one (`tests/test-dflt-wrong-bounds.sql`). No `part_log` row reports the
+odd name. This is not verified by the suite as an alert: a test that expects one is still pending
+(`tests/pending/test-dflt-misnamed-partition-report.sql`).
+
+**Fix.** Find it by comparing names with bounds, and rename it with a `REORGANIZE PARTITION` into one named for its bound.
+Do it before relying on retention or a drop by name:
+
+```sql
+CALL partman.show_partitions('app.events', 'ASC');    -- bounds, rows and sizes per partition
+```
+
+A partition wider than the interval is a different case: `partition_gap_fill` splits it back, every row kept in its day
+(dry run first, a second run is a no-op); see [A partition is missing (gap)](#a-partition-is-missing-gap).
 
 ## An ALTER waits on a metadata lock or hits lock_wait_timeout
 

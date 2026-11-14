@@ -110,20 +110,49 @@ What the copy does:
 - `"order": "DESC"` copies by decreasing primary key, so the newest rows (highest keys) arrive first; the default
   `"ASC"` starts with the oldest. A resumed run must use the same order.
 
-When the copy has finished, catch up with what arrived and swap, in a short pause:
+When the copy has finished, catch up with what arrived and swap. Do the swap with one `RENAME TABLE` and no
+`LOCK TABLES`, and raise the `AUTO_INCREMENT` counter of the new table first:
 
 ```sql
--- 4. the tail, then the swap
+-- 4. the counter, the swap, the tail
 SELECT MAX(id) INTO @copied FROM app.events_new;
-LOCK TABLES app.events WRITE, app.events_new WRITE;
-INSERT INTO app.events_new SELECT * FROM app.events WHERE id > @copied;
+
+-- 4a. raise the counter of the new table beyond any id the old one can hand out before the RENAME
+SELECT AUTO_INCREMENT + 100000 INTO @c FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = 'app' AND TABLE_NAME = 'events';
+SET @s = CONCAT('ALTER TABLE app.events_new AUTO_INCREMENT = ', @c);
+PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
+
+-- 4b. one RENAME: the three names trade places at once
 RENAME TABLE app.events TO app.events_old, app.events_new TO app.events;
-UNLOCK TABLES;
+
+-- 4c. the tail: what the old table took after the last copied id
+INSERT INTO app.events SELECT * FROM app.events_old WHERE id > @copied;
 
 -- 5. tell mysql_partman the table has its final name
 UPDATE partman.part_config SET table_name = 'events'
  WHERE table_schema = 'app' AND table_name = 'events_new';
 ```
+
+Why it is written this way (each point is pinned by a test):
+
+- **The swap is atomic.** Readers that query `app.events` in a loop while another session swaps the two tables many times
+  never get "table doesn't exist" and always see a whole table (`tests/shell/test-conv-rename-atomic.sh`).
+- **No `LOCK TABLES`.** `LOCK TABLES ... WRITE` followed by `RENAME TABLE` is refused on MariaDB 11.4 with
+  `ERROR 1192 (HY000): Can't execute the given command because you have active locked tables or an active transaction`;
+  MySQL 8.4 accepts it (`tests/pending/test-conv-mariadb-lock-tables-rename.sql`). On MySQL you can still lock both
+  tables, run the tail, `RENAME TABLE`, `UNLOCK TABLES`; writers wait and then write to the new table. The sequence above
+  needs no lock and works on both servers. With either one, every row the application acknowledged is in the final
+  table exactly once (`tests/shell/test-conv-concurrent-writes.sh`, cases A and B).
+- **The counter.** The new table's `AUTO_INCREMENT` follows its own highest id, not the old table's counter. If the
+  application writes to the new table before the tail has run, the new table can hand out ids that the tail then
+  copies in. A primary key such as `(id, created_at)` does not refuse the repeat, because the same id with another
+  `created_at` is no duplicate for it: the id ends up twice in the table, with no error (`test-conv-concurrent-writes.sh`,
+  case C). Raising the counter before the `RENAME` avoids it (case B). The same applies to ids the old table already
+  handed out and the application deleted: they sit in logs and queues, and the new table must not reuse them. The copy
+  moves the counter past the highest id it copied (`tests/test-conv-autoincrement.sql`); the old counter is not carried
+  over: the new counter follows its own highest id (`tests/pending/test-conv-autoincrement-old-counter.sql`), so raise it as shown.
+- **Rows the application writes after the swap** go to the partitioned table and are not in `app.events_old`.
 
 The tail is a plain `INSERT ... SELECT` because a finished `partition_data_proc`
 starts again from the first row of the source, and rows that are already in the new
@@ -132,6 +161,21 @@ table without one, stop the writers during the whole copy or use path A.
 
 Rows that the application updated or deleted in the old table during the copy are not
 carried over. If the table sees updates, use an online schema change tool.
+
+What the swap does to the objects around the table (`tests/test-conv-grants-views-triggers.sql`):
+
+| Object | After `RENAME TABLE t TO t_old, t_new TO t` |
+|---|---|
+| table grants | follow the name: they now act on the new table |
+| views | follow the name and keep working |
+| triggers | stay with `t_old`: recreate them on the new table |
+| foreign keys of other tables that point at it | stay with `t_old`; a partitioned table cannot be the target of a foreign key, so re-point or drop them |
+| a table with its own foreign keys | cannot be partitioned in the first place |
+
+A transaction that stays open on `app.events` holds a metadata lock and blocks the `RENAME`. With a short
+`lock_wait_timeout` the `RENAME` aborts with error 1205, both tables keep their names and contents, and the same
+`RENAME` works once the transaction has ended (`tests/shell/test-conv-rename-atomic.sh`). Set `SET SESSION lock_wait_timeout = 5;`
+for the swap and retry, instead of letting it queue behind a long transaction and block every query on the table.
 
 Check, then drop the old table once the application has run on the new one:
 
@@ -142,8 +186,23 @@ CALL partman.check_default(0);
 DROP TABLE app.events_old;
 ```
 
-Rollback before the drop: `RENAME TABLE app.events TO app.events_new, app.events_old TO app.events;`
-and `CALL partman.config_cleanup('app.events_new')`.
+Rollback before the drop. After step 5 the `part_config` row is named `events`, so undo both the names and the row:
+
+```sql
+RENAME TABLE app.events TO app.events_new, app.events_old TO app.events;
+-- the row says "events", which is a plain table again; move it back, then the cleanup finds it
+UPDATE partman.part_config SET table_name = 'events_new'
+ WHERE table_schema = 'app' AND table_name = 'events';
+CALL partman.config_cleanup('app.events_new');
+```
+
+Calling `config_cleanup('app.events_new')` while the row is still named `events` fails with `partman: not managed:
+app.events_new`. If you do not move the row back, call `config_cleanup` with the name the row holds. In the meantime
+maintenance on that row logs an `unexpected layout` error and changes nothing. Rows written to the partitioned table after
+the swap stay in it until you copy them back (`tests/test-conv-rollback.sql`).
+
+*Planned.* A helper that automates the cut-over and the verification is being designed. This recipe is the
+supported path until it ships; it is not part of the current routines.
 
 ## Online with gh-ost or pt-online-schema-change
 

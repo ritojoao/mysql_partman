@@ -244,15 +244,22 @@ CALL partman.create_partition('app.events_new', 'created_at', '1 month', '{"star
 -- copy in batches; stops and resumes where it left off, partitions are created ahead of each batch
 CALL partman.partition_data_proc('app.events_new', 'app.events', '{"batch_size": 5000, "sleep": 1}');
 
--- a short pause: copy what arrived meanwhile, then swap
+-- a short pause: raise the counter of the new table, swap with one RENAME (no LOCK TABLES), copy what arrived meanwhile
 SELECT MAX(id) INTO @copied FROM app.events_new;
-LOCK TABLES app.events WRITE, app.events_new WRITE;
-INSERT INTO app.events_new SELECT * FROM app.events WHERE id > @copied;
+SELECT AUTO_INCREMENT + 100000 INTO @c FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'app' AND TABLE_NAME = 'events';
+SET @s = CONCAT('ALTER TABLE app.events_new AUTO_INCREMENT = ', @c); PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
 RENAME TABLE app.events TO app.events_old, app.events_new TO app.events;
-UNLOCK TABLES;
+INSERT INTO app.events SELECT * FROM app.events_old WHERE id > @copied;
 
 UPDATE partman.part_config SET table_name = 'events' WHERE table_schema = 'app' AND table_name = 'events_new';
 ```
+
+Points that [migrate_to_partman.md](migrate_to_partman.md#b-new-table-partition_data_proc-swap) explains in full:
+`LOCK TABLES` plus `RENAME TABLE` fails on MariaDB 11.4 (error 1192), so the recipe has none; raise the new table's
+`AUTO_INCREMENT` before the `RENAME`, or the same id can end up twice; grants and views follow the name, triggers and
+foreign keys stay with `events_old`; a transaction left open on the table makes the `RENAME` abort with error 1205
+under a short `lock_wait_timeout`, with both names intact; and the rollback needs the `part_config` row moved back to
+`events_new` before `config_cleanup('app.events_new')`.
 
 A finished `partition_data_proc` starts from the beginning of the source when called
 again, and rows that are already in the new table fail the batch with a duplicate
