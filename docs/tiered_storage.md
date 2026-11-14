@@ -156,7 +156,13 @@ What it does:
 - `--table` is the managed table; the script reads `<table>_<partition>`. When the archive tables live in
   `retention_schema`, add `--archive-schema NAME`.
 - `--target` is `s3://bucket/prefix` or a local directory. S3 uses the AWS credentials of the environment
-  (the DuckDB credential chain) *(provider)*.
+  (the DuckDB credential chain: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` or
+  `AWS_PROFILE`) *(provider)*. The S3 `COPY` was not run against a real bucket; the local path was.
+- Verified with DuckDB 2.0.0 against mysql:8.4 and mariadb:11.4 (`tests/shell/test-export-parquet-real.sh`: 1000 rows,
+  NULLs, accents, DECIMAL and microseconds read back unchanged). If the server certificate is self-signed, the
+  `mariadb` or `mysql` client that runs the final `CALL partman.record_export` verifies it by default and fails with a
+  TLS error, and the Parquet file stays written without a manifest row: pass a client option through
+  `--defaults-file` (`ssl-verify-server-cert=0`) or fix the certificate, then call `record_export` by hand.
 - The password never goes on the command line (`--password` is refused). Use `--defaults-file` (mode 600) or
   `MYSQL_PWD`. For DuckDB the script writes the connection to a private temporary file that is removed on exit.
 - `--dry-run` prints the plan and runs nothing: no connection, no file.

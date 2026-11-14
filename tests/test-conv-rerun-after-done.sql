@@ -4,7 +4,7 @@
 -- guide works around it with a plain INSERT ... SELECT for the tail.
 -- A DBA expects the call to be idempotent: after "done", a second call
 -- copies nothing (or only rows that are not there yet, e.g. new ones past the last key) and does not raise.
--- Today the second call raises: partman: batch failed, rolled back: errno 1062 (the table keeps its rows), and the unfinished
+-- Before 1.1.0 the second call raised: partman: batch failed, rolled back: errno 1062 (the table keeps its rows), and the unfinished
 -- marker partition_data_in_progress stays 1, so scheduled maintenance skips the new table until a copy finishes.
 -- Run by hand: mysql ... < tests/pending/test-conv-rerun-after-done.sql (not part of tests/run.sh).
 CALL tap.plan(8);
