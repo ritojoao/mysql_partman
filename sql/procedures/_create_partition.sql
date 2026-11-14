@@ -60,6 +60,7 @@ main: BEGIN
 
   DECLARE v_sn BIGINT;
   DECLARE v_kt_set TINYINT DEFAULT 0;
+  DECLARE v_now DATETIME;
   -- a failure must not leave the caller's session with the values maintenance sets
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -271,7 +272,7 @@ main: BEGIN
       IF v_key COLLATE utf8mb4_bin NOT IN ('allow_copy', 'dry_run', 'epoch','uuid', 'text_format', 'time_encoder', 'time_decoder', 'list', 'pmax', 'premake', 'start_partition', 'offset_id', 'date_trunc_interval', 'automatic_maintenance',
                            'infinite_time_partitions', 'retention', 'retention_keep_table', 'retention_keep_index',
                            'retention_schema', 'maintenance_order', 'sub_partition_method', 'sub_partition_expr', 'sub_partitions',
-                           'partition_data_directory', 'datetime_string') THEN
+                           'partition_data_directory', 'datetime_string', 'time_zone') THEN
         CALL _fail(CONCAT('unknown option ', LEFT(v_key, 40)));
       END IF;
       SET v_i = v_i + 1;
@@ -493,6 +494,38 @@ main: BEGIN
       END IF;
     END IF;
   END IF;
+  -- Option time_zone: the zone a DATE or DATETIME table keeps its bounds in (part_config.time_zone; maintenance
+  -- switches the session to it with _tz_enter). Without it (NULL) the table follows the session of each call.
+  -- A TIMESTAMP table always stores the session zone of this call, so the option is refused there.
+  IF p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.time_zone') THEN
+    SET v_val = JSON_EXTRACT(p_options, '$.time_zone'), v_jt = JSON_TYPE(v_val);
+    IF v_jt <> 'NULL' THEN
+      IF v_ctype NOT IN ('date', 'datetime') THEN
+        CALL _fail('option time_zone needs a DATE or DATETIME control column (a TIMESTAMP table keeps the session zone)');
+      END IF;
+      IF v_jt <> 'STRING' OR CHAR_LENGTH(JSON_UNQUOTE(v_val)) NOT BETWEEN 1 AND 64 THEN
+        CALL _fail('option time_zone must be a string of 1 to 64 characters');
+      END IF;
+      SET v_tz = JSON_UNQUOTE(v_val);
+      -- the server must accept the zone: try it on the session and put the old one back whatever happens
+      BEGIN
+        DECLARE v_prev_tz VARCHAR(64) DEFAULT @@SESSION.time_zone;
+        DECLARE v_tz_bad TINYINT DEFAULT 0;
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_tz_bad = 1;
+        SET SESSION time_zone = v_tz;
+        IF CONVERT_TZ(NOW(), @@SESSION.time_zone, v_prev_tz) IS NULL THEN
+          SET v_tz_bad = 1;
+        END IF;
+        SET SESSION time_zone = v_prev_tz;
+        IF v_tz_bad THEN
+          SET v_tz = NULL;
+        END IF;
+      END;
+      IF v_tz IS NULL THEN
+        CALL _fail(CONCAT('unknown time_zone ', LEFT(JSON_UNQUOTE(v_val), 30), ': use +hh:mm, or a name when the time zone tables are loaded'));
+      END IF;
+    END IF;
+  END IF;
   SET v_kt_set = (p_options IS NOT NULL AND JSON_CONTAINS_PATH(p_options, 'one', '$.retention_keep_table'));
   IF v_sn IS NOT NULL THEN
     IF v_kt_set AND v_keep_table = 1 THEN
@@ -558,9 +591,14 @@ main: BEGIN
     SET v_k = 0, v_list = '';
     IF v_type = 'time' THEN
       -- "now" is UTC for epoch tables, the session time zone for the others
-      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, v_min_t, _time_now(v_pm)), v_trunc),
-                                              _time_floor(COALESCE(v_start_t, v_min_t, _time_now(v_pm)), v_n, v_unit)),
-          v_t_ref = GREATEST(v_t_first, _time_floor(_time_now(v_pm), v_n, v_unit), COALESCE(_time_floor(v_max_t, v_n, v_unit), v_t_first)),
+      -- a DATE or DATETIME table with option time_zone: "now" in that zone, whatever the session of this call
+      SET v_now = _time_now(v_pm);
+      IF v_tz IS NOT NULL AND v_tz <> @@SESSION.time_zone THEN
+        SET v_now = CONVERT_TZ(v_now, @@SESSION.time_zone, v_tz);
+      END IF;
+      SET v_t_first = IF(v_trunc IS NOT NULL, _time_trunc(COALESCE(v_start_t, v_min_t, v_now), v_trunc),
+                                              _time_floor(COALESCE(v_start_t, v_min_t, v_now), v_n, v_unit)),
+          v_t_ref = GREATEST(v_t_first, _time_floor(v_now, v_n, v_unit), COALESCE(_time_floor(v_max_t, v_n, v_unit), v_t_first)),
           v_t_target = _time_add(v_t_ref, (v_premake + 1) * v_n, v_unit);
       -- a bound past DATETIME is NULL: refuse, never write VALUES LESS THAN (NULL) or stop the loop silently
       IF v_t_target IS NULL THEN

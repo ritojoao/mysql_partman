@@ -110,6 +110,10 @@ with an interval shorter than a day, the hour skipped in spring gets no partitio
 `'+00:00'` has no such change; set the session `time_zone` to it before `create_partition` for hourly or
 shorter intervals. See [mysql_partman.md](mysql_partman.md#timestamp-columns-and-time-zones) for the details.
 
+A `DATE` or `DATETIME` table has no stored zone unless you give one: when the event scheduler, a cron job and
+people run maintenance from sessions with different zones, create it with `{"time_zone": "+00:00"}` (see
+[DATE and DATETIME time zone](mysql_partman.md#date-and-datetime-time-zone)) so every caller gets the same partitions.
+
 ## Keep the catch-all empty
 
 `REORGANIZE PARTITION` copies the rows of the partitions it reorganizes and holds

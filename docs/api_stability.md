@@ -96,6 +96,7 @@ Every change in 1.1.0 is an addition, as the rules above allow in a minor releas
 | `part_config.export_target`, `export_format`, `export_warm_retention` | trailing columns, after `created_at` |
 | `part_export` | new table |
 | `status.event_scheduler` | trailing column of the view |
+| option `time_zone` of `create_partition` (`DATE` and `DATETIME` tables; stored in the existing `part_config.time_zone`) | new optional key; without it nothing changes |
 | option `dry_run` of `partition_data_proc` and `undo_partition_proc` | new optional key |
 | `part_log.action` values `export`, `export_drop`, `restore`, `convert_verify`, `convert_cutover` | new values |
 | a second `partition_data_proc` over a finished copy copies only the new rows (it raised a duplicate key error) | a call that failed now works |

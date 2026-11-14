@@ -220,9 +220,13 @@ Reference: [best_practices.md](best_practices.md#when-partitioning-pays-off).
 
 The control column decides.
 
-- `DATE` and `DATETIME`: the bounds are plain values with no zone. "Now" is `NOW()` in the session of the
-  caller. The event runs in the time zone stored with the event (the session zone when it was created), a manual
-  call in yours. Keep them the same.
+- `DATE` and `DATETIME`: the bounds are plain values with no zone. By default "now" is `NOW()` in the session of
+  the caller: the event runs in the time zone stored with the event (the session zone when it was created), a
+  manual call or a cron session in theirs, and the same instant can give different partitions. If maintenance
+  runs from sessions with different zones, create the table with the option `time_zone`
+  (`'{"time_zone": "+00:00"}'`, since 1.1.0): it is saved in `part_config.time_zone` and maintenance uses it
+  whoever calls, as for `TIMESTAMP`. Without the option (NULL) the behaviour is the one above, so keep the sessions
+  the same. The option is not accepted for `TIMESTAMP` tables.
 - `TIMESTAMP`: stored as `RANGE (UNIX_TIMESTAMP(col))` with integer bounds. The zone at `create_partition` is
   saved in `part_config.time_zone`; maintenance switches the session to it and back. Do not change it after
   partitions exist.

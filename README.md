@@ -38,7 +38,7 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
   names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
 - **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
   awareness, and an optional least-privilege definer account.
-- **Tested hard.** 236 test files pass on MySQL 8.0, 8.4, 9 and MariaDB 11.8, including a
+- **Tested hard.** 237 test files pass on MySQL 8.0, 8.4, 9 and MariaDB 11.8, including a
   simulated RDS, asynchronous replication and a two-node Group Replication cluster.
 - **Open and friendly.** Apache-2.0. Use it, fork it, build a business around it.
 

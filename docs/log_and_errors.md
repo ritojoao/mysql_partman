@@ -225,6 +225,9 @@ Option checks of `create_parent` (and of the routines that read an options JSON)
 | `options time_encoder, text_format, epoch and uuid are exclusive` | `time_encoder` is combined with one of the others |
 | `option time_encoder needs an integer or CHAR/VARCHAR column, <column> is <type>` | the control column has another type |
 | `option datetime_string is coarser than the interval: names would repeat` | the pattern lacks a token the interval needs (`%m` for months, `%d` for days, `%H`, `%i`, `%s` for hours, minutes, seconds), so two partitions would get one name |
+| `option time_zone needs a DATE or DATETIME control column (a TIMESTAMP table keeps the session zone)` | option `time_zone` with a `TIMESTAMP`, integer, UUID or text control column |
+| `option time_zone must be a string of 1 to 64 characters` | the value is not a string, or is empty or too long |
+| `unknown time_zone <zone>: use +hh:mm, or a name when the time zone tables are loaded` | the server refuses the zone (a name without the time zone tables, or a typo); nothing is created |
 
 Adopting a table that is already partitioned (`create_parent` on a partitioned table):
 

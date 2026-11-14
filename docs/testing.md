@@ -439,12 +439,13 @@ File names mirror pg_partman where the case is the same.
 | `test-mnt-retention-catalog.sql` (13) | retention reads its limits from the real bounds in the catalog, never from the partition name | 1.1.0 |
 | `test-mnt-retention-unit.sql` (27) | a wrong or odd retention value never drops recent data | 1.1.0 |
 | `test-mnt-scheduler-off-alert.sql` (1) | the view `status` has the column `event_scheduler` | 1.1.0 |
+| `test-mnt-datetime-time-zone.sql` (30) | option `time_zone` on `DATETIME` and `DATE` tables: same layout from a UTC and a +10:00 session, initial partitions in the option's zone, NULL still follows the session (the documented default), invalid zone and `TIMESTAMP` refused with nothing created, `part_log` and `maintenance_last_run` in the caller's zone, dump | 1.1.0 |
 | `test-mnt-timezone.sql` (21) | the session time zone of whoever runs maintenance does not change the partitions of a `TIMESTAMP` table | 1.1.0 |
 | `test-mnt-visibility.sql` (30) | what a DBA sees without reading the catalog: views `partitions` and `status`, `show_*`, with the caller's privileges | 1.1.0 |
 | `shell/test-mnt-lock-isolation.sh` (13) | a table that cannot be altered because another session holds a metadata lock is skipped and the others are maintained | 1.1.0 |
 | `shell/test-mnt-single-flight.sh` (15) | maintenance runs one at a time: a second call during a long run logs `skip` and returns | 1.1.0 |
 
-`tests/pending/` holds tests of behavior that is documented but that a DBA may expect to differ; `tests/run.sh` does not run them. At 1.1.0 it has one file, `test-mnt-tz-datetime-session.sql`: a `DATETIME` table has no stored zone, so `run_maintenance` uses `NOW()` of the calling session (see [faq.md](faq.md)).
+`tests/pending/` holds tests of behavior that is documented but that a DBA may expect to differ; `tests/run.sh` does not run them. At 1.1.0 it has no file: the lacuna it held (a `DATETIME` table has no stored zone, so `run_maintenance` uses `NOW()` of the calling session) is closed by the option `time_zone` and covered by `test-mnt-datetime-time-zone.sql`; the default without the option stays session dependent, documented in [faq.md](faq.md) and asserted by that test.
 
 Every new feature lands with its test file in the same change, and a bug fix
 lands with a test that fails without it.
