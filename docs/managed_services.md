@@ -415,6 +415,9 @@ DROP TABLE app.events_p20260101;
 For a plain dump, `bin/dump_partition.sh` dumps the archive table with `mysqldump`, verifies the dump and drops the
 table only with `--drop`; see [Scripts in the reference](mysql_partman.md#scripts).
 
+For the three tiers (hot, warm, cold), the `export_*` settings, the manifest, Parquet and the restore, see
+[tiered_storage.md](tiered_storage.md).
+
 ## Manual verification checklist
 
 **This checklist has not been run against a real RDS, Aurora, Cloud SQL or Azure instance.** Run it

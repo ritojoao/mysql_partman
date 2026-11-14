@@ -39,5 +39,8 @@ CREATE TABLE IF NOT EXISTS part_config (
   time_encoder             VARCHAR(140) NULL COMMENT 'schema.function: instant to bound text (range_columns_custom); NULL = built-in',
   time_decoder             VARCHAR(140) NULL COMMENT 'schema.function: bound text to instant (range_columns_custom); NULL = built-in',
   created_at               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  export_target            VARCHAR(512) NULL COMMENT 'cold tier: s3-<region>://bucket/prefix or file:///dir/prefix; NULL = no cold tier',
+  export_format            VARCHAR(8)   NOT NULL DEFAULT 'csv' COMMENT 'csv or text',
+  export_warm_retention    VARCHAR(32)  NULL COMMENT 'how long the archive table stays after its export is verified, e.g. 7 days; NULL = until dropped by hand',
   UNIQUE KEY uk_table (table_schema, table_name)
 ) ENGINE = InnoDB;

@@ -28,6 +28,7 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [concurrency.md](concurrency.md): locks, metadata locks, online schema change tools and backups.
 - [replication.md](replication.md): replicas, failover and Group Replication.
 - [managed_services.md](managed_services.md): RDS, Aurora, Cloud SQL and Azure.
+- [tiered_storage.md](tiered_storage.md): hot, warm and cold storage: archive tables, exports to S3 or a directory, Parquet, manifest and restore.
 - [mariadb.md](mariadb.md): MariaDB support: status, known differences, what the suite skips.
 
 ## Migration
@@ -41,6 +42,7 @@ Pages grouped by purpose. The project front door is the [README](../README.md).
 - [design_time_encoder.md](design_time_encoder.md): design and steps for a user-supplied time encoder and decoder.
 - [design_large_drop.md](design_large_drop.md): design note on dropping very large partitions (exchange first,
   hard link helper proposal, claims to verify on a server).
+- [design_tiered_storage.md](design_tiered_storage.md): design of the hot, warm and cold tiers and the export routines.
 - [testing.md](testing.md): the test suite.
 - [benchmarks.md](benchmarks.md): maintenance benchmark with many tables and partitions, and measured results.
 - [release.md](release.md): release checklist and `bin/release-check.sh`.

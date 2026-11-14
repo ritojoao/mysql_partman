@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS part_log (
   config_id    INT UNSIGNED NULL,
   table_schema VARCHAR(64)  NULL,
   table_name   VARCHAR(64)  NULL,
-  action       VARCHAR(32)  NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance',
+  action       VARCHAR(32)  NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance, export, export_drop',
   status       VARCHAR(16)  NOT NULL COMMENT 'ok, dry_run, retry, error, alert, skip, skipped',
   statement    TEXT         NULL,
   message      TEXT         NULL,

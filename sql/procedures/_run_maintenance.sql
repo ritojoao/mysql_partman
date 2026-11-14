@@ -135,6 +135,8 @@ proc: BEGIN
           END IF;
         END;
         CALL _maintain_one(v_id, p_analyze, v_dry);
+        -- cold tier (export_target): export the archive tables, then drop the verified ones past export_warm_retention
+        CALL _export_step(v_id, v_dry);
       END;
     END LOOP;
     CLOSE cur;
