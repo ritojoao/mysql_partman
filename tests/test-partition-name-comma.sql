@@ -39,6 +39,6 @@ CALL tap.lives_ok('CALL partman.drop_partition_time(''t.cm2'', ''5 day'', 1, ''t
 CALL tap.query_is('SELECT COUNT(*) FROM t_archive.`cm2_p20261109,p20261110`', '1', 'the row is in the archive table');
 CALL tap.query_is('SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION SEPARATOR ''|'') FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''cm2''',
                   'p20261109|p20261110|p20261112|p20261113|pmax', 'archive run: the real neighbours stay');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status IN (''error'', ''alert'')', '0', 'nothing logged as error');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status IN (''error'', ''alert'') AND message NOT LIKE ''partition name does not match its bound%''', '0', 'nothing logged as error (the misnamed-bound alert is expected: the fixture names partitions by hand)');
 
 CALL tap.finish();

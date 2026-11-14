@@ -43,7 +43,7 @@ BEGIN
     INTO v_schema, v_table, v_rschema, v_lwt FROM part_config WHERE id = p_id;
   IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE = 'BASE TABLE') THEN
-    CALL _fail(CONCAT('managed table ', v_schema, '.', v_table, ' does not exist'));
+    CALL _fail(CONCAT('managed table does not exist: ', LEFT(v_schema, 30), '.', LEFT(v_table, 40)));
   END IF;
 
   -- the manifest: the latest verified export the server can read
@@ -79,7 +79,7 @@ BEGIN
   IF NOT p_allow_live AND NOT p_verify AND EXISTS (SELECT 1 FROM information_schema.PARTITIONS
                                    WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
                                      AND PARTITION_NAME = p_partition) THEN
-    CALL _fail(CONCAT('partition ', p_partition, ' still exists in ', v_table, ': pass allow_live'));
+    CALL _fail(CONCAT('partition ', p_partition, ' still exists in ', LEFT(v_table, 40), ': pass allow_live'));
   END IF;
 
   SET v_aschema = COALESCE(NULLIF(p_schema, ''), NULLIF(v_rschema, ''), v_schema),

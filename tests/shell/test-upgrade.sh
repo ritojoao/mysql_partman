@@ -321,7 +321,7 @@ eq "update 1.0.0--1.1.0 kept the log" "$(q "SELECT COUNT(*) FROM partman.part_lo
 out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 1.0.0" || fail "$VERSION installs over 1.0.0" "$out"
 eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
 eq "config row survived unchanged over 1.0.0" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg100"
-eq "the 1.1.0 routines exist over 1.0.0" "$(q "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export', 'convert_verify', 'convert_cutover', 'restore_partition')")" "convert_cutover,convert_verify,export_partition,export_pending,record_export"
+eq "the 1.1.0 routines exist over 1.0.0" "$(q "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export', 'convert_verify', 'convert_cutover', 'restore_partition')")" "convert_cutover,convert_verify,export_partition,export_pending,record_export,restore_partition"
 eq "status view works on $VERSION over 1.0.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
 do_sql "run_maintenance on $VERSION over 1.0.0" "CALL partman.run_maintenance()"
 eq "no errors logged on $VERSION over 1.0.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"

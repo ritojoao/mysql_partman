@@ -54,7 +54,7 @@ CREATE TABLE t.big_new LIKE t.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ALTER TABLE t.big_new DROP PRIMARY KEY, ADD PRIMARY KEY (id, created_at);
 CALL partman.create_partition('t.big_new', 'created_at', '1 day', '{"start_partition": "2026-11-08", "premake": 2}');
 CALL partman.partition_data_proc('t.big_new', 't.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', NULL);
-CALL tap.throws_ok('CALL partman.convert_cutover(''t.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'', ''t.big_new'', NULL)', '^partman: the old table would be named', 'a name whose _old is over 64 characters is refused');
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'', ''t.big_new'', NULL)', '^partman: the old table name is too long', 'a name whose _old is over 64 characters is refused');
 CALL tap.lives_ok('CALL partman.convert_cutover(''t.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'', ''t.big_new'', ''{"old_name": "big_old"}'')', 'option old_name fixes it');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''big_old''', '1', 'the old table has the name asked for');
 -- a call repeated after it is done

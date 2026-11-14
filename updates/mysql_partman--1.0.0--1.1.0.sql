@@ -5,7 +5,7 @@
 -- Version 1.1.0 adds the cold tier (docs/design_tiered_storage.md). part_config gains export_target, export_format and
 -- export_warm_retention, after created_at (new columns are always trailing); adding them rebuilds part_config, a small
 -- table. The new table part_export is the manifest of the exported partitions. The comment of part_log.action lists
--- the new actions export and export_drop (metadata only).
+-- the new actions export, export_drop and restore (metadata only).
 -- The guard below first refuses a server older than MySQL 8.0 or MariaDB 10.11, with the message of sql/guards.sql.
 -- Then it refuses the sql_mode values ORACLE and NO_BACKSLASH_ESCAPES. Then it refuses a second run, with
 -- 'partman: update 1.0.0--1.1.0 already applied' (bin/release-check.sh looks for that name). It looks at the table
@@ -83,7 +83,7 @@ DROP PROCEDURE _partman_update_110;
 
 -- Comment only (no layout change): part_log.action lists the new actions.
 ALTER TABLE part_log
-  MODIFY COLUMN action VARCHAR(32) NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance, export, export_drop';
+  MODIFY COLUMN action VARCHAR(32) NOT NULL COMMENT 'create_parent, create_partition, premake, retention, check_pmax, analyze, gap_fill, partition_data, undo, config_cleanup, maintenance, export, export_drop, restore';
 
 -- Last step, and the one the guard looks at: the manifest of the cold tier (same definition as sql/tables/part_export.sql).
 CREATE TABLE IF NOT EXISTS part_export (

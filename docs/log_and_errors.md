@@ -510,7 +510,7 @@ A failed export is not an error of the call: it is a `failed` row in `part_expor
 | `option restore_schema must be a string` | `restore_schema` is not a JSON string | pass a string |
 | `restore_schema is longer than 64 characters` | the name is too long | shorten it |
 | `a maintenance run or another manual operation holds the lock partman.maintenance; try again later` | the lock was not free within `lock_wait_timeout` seconds | try again later |
-| `managed table <schema>.<table> does not exist` | the table in `part_config` is gone | check `part_config` |
+| `managed table does not exist: <schema>.<table>` | the table in `part_config` is gone | check `part_config` |
 | `no verified export of <partition> in part_export` | no manifest row with status `verified` and format `csv` or `text` | `export_partition` first, or check `part_export` |
 | `parquet cannot be restored by the server, read it with DuckDB` | the latest verified export is Parquet | read it with DuckDB, see [tiered_storage.md](tiered_storage.md#restore) |
 | `format <format> cannot be restored by the server, use an external tool` | the verified export has another format | use the tool that wrote it |
@@ -547,7 +547,7 @@ The refusals before the load create nothing and log no `restore` row. The two la
 | `table names must be schema.table` | a name without a schema | write `schema.table` |
 | `the table and its new table must be in the same schema` | the two names are in two schemas | create the copy in the schema of the table |
 | `the table and its new table are the same table` | both arguments name one table | pass the plain table and `<t>_new` |
-| `the old table would be named <name> (<n> characters, the limit is 64): give option old_name` | `<t>_old` is too long | pass `old_name` |
+| `the old table name is too long (<n> > 64): give option old_name` | `<t>_old` is too long | pass `old_name` |
 | `option old_name must be a string of 1 to 64 characters` | `old_name` has another type or length | fix it |
 | `option old_name must differ from both table names` | `old_name` equals one of the two tables | choose another name |
 | `already converted: <table> is partitioned and managed (rollback: option rollback)` | the conversion is done | nothing to do, or call with `"rollback": true` |

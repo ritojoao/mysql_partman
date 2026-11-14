@@ -158,7 +158,7 @@ run_version() {
   # part_config columns with their defaults on the rows that existed before, and the new routines.
   eq "$v: part_export exists and is empty" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_export'), '/', (SELECT COUNT(*) FROM partman.part_export))")" "1/0"
   eq "$v: export columns exist and old rows hold the defaults" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME IN ('export_target', 'export_format', 'export_warm_retention')), '/', (SELECT COUNT(*) FROM partman.part_config WHERE export_target IS NULL AND export_format = 'csv' AND export_warm_retention IS NULL), '/', (SELECT COUNT(*) FROM partman.part_config))")" "3/$(q "SELECT COUNT(*) FROM partman.part_config")/$(q "SELECT COUNT(*) FROM partman.part_config")"
-  eq "$v: the 1.1.0 routines exist" "$(q "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export', 'convert_verify', 'convert_cutover', 'restore_partition')")" "convert_cutover,convert_verify,export_partition,export_pending,record_export"
+  eq "$v: the 1.1.0 routines exist" "$(q "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export', 'convert_verify', 'convert_cutover', 'restore_partition')")" "convert_cutover,convert_verify,export_partition,export_pending,record_export,restore_partition"
 
   check_table "$v" t_time "" "$cfg_time"
   check_table "$v" t_id "" "$cfg_id"

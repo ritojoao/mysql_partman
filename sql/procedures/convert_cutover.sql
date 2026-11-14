@@ -104,7 +104,7 @@ BEGIN
   IF v_old IS NULL THEN
     SET v_old = CONCAT(v_tn, '_old');
     IF CHAR_LENGTH(v_old) > 64 THEN
-      CALL _fail(CONCAT('the old table would be named ', v_old, ' (', CHAR_LENGTH(v_old), ' characters, the limit is 64): give option old_name'));
+      CALL _fail(CONCAT('the old table name is too long (', CHAR_LENGTH(v_old), ' > 64): give option old_name'));
     END IF;
   END IF;
   IF v_old IN (v_tn, v_nn) THEN
@@ -116,9 +116,9 @@ BEGIN
     SET v_id = _config_id(p_new);
     IF v_id IS NULL THEN
       IF _config_id(p_table) IS NOT NULL AND _convert_partitioned(v_ts, v_tn) THEN
-        CALL _fail(CONCAT('already converted: ', p_table, ' is partitioned and managed (rollback: option rollback)'));
+        CALL _fail(CONCAT('already converted: ', LEFT(p_table, 64), ' is partitioned and managed (rollback: option rollback)'));
       END IF;
-      CALL _fail(CONCAT('not managed: ', COALESCE(p_new, 'NULL')));
+      CALL _fail(CONCAT('not managed: ', LEFT(COALESCE(p_new, 'NULL'), 64)));
     END IF;
     IF NOT _convert_exists(v_ts, v_tn) THEN
       CALL _fail(CONCAT('table not found: ', p_table));
@@ -135,7 +135,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = v_ts AND TABLE_NAME = v_tn)
        OR EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS
                    WHERE UNIQUE_CONSTRAINT_SCHEMA = v_ts AND REFERENCED_TABLE_NAME = v_tn) THEN
-      CALL _fail(CONCAT(p_table, ' has a foreign key (or is referenced by one): partitioned tables cannot have them'));
+      CALL _fail(CONCAT(LEFT(p_table, 64), ' has a foreign key (or is referenced by one): partitioned tables cannot have them'));
     END IF;
     IF _convert_column_diff(v_ts, v_tn, v_ns, v_nn) > 0 THEN
       CALL _fail('the table and its new table do not have the same columns');
@@ -151,7 +151,7 @@ BEGIN
     -- ---- validation, rollback ----
     SET v_id = COALESCE(_config_id(p_table), _config_id(p_new));
     IF v_id IS NULL THEN
-      CALL _fail(CONCAT('not managed: ', p_table, ' and ', p_new, ' are in part_config under neither name'));
+      CALL _fail(CONCAT('not managed: ', LEFT(p_table, 30), ' and ', LEFT(p_new, 30), ' are in part_config under neither name'));
     END IF;
     IF NOT _convert_exists(v_ts, v_tn) OR NOT _convert_partitioned(v_ts, v_tn) THEN
       CALL _fail(CONCAT(p_table, ' is not a partitioned table: nothing to roll back'));
