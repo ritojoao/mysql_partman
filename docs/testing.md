@@ -21,6 +21,7 @@ tests/
   run.sh                 matrix runner (docker)
   run-local.sh           run against an already running server
   lib.sh                 helpers for the shell cases
+  shell/crash-lib.sh     helpers for shell/test-crash-*.sh (own server, SIGKILL, restart)
 ```
 
 ## TAP library
@@ -444,6 +445,13 @@ File names mirror pg_partman where the case is the same.
 | `test-mnt-visibility.sql` (30) | what a DBA sees without reading the catalog: views `partitions` and `status`, `show_*`, with the caller's privileges | 1.1.0 |
 | `shell/test-mnt-lock-isolation.sh` (13) | a table that cannot be altered because another session holds a metadata lock is skipped and the others are maintained | 1.1.0 |
 | `shell/test-mnt-single-flight.sh` (15) | maintenance runs one at a time: a second call during a long run logs `skip` and returns | 1.1.0 |
+| `shell/test-crash-maintenance.sh` (29) | `kill -9` of the server during `run_maintenance` (premake `REORGANIZE` of an 80000 row `pmax`, retention `EXCHANGE`, once while a partition `ALTER` runs and once while the `EXCHANGE` waits on a lock): no row lost or twice (count and `CRC32` over table and archives), the next run converges, a second changes nothing | 1.1.0 |
+| `shell/test-crash-resume.sh` (28) | `kill -9` during `partition_data_proc` (copy of a plain table, drain of `pmax`): whole batches only, marker and position kept, the same call resumes to the exact count and checksum | 1.1.0 |
+| `shell/test-crash-cutover.sh` (35) | `kill -9` during `convert_cutover`: while the `RENAME` waits (all or nothing, the same call then succeeds) and after the `RENAME` during the tail (swap whole, `rollback` then the forward call end with every row) | 1.1.0 |
+| `shell/test-crash-export.sh` (21) | `kill -9` during `export_partition` to `file:///` (server held to a tenth of a core so the file is half written): manifest never `verified`, refusal without `overwrite`, `failed` over the partial file, `verified` after the file is removed, same SHA-256 as a plain `INTO OUTFILE` | 1.1.0 |
+| `shell/test-crash-restore.sh` (15) | `kill -9` of MariaDB during the `LOAD DATA` of `restore_partition`: table absent or empty, no `ok` row, a call with `replace` restores every row; skipped on MySQL (the load is the client's, errno 1295) | 1.1.0 |
+
+The `test-crash-*.sh` files start a server of their own (container `<suite container>-crash-<name>`, own volume, 700 MB), kill it with `docker kill -s KILL`, start it again on the same volume and run the same call; the helpers are in `tests/shell/crash-lib.sh`, which is not a test. Each removes its container and volume on exit. They take a few minutes each.
 
 `tests/pending/` holds tests of behavior that is documented but that a DBA may expect to differ; `tests/run.sh` does not run them. At 1.1.0 it has no file: the lacuna it held (a `DATETIME` table has no stored zone, so `run_maintenance` uses `NOW()` of the calling session) is closed by the option `time_zone` and covered by `test-mnt-datetime-time-zone.sql`; the default without the option stays session dependent, documented in [faq.md](faq.md) and asserted by that test.
 

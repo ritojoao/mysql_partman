@@ -239,6 +239,8 @@ Change the primary key to include the partition column in the same operation.
 
 mysql_partman: `dump_partitioned_table_definition`, `partition_data_proc`, howto.
 
+If the server dies during a maintenance run, a copy, the cutover or an export, see [Server crash during an operation](troubleshooting.md#server-crash-during-an-operation).
+
 ## Indexes, pruning and the server's limits
 
 Facts below were observed on the servers the suite runs against (MySQL 8.x and MariaDB 11.4). The test that pins each
