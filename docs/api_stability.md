@@ -86,7 +86,7 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 The column lists of `part_config`, `part_log`, `part_settings`, `part_async_queue`, `part_throttle` and `part_export` are in `tests/test-api-surface.sql` and in the
 reference, [mysql_partman.md](mysql_partman.md).
 
-## Additions in 1.1.0
+## Additions after 1.1.0 (unreleased) and in 1.1.0
 
 Every change in 1.1.0 is an addition, as the rules above allow in a minor release:
 
