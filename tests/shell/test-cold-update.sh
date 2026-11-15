@@ -47,6 +47,7 @@ exists() { q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA 
 routines() { q "SELECT COALESCE(GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME), '') FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export')"; }
 
 # ---- the 1.0.0 install --------------------------------------------------------------------------------------
+q "SET GLOBAL event_scheduler = OFF"
 q "DROP DATABASE IF EXISTS partman"
 out=$(sql < "$OLD" 2>&1) && pass "the 1.0.0 dist installs" || fail "the 1.0.0 dist installs" "$out"
 eq "version 1.0.0" "$(q 'SELECT partman.version()')" "1.0.0"
