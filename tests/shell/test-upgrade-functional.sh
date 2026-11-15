@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional upgrade: from every release fixture (0.2.0 to 1.0.0), create managed tables with the API of
+# Functional upgrade: from every release fixture (0.2.0 to 1.1.0), create managed tables with the API of
 # that version, run maintenance, apply the update scripts and the current dist file, then check that the
 # managed tables still work (config rows, premake, retention, views, part_log).
 # test-upgrade.sh checks the table layouts; this one checks the behaviour.
@@ -49,6 +49,7 @@ FIX7="$ROOT/tests/fixtures/mysql_partman--0.7.0.sql"
 FIX8="$ROOT/tests/fixtures/mysql_partman--0.8.0.sql"
 FIX9="$ROOT/tests/fixtures/mysql_partman--0.9.0.sql"
 FIX10="$ROOT/tests/fixtures/mysql_partman--1.0.0.sql"
+FIX11="$ROOT/tests/fixtures/mysql_partman--1.1.0.sql"
 UPD23="$ROOT/updates/mysql_partman--0.2.0--0.3.0.sql"
 UPD34="$ROOT/updates/mysql_partman--0.3.0--0.4.0.sql"
 UPD45="$ROOT/updates/mysql_partman--0.4.0--0.5.0.sql"
@@ -58,6 +59,7 @@ UPD78="$ROOT/updates/mysql_partman--0.7.0--0.8.0.sql"
 UPD89="$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql"
 UPD910="$ROOT/updates/mysql_partman--0.9.0--1.0.0.sql"
 UPD1011="$ROOT/updates/mysql_partman--1.0.0--1.1.0.sql"
+UPD1112="$ROOT/updates/mysql_partman--1.1.0--1.2.0.sql"
 
 T0="SET timestamp = UNIX_TIMESTAMP('2026-11-10 12:00:00');"
 T1="SET timestamp = UNIX_TIMESTAMP('2026-11-20 12:00:00');"
@@ -85,15 +87,16 @@ run_version() {
   local v="$1" fix upds eu=0 out u n_before ok_before ok_after
   local rows_id rows_epoch rows_uuid cfg_time cfg_id cfg_epoch cfg_uuid
   case "$v" in
-    0.2.0) fix="$FIX2"; upds=("$UPD23" "$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011") ;;
-    0.3.0) fix="$FIX3"; upds=("$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011") ;;
-    0.4.0) fix="$FIX4"; upds=("$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011") ;;
-    0.5.0) fix="$FIX5"; upds=("$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011"); eu=1 ;;
-    0.6.0) fix="$FIX6"; upds=("$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011"); eu=1 ;;
-    0.7.0) fix="$FIX7"; upds=("$UPD78" "$UPD89" "$UPD910" "$UPD1011"); eu=1 ;;
-    0.8.0) fix="$FIX8"; upds=("$UPD89" "$UPD910" "$UPD1011"); eu=1 ;;
-    0.9.0) fix="$FIX9"; upds=("$UPD910" "$UPD1011"); eu=1 ;;
-    1.0.0) fix="$FIX10"; upds=("$UPD1011"); eu=1 ;;
+    0.2.0) fix="$FIX2"; upds=("$UPD23" "$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112") ;;
+    0.3.0) fix="$FIX3"; upds=("$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112") ;;
+    0.4.0) fix="$FIX4"; upds=("$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112") ;;
+    0.5.0) fix="$FIX5"; upds=("$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.6.0) fix="$FIX6"; upds=("$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.7.0) fix="$FIX7"; upds=("$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.8.0) fix="$FIX8"; upds=("$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.9.0) fix="$FIX9"; upds=("$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    1.0.0) fix="$FIX10"; upds=("$UPD1011" "$UPD1112"); eu=1 ;;
+    1.1.0) fix="$FIX11"; upds=("$UPD1112"); eu=1 ;;
   esac
 
   q "DROP DATABASE IF EXISTS partman; DROP DATABASE IF EXISTS tup; CREATE DATABASE tup"
@@ -179,11 +182,11 @@ run_version() {
   eq "$v: no error rows in part_log" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 }
 
-tap_plan 322
+tap_plan 366
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 322; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 366; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -197,6 +200,7 @@ run_version 0.7.0
 run_version 0.8.0
 run_version 0.9.0
 run_version 1.0.0
+run_version 1.1.0
 
 q "DROP DATABASE IF EXISTS tup; DROP DATABASE IF EXISTS partman"
 out=$(sql < "$DIST" 2>&1) && pass "leaves a fresh $VERSION install" || fail "leaves a fresh $VERSION install" "$out"

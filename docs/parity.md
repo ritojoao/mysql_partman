@@ -1,6 +1,6 @@
 # Parity with pg_partman
 
-An item-by-item gap matrix between mysql_partman 1.1.0 and pg_partman, for maintainers deciding what to
+An item-by-item gap matrix between mysql_partman 1.2.0 and pg_partman, for maintainers deciding what to
 build next. User-facing map: [pg_partman_comparison.md](pg_partman_comparison.md). Milestone view:
 [scope.md](scope.md). This page is stricter than scope.md: a row says `done` only when the behaviour is listed in the
 section of [CHANGELOG.md](../CHANGELOG.md) for its release or an earlier one, or exists in `sql/` with a test.

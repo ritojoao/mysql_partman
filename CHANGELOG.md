@@ -2,7 +2,7 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); older sections keep their original layout.
 
-## Unreleased
+## 1.2.0 (2026-11-14)
 
 Additive only (see `docs/api_stability.md`).
 

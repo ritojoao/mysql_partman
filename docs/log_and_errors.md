@@ -2,7 +2,7 @@
 
 What mysql_partman writes to `partman.part_log` and every error it raises to the caller. The tables are
 built from the routines under `sql/procedures/`. For views and alert rules see [monitoring.md](monitoring.md).
-Describes version 1.1.0.
+Describes version 1.2.0.
 
 - [How rows are written](#how-rows-are-written)
 - [part_log actions and statuses](#part_log-actions-and-statuses)

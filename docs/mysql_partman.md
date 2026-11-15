@@ -178,7 +178,7 @@ Options:
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
 | `datetime_string` | none | pattern for the date part of time partition names (*since 0.7.0*); see below |
-| `time_zone` | none | `DATE` and `DATETIME` tables only (*since 1.1.0*): the time zone maintenance and "now" use for this table, whoever calls; see [DATE and DATETIME time zone](#date-and-datetime-time-zone). Refused for `TIMESTAMP` tables (they store the session zone of the call) |
+| `time_zone` | none | `DATE` and `DATETIME` tables only (*since 1.2.0*): the time zone maintenance and "now" use for this table, whoever calls; see [DATE and DATETIME time zone](#date-and-datetime-time-zone). Refused for `TIMESTAMP` tables (they store the session zone of the call) |
 
 `datetime_string` sets the date part of the names of time partitions, as pg_partman's column of the same name does.
 The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
@@ -359,7 +359,7 @@ as the `BINARY(16)` v7 above:
 
 ### DATE and DATETIME time zone
 
-*Since 1.1.0.* The bounds of a `DATE` or `DATETIME` table are plain values with no zone, so by default
+*Since 1.2.0.* The bounds of a `DATE` or `DATETIME` table are plain values with no zone, so by default
 (`part_config.time_zone` NULL) "now" is `NOW()` in the session of whoever runs maintenance. The event scheduler, a cron
 session and a manual call in zones that differ can then lay out different partitions at the same instant.
 The option `time_zone` of `create_partition` pins the zone:

@@ -8,7 +8,7 @@ performance guarantee: the numbers depend on the machine, the server version and
 `tests/bench/bench-maintenance.sh [N]` (default `N = 50`):
 
 1. Starts one `mysql:8.4` container (`mpm-bench-<pid>`, 900 MB memory limit, `innodb_buffer_pool_size=64M`)
-   and installs `dist/mysql_partman--1.1.0.sql`.
+   and installs `dist/mysql_partman--1.2.0.sql`.
 2. Creates `N` empty InnoDB tables `bench.t1` to `bench.tN` with a `DATETIME` control column.
 3. Registers each with `create_parent(..., 'time', '1 day', 1)`, then raises `premake` in `part_config` to 30
    (`MPM_BENCH_PREMAKE`), so the first maintenance run has real work.

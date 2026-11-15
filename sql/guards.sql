@@ -79,6 +79,7 @@ BEGIN
       'partman: part_log has an older layout (index ix_config_run missing); finish updates/mysql_partman--0.8.0--0.9.0.sql';
   END IF;
   -- 0.9.0--1.0.0 changes no table: there is no layout to check for it.
+  -- 1.1.0--1.2.0 changes no table: there is no layout to check for it.
   -- 1.0.0--1.1.0 adds export_target, export_format and export_warm_retention: the routines name them, so the update comes first.
   IF EXISTS (SELECT 1 FROM information_schema.TABLES
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')

@@ -198,8 +198,8 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 0.9.0 is the latest release (see the releases page for the install file of each version). The project is pre-1.0 and has not been used in
-production. The API may still change before 1.0. See [CHANGELOG.md](CHANGELOG.md) and
+Version 1.2.0 is the latest release (see the releases page for the install file of each version). The public API is frozen since 1.0.0 (docs/api_stability.md). The project has not been used in
+production yet. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 
 ## Contributing and security
