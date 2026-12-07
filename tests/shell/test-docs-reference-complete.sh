@@ -154,8 +154,8 @@ report "the sql_mode guard message is in guards.sql, the update script and docs/
 # 10b. docs/mariadb.md states the test file counts that exist: "N files: A in `tests/*.sql` and B in `tests/shell/*.sh`".
 mdb_line="$(tr '\n' ' ' < "$ROOT/docs/mariadb.md" | tr -s ' ' | grep -oE '\(?[0-9]+ files: [0-9]+ in `tests/\*\.sql` and [0-9]+ in `tests/shell/\*\.sh`' | head -n 1)"
 mapfile -t mdb_nums < <(grep -oE '[0-9]+' <<< "${mdb_line//tests\/shell/}" | head -n 3)
-n_sql=$(ls "$MPM_TESTS_DIR"/test-*.sql | wc -l)
-n_sh=$(ls "$MPM_TESTS_DIR"/shell/test-*.sh | wc -l)
+n_sql=$(ls "$MPM_TESTS_DIR"/test-*.sql | wc -l | tr -d ' ')
+n_sh=$(ls "$MPM_TESTS_DIR"/shell/test-*.sh | wc -l | tr -d ' ')
 bad=()
 [[ -n "$mdb_line" ]] || bad+=("(count sentence not found)")
 [[ "${mdb_nums[0]:-}" == "$((n_sql + n_sh))" ]] || bad+=("total ${mdb_nums[0]:-?} != $((n_sql + n_sh))")
