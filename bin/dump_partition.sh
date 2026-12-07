@@ -54,10 +54,11 @@ die() { echo "$PROG: $*" >&2; exit 1; }
 usage_error() { echo "$PROG: $*" >&2; usage >&2; exit 2; }
 
 DEFAULTS="" HOST="" PORT="" USER_NAME="" OUTDIR="." COMPRESS="gzip" DROP=0 DRYRUN=0 VERIFY="" TARGET=""
+# need: take the value of option $opt from --opt=value (has_val) or from the next argument.
+need() { if (( has_val )); then return; fi; [[ $# -ge 2 ]] || usage_error "$opt needs a value"; val="$2"; SHIFT=2; }
 while [[ $# -gt 0 ]]; do
   opt="$1"; val=""
   if [[ "$opt" == --*=* ]]; then val="${opt#*=}"; opt="${opt%%=*}"; has_val=1; else has_val=0; fi
-  need() { if (( has_val )); then return; fi; [[ $# -ge 2 ]] || usage_error "$opt needs a value"; val="$2"; SHIFT=2; }
   SHIFT=1
   case "$opt" in
     --defaults-file) need "$@"; DEFAULTS="$val" ;;

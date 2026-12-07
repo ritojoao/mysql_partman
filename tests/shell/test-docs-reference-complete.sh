@@ -123,7 +123,8 @@ bad=()
 report "the extraction found routines, columns, settings and views" "${bad[@]}"
 
 # 9. docs/testing.md names every test file: by its name, or a family row such as `test-time-epoch-*.sql` with `-milliseconds`.
-TESTING_TEXT="$(tr -d '' < "$ROOT/docs/testing.md")"
+TESTING_TEXT="$(tr -d '
+' < "$ROOT/docs/testing.md")"
 missing=()
 nfiles=0
 for f in "$MPM_TESTS_DIR"/test-*.sql "$MPM_TESTS_DIR"/shell/test-*.sh; do
@@ -139,9 +140,12 @@ report "docs/testing.md names every test file ($nfiles)" "${missing[@]}"
 # 10. The 0.8.0--0.9.0 update script carries the same server version message as sql/guards.sql.
 MSG='requires MySQL 8.0+ or MariaDB 10.11+'
 MSG2='install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES'
+# Unquoted on purpose: each $(...) adds one word (the missing file) or nothing.
+# shellcheck disable=SC2046
 report "the 0.8.0--0.9.0 update script has the server version guard of guards.sql" \
   $(grep -q "$MSG" "$SQL_DIR/guards.sql" || echo "guards.sql") \
   $(grep -q "$MSG" "$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql" || echo "update-script")
+# shellcheck disable=SC2046
 report "the sql_mode guard message is in guards.sql, the update script and docs/log_and_errors.md" \
   $(grep -qF "$MSG2" "$SQL_DIR/guards.sql" || echo "guards.sql") \
   $(grep -qF "$MSG2" "$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql" || echo "update-script") \
@@ -149,7 +153,7 @@ report "the sql_mode guard message is in guards.sql, the update script and docs/
 
 # 10b. docs/mariadb.md states the test file counts that exist: "N files: A in `tests/*.sql` and B in `tests/shell/*.sh`".
 mdb_line="$(tr '\n' ' ' < "$ROOT/docs/mariadb.md" | tr -s ' ' | grep -oE '\(?[0-9]+ files: [0-9]+ in `tests/\*\.sql` and [0-9]+ in `tests/shell/\*\.sh`' | head -n 1)"
-mdb_nums=($(grep -oE '[0-9]+' <<< "${mdb_line//tests\/shell/}" | head -n 3))
+mapfile -t mdb_nums < <(grep -oE '[0-9]+' <<< "${mdb_line//tests\/shell/}" | head -n 3)
 n_sql=$(ls "$MPM_TESTS_DIR"/test-*.sql | wc -l)
 n_sh=$(ls "$MPM_TESTS_DIR"/shell/test-*.sh | wc -l)
 bad=()
@@ -162,7 +166,8 @@ report "docs/mariadb.md states the test file counts ($((n_sql + n_sh)))" "${bad[
 # 11. The parameter names in the CALL partman.x(p_a, p_b) lines of the doc match the IN/OUT/INOUT parameters
 # declared in the CREATE PROCEDURE header of sql/procedures/x.sql, in order. Calls with literals are skipped.
 declared_params() {
-  tr -d '' < "$SQL_DIR/procedures/$1.sql" | grep -vE '^[[:space:]]*--' | awk '
+  tr -d '
+' < "$SQL_DIR/procedures/$1.sql" | grep -vE '^[[:space:]]*--' | awk '
     started == 0 && /CREATE[[:space:]]+(DEFINER[[:space:]]*=[^[:space:]]+[[:space:]]+)?PROCEDURE/ { started = 1; sub(/^.*PROCEDURE[[:space:]]+[`A-Za-z0-9_]+/, "") }
     started == 1 {
       for (i = 1; i <= length($0); i++) {

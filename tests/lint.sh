@@ -53,10 +53,18 @@ for f in "${FILES[@]}"; do
     fail "$f" "$(grep -n -E '^DELIMITER ' "$f" | tail -n 1 | cut -d: -f1)" "file ends inside DELIMITER \$\$"
   fi
 
-  # Rule: no DEFINER
-  while IFS=: read -r n _; do
+  # Rule: no DEFINER clause. Comments and string literals are skipped: maintenance_event_definition builds the
+  # text 'DEFINER = ...' for a statement the user runs by hand, which is not a DEFINER in the installed objects.
+  while read -r n; do
     fail "$f" "$n" "DEFINER is added by build.sh --definer, never written in sql/"
-  done < <(grep -n -i 'DEFINER' "$f" || true)
+  done < <(awk '
+    /^[[:space:]]*--/ { next }
+    {
+      s = $0
+      gsub(/'"'"'([^'"'"']|'"'"''"'"')*'"'"'/, "", s)
+      sub(/--.*$/, "", s)
+      if (toupper(s) ~ /DEFINER/) print NR
+    }' "$f")
 
   # Rule: no SET GLOBAL / SET @@GLOBAL
   while IFS=: read -r n _; do
