@@ -213,7 +213,8 @@ PARTIAL="$FILE.partial"
 trap 'rm -f -- "$PARTIAL"' EXIT
 # --set-gtid-purged is a MySQL option; the MariaDB dump tool rejects it.
 GTIDOPT=(--set-gtid-purged=OFF)
-if "$MYSQLDUMP_BIN" --version 2>/dev/null | grep -qi mariadb; then GTIDOPT=(); fi
+# Read the version first: with pipefail, grep -q in a pipe can fail the pipeline by closing it early (SC2337).
+if grep -qi mariadb <<< "$("$MYSQLDUMP_BIN" --version 2>/dev/null || true)"; then GTIDOPT=(); fi
 "$MYSQLDUMP_BIN" ${DUMPCONN[@]+"${DUMPCONN[@]}"} --single-transaction --skip-extended-insert --no-tablespaces \
     ${GTIDOPT[@]+"${GTIDOPT[@]}"} --skip-triggers --default-character-set=utf8mb4 "$SCHEMA" "$TABLE" \
   | compress_cmd > "$PARTIAL" || die "mysqldump failed; nothing was dropped"
