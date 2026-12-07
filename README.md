@@ -38,8 +38,8 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
   names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
 - **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
   awareness, and an optional least-privilege definer account.
-- **Tested hard.** 237 test files pass on MySQL 8.0, 8.4, 9 and MariaDB 11.8, including a
-  simulated RDS, asynchronous replication and a two-node Group Replication cluster.
+- **Tested hard.** 245 test files (198 SQL, 47 shell) run on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
+  MariaDB 10.11 and 11.4, plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
 - **Open and friendly.** Apache-2.0. Use it, fork it, build a business around it.
 
 ## What it does
@@ -68,7 +68,7 @@ The status of every pg_partman feature is in [docs/parity.md](docs/parity.md).
 ## Try it in two minutes
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
 ```
 
 Then see [Quickstart](#quickstart) below.
@@ -96,7 +96,7 @@ Notes for RDS, Aurora, Cloud SQL and Azure are in [docs/managed_services.md](doc
 The install file is committed in `dist/`:
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
 ```
 
 This creates the `partman` schema. Running it again keeps the tables and the event and replaces the routines and
@@ -175,6 +175,16 @@ See [Scheduling](docs/mysql_partman.md#scheduling) and [docs/replication.md](doc
 | [docs/testing.md](docs/testing.md) | The test suite. |
 | [docs/development.md](docs/development.md) | Development rules and the work plan. |
 | [docs/release.md](docs/release.md) | Release checklist and `bin/release-check.sh`. |
+
+## Alternatives
+
+- [yahoo/mysql_partition_manager](https://github.com/yahoo/mysql_partition_manager): also pure SQL and an event.
+  Its last commit is from 2015, it was tested on MySQL 5.5 and 5.6, and it manages a numeric time column (epoch).
+- [letsencrypt/mariadb-sequential-partition-manager-py](https://github.com/letsencrypt/mariadb-sequential-partition-manager-py):
+  a Python tool for MariaDB tables partitioned by sequential id, run from outside the server.
+
+mysql_partman stays inside the server like the first one, and adds time and id partitions on current MySQL and
+MariaDB, online conversion of live tables, archive and cold tiers, and a log of every statement it runs.
 
 ## Coming from pg_partman
 
