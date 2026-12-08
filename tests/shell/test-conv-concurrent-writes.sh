@@ -123,6 +123,10 @@ setup wc
 start_writer wc
 wait_acked 15 && pass "C writer is running" || fail "C writer is running" "acked: $(acked)"
 wm=$(q "SELECT MAX(id) FROM t.wc_new")
+# The new table hands out the ids the old one already gave. Keep the writer going for 2 s more before the RENAME, so a
+# reused id gets a created_at at least one second later than in the old table: with a fast writer, both could fall in
+# the same second and the tail then hit a real duplicate of (id, created_at) (seen once on mysql:8.0.39).
+sleep 2
 q "RENAME TABLE t.wc TO t.wc_old, t.wc_new TO t.wc" > "$WORK/swap_c.out" 2>&1
 a=$(acked); wait_acked $((a + 5)) >/dev/null
 stop_writer
