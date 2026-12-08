@@ -74,11 +74,9 @@ mysql -u root -p < dist/mysql_partman--1.2.0.sql
 
 Then see [Quickstart](#quickstart) below.
 
-## Need help running it?
+## Contact
 
-The code is free. Design review of your partitioning strategy, migrations of big live tables, retention policies,
-monitoring and support for production use are available as a service. Contact the maintainer through the
-[ritojoao](https://github.com/ritojoao) GitHub profile.
+Questions and bug reports: [GitHub issues](https://github.com/ritojoao/mysql_partman/issues). For anything else, contact the maintainer through the [ritojoao](https://github.com/ritojoao) GitHub profile.
 
 ## Requirements
 
@@ -221,5 +219,4 @@ follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). mysql_partman follows the design of
-[pg_partman](https://github.com/pgpartman/pg_partman) (PostgreSQL License). Commercial support and consulting around
-the project are allowed by the license.
+[pg_partman](https://github.com/pgpartman/pg_partman) (PostgreSQL License).
