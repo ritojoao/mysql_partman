@@ -64,12 +64,18 @@ eq "setup: 83000 rows" "${WANT%%/*}" "83000"
 eq "setup: 80000 of them in pmax" "$(q "SELECT COUNT(*) FROM t.mt PARTITION (pmax)")" "80000"
 BEFORE_PARTS="$(parts t mt)"
 
+# A reader that keeps a transaction open on t.mt holds a metadata lock, so the first ALTER of the run stays in the process
+# list until the server is killed. Without it the ALTER takes about 100 ms (the other ones a few ms) and a poll that costs a
+# docker exec only sometimes lands inside that window, so the test failed now and then on a slow or busy host.
+q "START TRANSACTION; SELECT COUNT(*) FROM t.mt; SELECT SLEEP(100); COMMIT" >/dev/null 2>&1 &
+holder=$!
+crash_sleep_until '[[ "$(q "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '"'"'SELECT SLEEP(100)%'"'"'" 2>/dev/null)" -ge 1 ]]' 100
 q "CALL partman.run_maintenance()" >/dev/null 2>&1 &
 bg=$!
 crash_sleep_until '[[ "$(q "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '"'"'ALTER TABLE%'"'"'" 2>/dev/null)" -ge 1 ]]' 600
 seen=$?
 crash_kill
-wait "$bg" 2>/dev/null
+wait "$bg" "$holder" 2>/dev/null
 eq "an ALTER was running when the server was killed" "$seen" "0"
 crash_restart
 eq "the server is up again" "$(q "SELECT 1")" "1"
