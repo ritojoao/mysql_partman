@@ -107,8 +107,9 @@ trap 'rm -f "$ERRF"' EXIT
 # lag (NULL or not a whole number). The client's error is printed to stderr when the replica cannot be read.
 replica_state() {
   local out
-  if ! out="$(client "$1" -e 'SHOW REPLICA STATUS\G' 2>"$ERRF")"; then
-    if ! out="$(client "$1" -e 'SHOW SLAVE STATUS\G' 2>"$ERRF")"; then
+  # --vertical, not \G: the MySQL 26.10 client refuses \G inside -e ("Unknown command '\G'").
+  if ! out="$(client "$1" --vertical -e 'SHOW REPLICA STATUS' 2>"$ERRF")"; then
+    if ! out="$(client "$1" --vertical -e 'SHOW SLAVE STATUS' 2>"$ERRF")"; then
       echo "$PROG: replica $1: $(tr -d '\r' < "$ERRF")" >&2
       echo unreachable; return 0
     fi

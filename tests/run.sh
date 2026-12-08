@@ -6,6 +6,8 @@
 #   MPM_TESTS="tests/test-time-*.sql" tests/run.sh  # pick SQL files (shell tests then skipped)
 #   MPM_SHELL="tests/shell/test-*.sh" ...         # pick shell tests (default: all, unless MPM_TESTS is set)
 #   MPM_TAG=ops tests/run.sh                      # container mpm-<image>-ops, so two suites can run side by side
+#   MPM_MEMORY=1g tests/run.sh                    # memory limit of the container (default 2g: with 900m, MySQL 8.4
+#                                                 # and later were OOM killed in test-cov-plain-helpers.sql, 8000 partitions)
 # Containers are named mpm-<image>[-<tag>] and removed at the end. See docs/testing.md.
 set -uo pipefail
 
@@ -39,7 +41,7 @@ for image in "${IMAGES[@]}"; do
       ENV_ARGS=(-e MYSQL_ROOT_PASSWORD="$PW"); SRV_ARGS=() ;;
   esac
   echo "== $image ($C) [$FLAVOR]"
-  docker run -d --name "$C" --memory 900m "${ENV_ARGS[@]}" "$image" \
+  docker run -d --name "$C" --memory "${MPM_MEMORY:-2g}" "${ENV_ARGS[@]}" "$image" \
     --innodb-buffer-pool-size=64M --performance-schema=ON ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} >/dev/null || { TOTAL_FAIL=$((TOTAL_FAIL + 1)); continue; }
 
   # The entrypoint runs a socket-only server first; wait for TCP on the real one.

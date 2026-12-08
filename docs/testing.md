@@ -131,6 +131,9 @@ container name as their first argument, so they need no change.
 MPM_TAG=ops MPM_IMAGES="mysql:8.4" tests/run.sh
 ```
 
+`MPM_MEMORY` sets the memory limit of the container (default `2g`). With 900 MB, MySQL 8.4 and later were
+killed by the kernel (OOM) in `test-cov-plain-helpers.sql`, which creates 8000 partitions after the earlier files.
+
 `shell/test-least-privilege.sh` replaces schema `partman` with a build made with `--definer` and
 installs the normal build again when it ends (also on failure); it sets
 `log_bin_trust_function_creators` for its duration and restores it. It overwrites `dist/` with the

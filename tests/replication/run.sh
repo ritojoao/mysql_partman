@@ -155,7 +155,8 @@ fi
 ( TGT="$REP"; q "$RO_SQL" >/dev/null ) || die "cannot set the replica read-only"
 
 # rfield REGEX: one field of SHOW REPLICA STATUS (MySQL names start with Replica_, MariaDB's with Slave_).
-rstatus() { local TGT="$REP"; mysql_client -e 'SHOW REPLICA STATUS\G' 2>&1 || true; }
+# --vertical, not \G: the MySQL 26.10 client refuses \G inside -e ("Unknown command '\G'").
+rstatus() { local TGT="$REP"; mysql_client --vertical -e 'SHOW REPLICA STATUS' 2>&1 || true; }
 rfield() {
   rstatus | awk -v re="$1" '{ k = $1; sub(/:$/, "", k); if (k ~ re) { sub(/^[^:]*: ?/, ""); print; exit } }'
 }
