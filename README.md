@@ -38,8 +38,9 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
   names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
 - **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
   awareness, and an optional least-privilege definer account.
-- **Tested hard.** 245 test files (198 SQL, 47 shell) run on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
+- **Tested hard.** 245 test files (198 SQL, 47 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
   MariaDB 10.11 and 11.4, plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
+  On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
 - **Open and friendly.** Apache-2.0. Use it, fork it, build a business around it.
 
 ## What it does
@@ -73,11 +74,9 @@ mysql -u root -p < dist/mysql_partman--1.2.0.sql
 
 Then see [Quickstart](#quickstart) below.
 
-## Need help running it?
+## Contact
 
-The code is free. Design review of your partitioning strategy, migrations of big live tables, retention policies,
-monitoring and support for production use are available as a service. Contact the maintainer through the
-[ritojoao](https://github.com/ritojoao) GitHub profile.
+Questions and bug reports: [GitHub issues](https://github.com/ritojoao/mysql_partman/issues). For anything else, contact the maintainer through the [ritojoao](https://github.com/ritojoao) GitHub profile.
 
 ## Requirements
 
@@ -208,8 +207,8 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 1.2.0 is the latest release (see the releases page for the install file of each version). The public API is frozen since 1.0.0 (docs/api_stability.md). The project has not been used in
-production yet. See [CHANGELOG.md](CHANGELOG.md) and
+Version 1.2.0 is the latest release (see the [releases page](https://github.com/ritojoao/mysql_partman/releases) for the install file of each version). The public API is frozen since 1.0.0 ([docs/api_stability.md](docs/api_stability.md)).
+The project has not been used in production yet. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 
 ## Contributing and security
@@ -220,5 +219,4 @@ follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). mysql_partman follows the design of
-[pg_partman](https://github.com/pgpartman/pg_partman) (PostgreSQL License). Commercial support and consulting around
-the project are allowed by the license.
+[pg_partman](https://github.com/pgpartman/pg_partman) (PostgreSQL License).

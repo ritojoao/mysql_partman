@@ -1,7 +1,7 @@
 -- 04-retention-and-archive.sql
 -- Retention that keeps the data: expired partitions are EXCHANGEd into plain tables in an archive
 -- schema, and the empty partition is dropped.
--- Needs: mysql_partman installed (dist/mysql_partman--0.9.0.sql).
+-- Needs: mysql_partman installed (dist/mysql_partman--1.2.0.sql).
 -- Run:   mysql < examples/04-retention-and-archive.sql
 -- Creates schemas partman_example_4 and partman_example_4_archive and drops both at the end.
 

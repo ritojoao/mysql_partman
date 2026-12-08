@@ -1,7 +1,8 @@
 # FAQ
 
-Operational questions, with short answers. Each answer ends with a link to the reference section. Answers
-describe version 0.9.0.
+Operational questions, with short answers. Each answer ends with a link to the reference section. Most answers
+were written for 0.9.0. The install and upgrade steps are current for 1.2.0. For later features (cold-tier export,
+the `time_zone` option) see [CHANGELOG.md](../CHANGELOG.md) and [mysql_partman.md](mysql_partman.md).
 
 - [Tables and keys](#tables-and-keys)
 - [Partitions, pmax and the limit](#partitions-pmax-and-the-limit)
@@ -439,7 +440,10 @@ mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
 mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql
 mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < updates/mysql_partman--0.9.0--1.0.0.sql
+mysql -u root -p < updates/mysql_partman--1.0.0--1.1.0.sql
+mysql -u root -p < updates/mysql_partman--1.1.0--1.2.0.sql
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
 ```
 
 ```sql
