@@ -31,7 +31,10 @@ cat > "$TW/bin-both/mysql" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$TW/mysql.log"
 STUB
-sed -i "1s|.*|#!$BASH_BIN|" "$TW/bin-both/duckdb" "$TW/bin-both/mysql"   # env is not on the stub PATH
+# env is not on the stub PATH: point the shebang at bash. Not sed -i, which differs between GNU and BSD (macOS).
+for f in "$TW/bin-both/duckdb" "$TW/bin-both/mysql"; do
+  { echo "#!$BASH_BIN"; tail -n +2 "$f"; } > "$f.tmp" && mv -- "$f.tmp" "$f"
+done
 chmod +x "$TW/bin-both/duckdb" "$TW/bin-both/mysql"
 cp "$TW/bin-both/duckdb" "$TW/bin-duck/duckdb"
 
