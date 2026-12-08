@@ -358,20 +358,24 @@ file stopped with `partman: part_config has an older layout; apply updates/mysql
 SELECT partman.version();
 ```
 
-The failed load changed nothing, so the version is still the old one. The guard looks at `part_config` for four
-columns, in this order, and the first missing one names the script to apply: `maintenance_last_run`
-(`0.2.0--0.3.0`), `partition_method` (`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`),
-`datetime_string` (`0.6.0--0.7.0`).
+The failed load changed nothing, so the version is still the old one. The guard (`sql/guards.sql`) checks the layout
+in this order, and the first missing item names the script to apply. In `part_config`, the columns
+`maintenance_last_run` (`0.2.0--0.3.0`), `partition_method` (`0.4.0--0.5.0`), `partition_data_in_progress`
+(`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`) and `time_decoder` (`0.8.0--0.9.0`). Then the index
+`ix_config_run` on `part_log` (`0.8.0--0.9.0`). Last, the column `export_warm_retention` of `part_config`
+(`1.0.0--1.1.0`).
 
 ```sql
 SHOW COLUMNS FROM partman.part_config WHERE Field IN
-  ('maintenance_last_run', 'partition_method', 'partition_data_in_progress', 'datetime_string');
+  ('maintenance_last_run', 'partition_method', 'partition_data_in_progress', 'datetime_string',
+   'time_decoder', 'export_warm_retention');
+SHOW INDEX FROM partman.part_log WHERE Key_name = 'ix_config_run';
 ```
 
 **Fix.** Run `bin/upgrade.sh -- -h HOST -u USER -p`, which applies every update file from the installed version
 and then the install file. By hand: apply the files in `updates/` in order starting at the one whose `<from>` is
-your installed version, then `dist/mysql_partman--0.9.0.sql`, then check `SELECT partman.version();` again. Do it
-on the primary only. The steps 0.7.0 to 0.8.0 and 0.8.0 to 0.9.0 change no table layout. If the mismatch comes from a
+your installed version, then `dist/mysql_partman--1.2.0.sql`, then check `SELECT partman.version();` again. Do it
+on the primary only. The steps 0.7.0 to 0.8.0, 0.9.0 to 1.0.0 and 1.1.0 to 1.2.0 change no table layout. If the mismatch comes from a
 dist file built with another definer, rebuild with the same `--definer` and load that file.
 
 See [upgrading.md](upgrading.md).

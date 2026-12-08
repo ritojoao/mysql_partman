@@ -209,7 +209,7 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 1.2.0 is the latest release (see the releases page for the install file of each version). The public API is frozen since 1.0.0 ([docs/api_stability.md](docs/api_stability.md)).
+Version 1.2.0 is the latest release (see the [releases page](https://github.com/ritojoao/mysql_partman/releases) for the install file of each version). The public API is frozen since 1.0.0 ([docs/api_stability.md](docs/api_stability.md)).
 The project has not been used in production yet. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 

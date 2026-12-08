@@ -2,7 +2,7 @@
 -- Adopt a table that is already partitioned by RANGE COLUMNS with a pmax partition,
 -- then move rows that sit in pmax into their own partitions with partition_data_proc,
 -- first the default way (REORGANIZE slices), then {"method":"stage"} (no long block).
--- Needs: mysql_partman installed (dist/mysql_partman--0.9.0.sql).
+-- Needs: mysql_partman installed (dist/mysql_partman--1.2.0.sql).
 -- Run:   mysql < examples/03-adopt-existing-table.sql
 -- Creates schema partman_example_3 and drops it at the end.
 

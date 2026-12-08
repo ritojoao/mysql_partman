@@ -1,6 +1,6 @@
 -- 02-id-range.sql
 -- Partitions by id range on a BIGINT column: one partition per 1000 ids.
--- Needs: mysql_partman installed (dist/mysql_partman--0.9.0.sql).
+-- Needs: mysql_partman installed (dist/mysql_partman--1.2.0.sql).
 -- Run:   mysql < examples/02-id-range.sql
 -- Creates schema partman_example_2 and drops it at the end.
 
