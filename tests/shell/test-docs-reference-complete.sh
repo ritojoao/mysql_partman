@@ -123,8 +123,7 @@ bad=()
 report "the extraction found routines, columns, settings and views" "${bad[@]}"
 
 # 9. docs/testing.md names every test file: by its name, or a family row such as `test-time-epoch-*.sql` with `-milliseconds`.
-TESTING_TEXT="$(tr -d '
-' < "$ROOT/docs/testing.md")"
+TESTING_TEXT="$(tr -d '' < "$ROOT/docs/testing.md")"
 missing=()
 nfiles=0
 for f in "$MPM_TESTS_DIR"/test-*.sql "$MPM_TESTS_DIR"/shell/test-*.sh; do
@@ -166,8 +165,7 @@ report "docs/mariadb.md states the test file counts ($((n_sql + n_sh)))" "${bad[
 # 11. The parameter names in the CALL partman.x(p_a, p_b) lines of the doc match the IN/OUT/INOUT parameters
 # declared in the CREATE PROCEDURE header of sql/procedures/x.sql, in order. Calls with literals are skipped.
 declared_params() {
-  tr -d '
-' < "$SQL_DIR/procedures/$1.sql" | grep -vE '^[[:space:]]*--' | awk '
+  tr -d '' < "$SQL_DIR/procedures/$1.sql" | grep -vE '^[[:space:]]*--' | awk '
     started == 0 && /CREATE[[:space:]]+(DEFINER[[:space:]]*=[^[:space:]]+[[:space:]]+)?PROCEDURE/ { started = 1; sub(/^.*PROCEDURE[[:space:]]+[`A-Za-z0-9_]+/, "") }
     started == 1 {
       for (i = 1; i <= length($0); i++) {

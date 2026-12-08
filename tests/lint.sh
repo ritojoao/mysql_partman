@@ -62,6 +62,7 @@ for f in "${FILES[@]}"; do
     {
       s = $0
       gsub(/'"'"'([^'"'"']|'"'"''"'"')*'"'"'/, "", s)
+      gsub(/"([^"]|"")*"/, "", s)
       sub(/--.*$/, "", s)
       if (toupper(s) ~ /DEFINER/) print NR
     }' "$f")
