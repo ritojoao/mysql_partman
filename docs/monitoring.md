@@ -198,7 +198,7 @@ The same query in that format:
 ```yaml
 partman:
   query: |
-    SELECT table_schema, table_name, `partitions`, partitions_left, premade,
+    SELECT table_schema, table_name, `partitions`, partitions_left, premade, premake,
            COALESCE(pmax_rows_estimate, 0) AS pmax_rows_estimate,
            COALESCE(seconds_since_last_run, -1) AS seconds_since_last_run,
            errors_24h, alerts_24h
@@ -209,6 +209,7 @@ partman:
     - partitions:             {usage: "GAUGE", description: "Partitions, pmax included"}
     - partitions_left:        {usage: "GAUGE", description: "Partitions left before 8192"}
     - premade:                {usage: "GAUGE", description: "Partitions after the current one"}
+    - premake:                {usage: "GAUGE", description: "Configured premake"}
     - pmax_rows_estimate:     {usage: "GAUGE", description: "Estimated rows in pmax"}
     - seconds_since_last_run: {usage: "GAUGE", description: "Seconds since last maintenance, -1 for none"}
     - errors_24h:             {usage: "GAUGE", description: "Errors logged in 24 hours"}
