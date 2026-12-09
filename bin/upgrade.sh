@@ -33,8 +33,12 @@ UPDATES="$ROOT/updates"
 while (( $# > 0 )); do
   case "$1" in
     --dry-run) DRY=1; shift ;;
-    --dist) DIST="${2:?--dist needs a file}"; shift 2 ;;
-    --updates) UPDATES="${2:?--updates needs a directory}"; shift 2 ;;
+    --dist)
+      [[ $# -ge 2 ]] || { echo "upgrade.sh: --dist needs a file" >&2; exit 64; }
+      DIST="$2"; shift 2 ;;
+    --updates)
+      [[ $# -ge 2 ]] || { echo "upgrade.sh: --updates needs a directory" >&2; exit 64; }
+      UPDATES="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
     *) echo "upgrade.sh: unknown option: $1" >&2; usage >&2; exit 64 ;;

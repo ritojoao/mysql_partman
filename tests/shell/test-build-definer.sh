@@ -13,7 +13,7 @@ refused() {
   else fail "$1" "exit $rc" "$out"; fi
 }
 
-tap_plan 8
+tap_plan 9
 before=$(cksum < "$ROOT/dist/mysql_partman--$(tr -d '[:space:]' < "$ROOT/VERSION").sql")
 refused "ampersand in the user" 'a&b@h'
 refused "slash in the host" 'u@h/x'
@@ -22,6 +22,10 @@ refused "backslash in the user" 'a\b@h'
 refused "quote in the host" "u@h'x"
 refused "no host" 'owner'
 refused "space" 'a b@h'
+# --definer without its value is a usage error: exit 2 and one line on stderr.
+rc=0; out=$("$ROOT/build.sh" --definer 2>&1) || rc=$?
+if (( rc == 2 )) && [[ "$out" == *"--definer needs user@host"* && "$(wc -l <<< "$out" | tr -d ' ')" == 1 ]]; then pass "--definer without a value exits 2"
+else fail "--definer without a value exits 2" "exit $rc" "$out"; fi
 after=$(cksum < "$ROOT/dist/mysql_partman--$(tr -d '[:space:]' < "$ROOT/VERSION").sql")
 eq "dist/ untouched" "$after" "$before"
 tap_finish

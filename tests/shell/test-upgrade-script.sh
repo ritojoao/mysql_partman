@@ -33,7 +33,17 @@ else
   }
 fi
 
-tap_plan 15
+tap_plan 17
+
+# An option without its value is a usage error (64) with one line on stderr. Needs no server, so it runs on MariaDB too.
+# Called without the "-- client args" tail: with it, the next word would be taken as the value.
+if [[ -n "${MPM_HOST:-}" ]]; then upg_bare() { bash "$ROOT/bin/upgrade.sh" "$@" 2>&1; }
+else upg_bare() { docker exec "$C" bash "$DIR/bin/upgrade.sh" "$@" 2>&1; }; fi
+for opt in --dist --updates; do
+  out=$(upg_bare "$opt") && rc=0 || rc=$?
+  if (( rc == 64 )) && [[ "$out" == *"$opt needs"* && "$(wc -l <<< "$out" | tr -d ' ')" == 1 ]]; then pass "$opt without a value exits 64"
+  else fail "$opt without a value exits 64" "exit $rc" "$out"; fi
+done
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then

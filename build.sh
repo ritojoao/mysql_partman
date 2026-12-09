@@ -7,7 +7,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFINER=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --definer) DEFINER="${2:?--definer needs user@host}"; shift 2 ;;
+    --definer)
+      [[ $# -ge 2 ]] || { echo "build.sh: --definer needs user@host" >&2; exit 2; }
+      DEFINER="$2"; shift 2 ;;
     *) echo "usage: build.sh [--definer 'user@host']" >&2; exit 2 ;;
   esac
 done
