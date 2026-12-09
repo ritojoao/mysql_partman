@@ -112,8 +112,9 @@ Status: done. UUIDv7 stays experimental.
 
 ### M5 — 0.6.0 Data movement
 
-Status: done, tasks 5.1 to 5.5. Left: the `max_lag` option of `partition_data_proc` is not implemented
-(an unknown option is refused; use `sleep`), generated gh-ost / pt-osc / spirit command lines, and the 0.6.0 tag.
+Status: done, tasks 5.1 to 5.5, released in 0.6.0. The generated gh-ost, pt-osc and spirit command lines came in 0.7.0
+(`dry_run` of `create_partition`) and 0.9.0. The `max_lag` pause came in 0.9.0 as an external throttle flag
+(`throttle_set`, `bin/throttle_on_replica_lag.sh`) plus load-aware options; an option named `max_lag` is still refused.
 
 | # | task |
 |---|---|
@@ -125,7 +126,8 @@ Status: done, tasks 5.1 to 5.5. Left: the `max_lag` option of `partition_data_pr
 
 ### M6 — 0.7.0 Sub-partitioning
 
-Status: not started. `create_sub_parent` and the `sub_partition_*` columns do not exist yet.
+Status: done, tasks 6.1 and 6.2, released in 0.7.0. Subpartitions are set with the `sub_partition_*` options of
+`create_partition`; there is no `create_sub_parent`.
 
 | # | task |
 |---|---|
@@ -134,11 +136,9 @@ Status: not started. `create_sub_parent` and the `sub_partition_*` columns do no
 
 ### M7 — 0.8.0 Operations
 
-Status: 7.1, 7.2 and 7.4 are done and already in the 0.6.0 tree (`bin/create_definer.sql`,
-`bin/dump_partition.sh`, `docs/monitoring.md`). Left: 7.3, which is only running the checklist in
-`docs/managed_services.md` on real RDS, Aurora, Cloud SQL and Azure instances (the read-only guard already tests
-`read_only`, `super_read_only`, `innodb_read_only` and a non-PRIMARY Group Replication member); and the 0.8.0 release itself
-(CHANGELOG section, version bump).
+Status: done, tasks 7.1 to 7.4, released in 0.8.0. Left: the checklist in `docs/managed_services.md` on real RDS, Aurora,
+Cloud SQL and Azure instances (the read-only guard already tests `read_only`, `super_read_only`, `innodb_read_only` and a
+non-PRIMARY Group Replication member).
 
 | # | task |
 |---|---|
