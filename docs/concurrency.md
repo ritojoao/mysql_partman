@@ -15,9 +15,13 @@ released when the session ends or on an error *(code)*.
 | `partman.maintenance` | `drop_partition_time`, `drop_partition_id`, `drop_partition` | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual drop holds the lock partman.maintenance; try again later"). |
 | `partman.maintenance` | `create_partition_time`, `create_partition_id` (real run) | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
 | `partman.maintenance` | `undo_partition`, `config_cleanup` | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
+| `partman.maintenance` | `export_partition`, `restore_partition` (real run; a dry run takes no lock), `record_export` | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual operation holds the lock partman.maintenance; try again later"). |
+| `partman.maintenance` | `export_pending` (one lock for the whole run, over every table with an `export_target`) | setting `schema_lock_wait` seconds (60 by default, capped at 3600) | Raises the same error ("a maintenance run or another manual operation holds the lock partman.maintenance; try again later"). |
+| `partman.maintenance` | `convert_cutover` (real run; a dry run takes no lock) | the table's `lock_wait_timeout` | Raises an error ("a maintenance run or another manual call holds the lock partman.maintenance; try again later"). |
 | `partman.async_queue` | `partition_data_async` | 5 s | Raises an error ("could not take the lock of the async queue; try again"). |
 | `partman.async_worker` | `_async_worker` (the async event) | 0 s | Returns silently: one worker tick runs per server at a time. |
 | `partman_data_<id>` (`<id>` is the `part_config.id`) | `partition_data_proc`, `undo_partition_proc`, `undo_partition`, `drop_partition_time`, `drop_partition_id`, `drop_partition`, `partition_gap_fill`, `create_partition_time`, `create_partition_id` (real runs; not the bulk call of `partition_data_proc`) | 0 s | Raises an error ("another partition_data_proc or undo_partition_proc is running for this table"). |
+| `partman_data_<id>` | `convert_cutover` (real run; after `partman.maintenance`) | 0 s | Raises an error ("partition_data_proc is running on this table; wait for it to finish"). |
 | `partman_data_<id>` | `_maintain_one` (every table of `run_maintenance`, `run_maintenance_schema`, `run_maintenance_table`; a dry run only tests `IS_FREE_LOCK`) | 0 s | Skips the table with a `skipped` row in `part_log` ("table skipped: partition_data_proc or undo_partition_proc is running"); the next run picks it up. |
 
 The scheduled run takes the lock for the whole run, over every table. `partition_gap_fill` shares the name, so
@@ -28,6 +32,12 @@ behind a scheduled run, and raise the error above when it lasts longer than the 
 the same table ("another partition_data_proc or undo_partition_proc is running for this table"), and also when one
 of them is unfinished ("partition_data_proc or undo_partition_proc has not finished on this table"). The dry run of
 the drops and of `partition_gap_fill` takes no lock, but it still checks the in-progress flags.
+
+`export_partition`, `restore_partition`, `record_export` and `export_pending` share `partman.maintenance` too, so
+they wait for a scheduled run and raise the error above when it lasts longer than the timeout. They do not take
+`partman_data_<id>`. `convert_cutover` takes both locks, `partman.maintenance` first, so maintenance never works on
+the tables between the two renames. The dry run of `export_partition`, `restore_partition` and `convert_cutover`
+takes no lock.
 
 **Finding the holder.** `SELECT IS_USED_LOCK('partman.maintenance');` returns the connection id of the session
 that holds the lock, or `NULL` when it is free. Look that id up in `SHOW PROCESSLIST` to see whether it is a
