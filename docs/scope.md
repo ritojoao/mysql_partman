@@ -102,7 +102,7 @@ explained in the reference).
 | `maintenance_order` | same | done (0.3.0) |
 | `maintenance_last_run` | same | done (0.3.0) |
 | advisory lock against concurrent runs | `GET_LOCK` | done |
-| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check (0.6.0) | done (0.3.0; Group Replication 0.6.0, no live test yet) |
+| no-op on replicas (`pg_is_in_recovery`) | no-op when `read_only`/`super_read_only`; Group Replication primary check (0.6.0) | done (0.3.0; Group Replication 0.6.0, live test `tests/replication/group.sh`) |
 | per-set error isolation | same | done |
 | `p_analyze`, `run_analyze` | `ALTER TABLE ... ANALYZE PARTITION` on the partition that stopped being current (the one before it, when new partitions were created); `run_analyze` runs `ANALYZE TABLE` | done (0.3.0, `run_analyze` 0.4.0) |
 | `check_default` | `check_default(exact_count)`: rows in `pmax` per table | done (0.4.0) |
@@ -245,7 +245,7 @@ accounting with subpartitions, per-partition `DATA DIRECTORY` (`TABLESPACE` is n
 
 `bin/dump_partition.sh`, `bin/create_definer.sql` with the least-privilege install test, the RDS/Aurora notes in
 `managed_services.md`, exporter query examples in `monitoring.md`, and the `stage` method of the pmax drain. The
-Group Replication primary check is done (0.6.0) but has no live test. Open: the managed-services checklist run on
+Group Replication primary check is done (0.6.0) and covered by `tests/replication/group.sh` (two nodes, run by the `group-replication` CI job, not by `tests/run.sh`). Open: the managed-services checklist run on
 real instances. A transportable-tablespace export helper is not built and is not tracked in
 [parity.md](parity.md).
 
@@ -268,7 +268,7 @@ Not done: reading cold data back through a routine (the doc shows `LOAD DATA`), 
 
 ## Open decisions
 
-- License (before the repository goes public).
+- License: decided, Apache-2.0 (see `LICENSE`).
 - UUIDv7 support depends on how reliably binary boundaries round-trip through
   `information_schema.PARTITIONS`; it stays experimental. `create_partition` reads the bounds back and refuses
   with a clear error when they do not match; it passes the suite on 8.0.39, 8.4 and the latest image.
