@@ -178,6 +178,7 @@ Options:
 | `sub_partition_method`, `sub_partition_expr`, `sub_partitions` | none | subpartitions (*since 0.7.0*); see [Subpartitions](#subpartitions) |
 | `partition_data_directory` | none | `DATA DIRECTORY` of new partitions (*since 0.7.0*); see [Data directory](#data-directory) |
 | `datetime_string` | none | pattern for the date part of time partition names (*since 0.7.0*); see below |
+| `time_zone` | none | `DATE` and `DATETIME` tables only (*since 1.2.0*): the time zone maintenance and "now" use for this table, whoever calls; see [DATE and DATETIME time zone](#date-and-datetime-time-zone). Refused for `TIMESTAMP` tables (they store the session zone of the call) |
 
 `datetime_string` sets the date part of the names of time partitions, as pg_partman's column of the same name does.
 The name is `p` plus `DATE_FORMAT(lower bound, datetime_string)`.
@@ -355,6 +356,30 @@ as the `BINARY(16)` v7 above:
   `uuid v7 on a text column needs a case-insensitive collation`. Rows are checked the same way: character 15 of the
   smallest value must be `7`.
 - Bounds have a precision of 1 second, which is fine because the smallest interval is one second.
+
+### DATE and DATETIME time zone
+
+*Since 1.2.0.* The bounds of a `DATE` or `DATETIME` table are plain values with no zone, so by default
+(`part_config.time_zone` NULL) "now" is `NOW()` in the session of whoever runs maintenance. The event scheduler, a cron
+session and a manual call in zones that differ can then lay out different partitions at the same instant.
+The option `time_zone` of `create_partition` pins the zone:
+
+```sql
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"time_zone": "+00:00", "premake": 4}');
+```
+
+- The value is a string of 1 to 64 characters: a fixed offset (`'+00:00'`), `'SYSTEM'` or a named zone
+  (`'UTC'`, `'America/Sao_Paulo'`: these need the time zone tables). The server must accept it: an unknown zone is refused with
+  `partman: unknown time_zone ...` and nothing is created. The session zone is left as it was.
+- It is saved in `part_config.time_zone`. The initial partitions are computed with "now" in that zone, and
+  `run_maintenance`, `run_maintenance_table`, `create_partition_time`, `drop_partition_time`, `partition_gap_fill` and the
+  `show_*` procedures switch the session to it for that table and back, as for `TIMESTAMP` tables below.
+  `part_log.logged_at` and `maintenance_last_run` stay in the caller's zone.
+- The bounds stay plain local values of that zone: no conversion, `RANGE COLUMNS` and pruning are unchanged.
+- Without the option nothing changes: NULL keeps following the session of each call (documented behaviour).
+- Refused for a `TIMESTAMP` column (its zone is the session zone of the call, always stored) and for epoch, UUID and text
+  columns. `dump_partitioned_table_definition` writes the option when it is set.
+- Changing `part_config.time_zone` later does not move existing bounds; do it only with a rebuild.
 
 ### TIMESTAMP columns and time zones
 
@@ -585,6 +610,8 @@ seconds holds a metadata lock on it (needs `performance_schema`; any failure of 
 and the table is maintained). At the end it deletes `part_log` rows older than `log_retention_days`
 (at most 10000 per run; `0` keeps everything), but not in a dry run, and not for `run_maintenance_table`.
 
+*Since 1.1.0.* When the name of a `time` partition differs from the name its lower bound gives (a hand made `REORGANIZE PARTITION`, for example), the run logs one `maintenance` row with status `alert` and the message `partition name does not match its bound: <names>` (at most 400 characters of names). Nothing is renamed. The first partition has no known lower bound and is not checked, and a dry run does not report it.
+
 ANALYZE returns a result set. Events discard it, but a client that calls maintenance must
 accept multiple results (`CLIENT_MULTI_RESULTS`, on by default in the `mysql` client), or
 MySQL raises error 1312.
@@ -681,7 +708,7 @@ per-schema events. Overlapping runs are harmless: a run that finds the lock `par
 ### What a run does
 
 For each table: verify the layout, check for blocking long transactions, check
-`pmax`, premake, retention, analyze. See [architecture.md](architecture.md#maintenance-algorithm).
+`pmax`, premake, retention, the cold tier (only with `export_target`, see [Cold tier](#cold-tier)), analyze. See [architecture.md](architecture.md#maintenance-algorithm).
 
 ### Retention
 
@@ -922,6 +949,7 @@ it.
 | `max_threads_running` | NULL (off) | positive integer (*since 0.9.0*). Before each batch the server status `Threads_running` is read (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB); while it is greater than the value the run sleeps 1 second and reads it again. A value that cannot be read counts as not exceeded |
 | `max_history_length` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the InnoDB history list length (`information_schema.INNODB_METRICS`, `trx_rseg_history_len`). A value that cannot be read (no row) counts as not exceeded |
 | `max_applier_queue` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the Group Replication applier queue: the largest `COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE` in `performance_schema.replication_group_member_stats`, visible from the primary. MySQL only: on MariaDB the value is not read, and on a MySQL server without Group Replication the table is empty; both count as not exceeded |
+| `dry_run` | false | *since 1.1.0*. `true` returns the plan in `partman_result` (rows `action`, `statement`, `message`: what would move, in how many batches, the staging table and the REORGANIZE for a pmax drain) and logs one `partition_data` row with status `dry_run`. It moves nothing, creates nothing and sets no marker |
 | `max_wait` | 60 | seconds, 0 to 86400 (*since 0.9.0*): the longest one pause may last. When the load is still over a limit after that long, the run stops before it moves the batch, keeps its position and logs `paused: <status> <value> > <limit> for <n> s, run stopped` (`partition_data`, `ok`), for example `paused: Threads_running 12 > 5 for 60 s, run stopped` `paused: history list length 900 > 500 for 60 s, run stopped` or `paused: applier queue 900 > 500 for 60 s, run stopped`; call again to resume. `0` stops at once, without sleeping. The external throttle flag (see `throttle_set`) is read before every batch whatever limits are given and pauses the run the same way, logging `paused: throttled: <reason> for <n> s, run stopped`, so `max_wait` is valid without a limit, and without it the 60 seconds apply to the flag too |
 
 The stage method (*since 0.8.0*, opt-in) has two phases. In phase `out` each batch
@@ -957,6 +985,8 @@ run for another source, or in the other mode, is refused until the first one is
 finished. Scheduled maintenance skips the table meanwhile (log action
 `maintenance`, status `skipped`), and `undo_partition`, `undo_partition_proc` are
 refused. Only one run per table at a time (`GET_LOCK`).
+
+*Since 1.1.0*, `partition_data_proc` called again over a source it already finished is idempotent: when the target already holds the first row of the source (in paging order) and the source keeps its rows, the call skips the keys the target holds and copies only the rows that are new, so there is no duplicate-key error and no stuck marker. With `delete_source`, or a target that lacks the first row, a duplicate key is still an error.
 
 Log action `partition_data`: `started`, one row per batch or slice, `resumed after
 N rows`, `stopped after N batches`, `paused: ..., run stopped` (see `max_wait`), `done: N rows` or `done: pmax is empty` (with
@@ -1061,6 +1091,120 @@ Three supported paths, all in [migrate_to_partman.md](migrate_to_partman.md):
 3. Online with gh-ost, pt-online-schema-change or spirit, using the clause from
    `dump_partitioned_table_definition`, then `create_parent` to adopt the result.
 
+### convert_verify
+
+*Since 1.1.0.*
+
+```sql
+CALL partman.convert_verify(p_source, p_new, p_options);
+```
+
+Compares a plain table that is being converted (`p_source`, the one that becomes `<t>_old`) with the managed, partitioned table that is filled from it (`p_new`): the row count and a row checksum (`SUM` of the `CRC32` of the columns over each side). It only reads: no table and no `part_config` row changes. One `part_log` row, action `convert_verify`, status `ok` or `error`.
+
+| option | default | meaning |
+|---|---|---|
+| `checksum` | true | also compare the checksum; false compares the counts only |
+| `checksum_columns` | the first 16 columns of `p_source` | JSON array of 1 to 64 column names to checksum |
+| `where` | NULL | a condition applied to both tables, up to 2000 characters, for example `"created_at < '2026-11-14'"` to compare only the part copied up to D-1 while the source still takes writes |
+| `strict` | true | raise `partman: verification failed: ...` when the two sides differ; false only returns the result |
+
+Result set and `partman.partman_result`, one row: `rows_source`, `rows_new`, `checksum_source`, `checksum_new` (NULL without checksum), `ok` (1 or 0), `message`. Refused: the same table twice, a `p_new` that is not managed, a missing table, tables whose columns differ.
+
+### convert_cutover
+
+*Since 1.1.0.*
+
+```sql
+CALL partman.convert_cutover(p_table, p_new, p_options);
+```
+
+Day D of converting a large plain table into a partitioned one. `p_table` is the plain table that takes the traffic; `p_new` (`<t>_new`, managed, partitioned, filled up to D-1 by `partition_data_proc`) replaces it. In one call: validate, raise the `AUTO_INCREMENT` of `p_new`, swap the names with one atomic `RENAME TABLE` (`p_table TO <t>_old, p_new TO p_table`; no `LOCK TABLES`, so it runs on MySQL and MariaDB alike), copy the tail (the rows of `<t>_old` that `p_new` lacks; idempotent), verify with the checks of `convert_verify` (strict, over the rows up to the highest key of `<t>_old`) and move the `part_config` row of `p_new` to the final name. Every step is in `part_log`, action `convert_cutover`.
+
+Refused before anything changes (`partman: ...`): `p_new` not managed or not partitioned; a `partition_data_proc` or undo not finished; `p_table` already partitioned; a foreign key on or to `p_table`; different columns; no primary key; an `<t>_old` that exists or whose name is longer than 64 characters; tables in two schemas. A call after the conversion is done says `already converted`.
+
+| option | default | meaning |
+|---|---|---|
+| `dry_run` | false | validate, then return the plan and the statements without running them; takes no lock |
+| `pre_verify` | true | before the swap, compare `p_table` and `p_new` below the watermark (the highest key already in `p_new`) and stop when they differ; false skips it, for tables so large that `convert_verify` ran beforehand |
+| `auto_increment_margin` | 1000 | the counter of `p_new` goes to at least `max(id of p_table) + margin`, and at least the counter of `p_table`, before the `RENAME`; 0 to 1000000000000 |
+| `batch_size` | 10000 | rows per tail batch, 1 to 1000000 |
+| `lock_wait_timeout` | the table's `lock_wait_timeout` | seconds for the `ALTER` and the `RENAME`, 1 to 3600. A transaction that holds a metadata lock on `p_table` makes the `RENAME` wait; after that time (and `lock_retries` tries, `lock_retry_sleep` apart) the call stops with both names and all data as they were |
+| `old_name` | `<t>_old` | name for the old table, 1 to 64 characters, different from both table names |
+| `rollback` | false | undo a conversion: the partitioned table and the old table swap back in one `RENAME`, the rows written to the partitioned table meanwhile are copied to the plain one, and the `part_config` row is named `p_new` again. Call it with the same two names: `convert_cutover('s.t', 's.t_new', '{"rollback": true}')` |
+| `copy_back` | true | rollback only: copy the rows written meanwhile |
+
+After the `RENAME`, a failure (the tail, the verification) leaves the names swapped and says so; the rollback call restores them. A failure before the `RENAME` changes no name. The call takes `GET_LOCK('partman.maintenance')`, so scheduled maintenance never works on the tables in between, and `GET_LOCK('partman_data_<id>')`, so no `partition_data_proc` runs; a dry run takes neither. Result set and `partman.partman_result`, one row per step: `step`, `action`, `statement`, `message`. Walk-through: [migrate_to_partman.md](migrate_to_partman.md).
+
+## Cold tier
+
+*Since 1.1.0.* Hot is the partition of the managed table, warm is the archive table that retention keeps (`retention_keep_table = 1`), cold is a file or an object written by the routines below. Guide with examples: [tiered_storage.md](tiered_storage.md); reasoning: [design_tiered_storage.md](design_tiered_storage.md). Set `part_config.export_target` (and optionally `export_format`, `export_warm_retention`) and `run_maintenance` exports the archive tables after retention and drops the verified ones once they are older than `export_warm_retention`. Nothing is dropped before the manifest row ([part_export](#part_export)) is `verified` with equal row counts.
+
+### export_partition
+
+```sql
+CALL partman.export_partition(p_table, p_partition, p_options);
+```
+
+Exports one partition. The source is its archive table when it exists, else the live partition. On Aurora MySQL the target is `s3-<region>://bucket/prefix` and the statement is `SELECT ... INTO OUTFILE S3` (object `<prefix>_<partition>`; `FORMAT CSV HEADER` or `FORMAT TEXT`). On MySQL and MariaDB the target is `file:///dir/prefix` and the statement is `SELECT ... INTO OUTFILE` (file `/dir/prefix_<partition>.csv` or `.txt`, inside `secure_file_priv`); a `file:///` export has no header line. It counts the rows first, compares the count with `ROW_COUNT()` of the export and writes the manifest: equal is `verified`, otherwise (or on a server error such as a missing privilege) `failed` with the error. It never drops anything and takes `GET_LOCK('partman.maintenance')` (not on a dry run).
+
+| option | default | meaning |
+|---|---|---|
+| `target` | `part_config.export_target` | where to write; `s3-<region>://...` or `file:///...`, up to 512 characters |
+| `format` | `part_config.export_format` | `csv` or `text` |
+| `dry_run` | false | return the statement, write nothing, leave the manifest alone |
+| `overwrite` | false | replace the manifest row of this partition and format (on S3 also `OVERWRITE ON`); without it an existing row is refused. On `file:///` the server itself refuses to write over an existing file, which is a `failed` row |
+
+A failed export is not an error of the call: read `part_export` or the result. Result set and `partman.partman_result`, one row: `action`, `statement`, `message` (`verified`, the error text, or NULL on a dry run). Log action `export`.
+
+### export_pending
+
+```sql
+CALL partman.export_pending(p_table);
+```
+
+Exports every archive table that has no `verified` manifest row yet, for one managed table or, with NULL, for every managed table with `export_target` set, using that table's `export_target` and `export_format`. It looks at archive tables only: exporting a live partition is an explicit `export_partition`. A manifest row of an earlier failed try is replaced. A failed export is logged and does not stop the next ones. Holds `GET_LOCK('partman.maintenance')` for the run (waits `schema_lock_wait` seconds, then raises). Result set and `partman.partman_result`, one row per export: `action`, `statement`, `message`.
+
+### record_export
+
+```sql
+CALL partman.record_export(p_table, p_partition, p_options);
+```
+
+Registers an export made outside the server (`bin/export_parquet.sh`): it writes the manifest row of the partition and format and exports nothing. The `rows` the client reports are compared with `COUNT(*)` of the source (the archive table when it exists, else the live partition): equal is `verified`, otherwise `failed` with the difference. A row of the same partition and format is replaced.
+
+| option | default | meaning |
+|---|---|---|
+| `rows` | required | rows the client wrote, an integer of 0 or more |
+| `target` | `part_config.export_target` | where the client wrote them |
+| `format` | `part_config.export_format` | 1 to 8 lower case letters or digits, for example `parquet` |
+
+Result set and `partman.partman_result`, one row: `action`, `statement` (NULL), `message` (`verified` or the reason).
+
+### restore_partition
+
+```sql
+CALL partman.restore_partition(p_table, p_partition, p_options);
+```
+
+Brings a cold partition back as a warm one. It reads the `verified` manifest row of the partition (format `csv` or `text`), creates the archive table `<table>_<partition>` (the name retention uses) like the managed table without partitioning, in `restore_schema`, else `retention_schema`, else the schema of the managed table, loads the files and compares `COUNT(*)` with `rows_exported`. The statement is `LOAD DATA FROM S3 PREFIX '<uri>.part_'` for an `s3-<region>://` URI (with `IGNORE 1 LINES` for csv; never run against Aurora, only `dry_run` is tested) and `LOAD DATA INFILE '<file>'` for `file:///`, with `CHARACTER SET utf8mb4`. A Parquet export is refused: the server cannot read it. It does not change the managed table or `part_export`, and takes `GET_LOCK('partman.maintenance')` (not on a dry run).
+
+MariaDB loads inside the call. MySQL refuses `LOAD DATA` inside a routine (error 1295): the call leaves the empty table and returns the statement with the message `pending: run the statement with the client, then call restore_partition with {"verify": true}` (log status `skip`); the client runs the statement and calls again with `{"verify": true}`, which counts the table and finishes. The code takes this path on any error 1295 at the load.
+
+| option | default | meaning |
+|---|---|---|
+| `target` | `target_uri` of the manifest row | where the files are; `s3-<region>://...` or `file:///...`, up to 512 characters |
+| `restore_schema` | `part_config.retention_schema`, else the managed table's schema | schema of the new table, up to 64 characters; it must exist |
+| `replace` | false | replace an existing archive table: it is renamed `<name>_mpmold`, dropped when the count is right, put back on a failure. Without it an existing table is refused |
+| `allow_live` | false | restore although the partition still exists in the managed table |
+| `dry_run` | false | return the statement, create nothing, no lock |
+| `verify` | false | second step after `pending`; cannot be combined with `dry_run`; skips the creation and the load |
+
+When the count differs from the manifest, or the server refuses the load, the table created by the call is dropped, a replaced table is put back and the call fails (`restore row count differs`, `restore failed errno <n>`); nothing partial stays. Result set and `partman.partman_result`, one row: `action` (`restore`), `statement` and `message` (`restored: <n> rows`, the `pending: ...` text, or NULL on a dry run). Log action `restore`, statuses `ok`, `dry_run`, `skip` and `error`. Guide: [tiered_storage.md](tiered_storage.md#restore).
+
+### Warm drop in maintenance
+
+After the export, `run_maintenance` drops an archive table (log action `export_drop`) only when its manifest row is `verified` with `rows_table = rows_exported`, `finished_at` is older than `export_warm_retention`, the table still exists and its `COUNT(*)` still equals the manifest. Otherwise the table stays and an `export_drop` `alert` is logged. A bad `export_warm_retention` (not `'<n> <unit>'`, or n below 1) is an `alert` and drops nothing. A failure in the export or the drop is logged and does not stop the other tables. `run_maintenance_table` with `p_dry_run` logs what would be exported and dropped.
+
 ## Destruction
 
 ### undo_partition
@@ -1104,7 +1248,7 @@ partitioning.
 | `max_threads_running`, `max_history_length`, `max_applier_queue`, `max_wait` | as in `partition_data_proc` | *since 0.9.0*. The load is read before each batch; a pause longer than `max_wait` stops the run before the batch, as `batches` does, keeps `undo_in_progress` and logs `paused: ...` (`undo`, `ok`); call again to resume. The external throttle flag (see `throttle_set`) also pauses the run; `max_wait` is valid without a limit |
 
 `undo_in_progress` stays 1 until the run finishes, also after an error or a stop by
-`batches`; run it again to resume. Maintenance skips the table meanwhile. Stop the
+`batches`; run it again to resume. With `"dry_run": true` (*since 1.1.0*) the call returns the plan in `partman_result`, moves nothing, marks nothing and logs one `undo` row with status `dry_run`. Maintenance skips the table meanwhile. Stop the
 writers first: a row that arrives after its partition was emptied makes the final
 check stop with `rows arrived while moving` and the table is kept. The data of
 the target is not checked: rows already there with the same key fail the batch.
@@ -1201,7 +1345,7 @@ One row per managed table.
 | `offset_id` | BIGINT | 0 | 0.3.0 | |
 | `date_trunc_interval` | VARCHAR(16) | NULL | 0.3.0 | |
 | `has_pmax` | TINYINT(1) | 1 | 0.5.0 | 1: the last partition is `pmax VALUES LESS THAN (MAXVALUE)`; 0: no catch-all, grown with `ADD PARTITION` (option `"pmax": false`, always 0 for `list_columns`) |
-| `time_zone` | VARCHAR(64) | NULL | 0.5.0 | `TIMESTAMP` tables: the session time zone the bounds were computed in; NULL for the other tables |
+| `time_zone` | VARCHAR(64) | NULL | 0.5.0 | `TIMESTAMP` tables: the session time zone the bounds were computed in; `DATE` and `DATETIME` tables: the option `time_zone` (1.1.0), NULL when not given; NULL for the other tables |
 | `premake` | INT UNSIGNED | 4 | 0.1.0 | |
 | `infinite_time_partitions` | TINYINT(1) | 1 | 0.3.0 | |
 | `max_partitions_per_run` | INT UNSIGNED | 100 | 0.1.0 | |
@@ -1227,6 +1371,9 @@ One row per managed table.
 | `partition_data_in_progress` | TINYINT(1) | 0 | 0.6.0 | |
 | `partition_data_position` | JSON | NULL | 0.6.0 | `partition_data_proc`: source or staging table and last copied key, for resume |
 | `created_at` | DATETIME | now | 0.1.0 | |
+| `export_target` | VARCHAR(512) | NULL | 1.1.0 | cold tier: `s3-<region>://bucket/prefix` (Aurora MySQL) or `file:///dir/prefix`; NULL = no cold tier. See [Cold tier](#cold-tier) |
+| `export_format` | VARCHAR(8) | `csv` | 1.1.0 | `csv` or `text` for the server-side export |
+| `export_warm_retention` | VARCHAR(32) | NULL | 1.1.0 | `'<n> <unit>'` with n of 1 or more: how long an archive table stays after its export is verified; NULL = until you drop it |
 
 Columns are meant to be edited with plain `UPDATE`. Changing `partition_interval`
 applies to partitions created from then on. Do not change `control_column`,
@@ -1258,10 +1405,30 @@ applies to partitions created from then on. Do not change `control_column`,
 | `id`, `logged_at` | |
 | `run_id` | groups the rows of one call (0.3.0) |
 | `config_id`, `table_schema`, `table_name` | NULL for run-level rows |
-| `action` | `create_parent`, `create_partition`, `premake`, `retention`, `check_pmax`, `maintenance`, `analyze`, `gap_fill`, `config_cleanup`, `partition_data`, `undo` |
+| `action` | `create_parent`, `create_partition`, `premake`, `retention`, `check_pmax`, `maintenance`, `analyze`, `gap_fill`, `config_cleanup`, `partition_data`, `undo`, `export`, `export_drop` (1.1.0), `convert_verify`, `convert_cutover` (1.1.0) |
 | `status` | `ok`, `dry_run`, `retry`, `error`, `alert`, `skip`, `skipped` |
 | `statement` | SQL run or planned |
 | `message` | error text, counts, reason |
+
+### part_export
+
+*Since 1.1.0.* The manifest of the [cold tier](#cold-tier): one row per exported partition and format (unique key `parent_schema, parent_table, partition_name, format`). Rows are kept until you delete them.
+
+| column | meaning |
+|---|---|
+| `id` | `BIGINT UNSIGNED`, auto increment |
+| `parent_schema`, `parent_table` | the managed table |
+| `partition_name` | the partition that was exported |
+| `archive_schema`, `archive_table` | the archive table that was read; NULL when the export read the live partition |
+| `target_uri` | object prefix or file path written |
+| `format` | `csv`, `text`, or the format a client script reported (`parquet`) |
+| `rows_table` | `COUNT(*)` of the source before the export |
+| `rows_exported` | rows the export reported (`ROW_COUNT()` or the script) |
+| `status` | `exported` (started, not yet checked), `verified` (the two counts are equal), `failed` |
+| `error` | the server error or the difference, when failed |
+| `started_at`, `finished_at` | |
+
+Index `ix_status` is on `(parent_schema, parent_table, status, finished_at)`.
 
 ### part_async_queue
 
@@ -1332,6 +1499,7 @@ One row per managed table, made for monitoring and exporters:
 | `last_status` | worst status logged for the table in its latest maintenance run, ranked `ok`, `dry_run`, `skip`, `skipped`, `retry`, `alert`, `error`; NULL when nothing was logged |
 | `errors_24h`, `alerts_24h` | `part_log` rows with that status in the last 24 hours, manual calls included |
 | `partitions_left` | distance to the 8192 limit |
+| `event_scheduler` | *since 1.1.0*, last column. `@@GLOBAL.event_scheduler` of the server: `ON`, `OFF` or `DISABLED`. The maintenance event needs `ON`; on RDS and Aurora it is `OFF` by default, so run `run_maintenance` from outside |
 
 Nothing is scanned; the figures are estimates or counts of the moment you read.
 

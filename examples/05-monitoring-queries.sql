@@ -1,6 +1,6 @@
 -- 05-monitoring-queries.sql
 -- The views and the log: what to look at after maintenance runs.
--- Needs: mysql_partman installed (dist/mysql_partman--0.9.0.sql).
+-- Needs: mysql_partman installed (dist/mysql_partman--1.2.0.sql).
 -- Run:   mysql < examples/05-monitoring-queries.sql
 -- Creates schema partman_example_5 and drops it at the end.
 

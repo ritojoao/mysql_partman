@@ -2,25 +2,21 @@
 
 ## Status
 
-MariaDB 10.11 and 11.4 are supported and tested in CI with the same test suite as MySQL. The support is experimental
-until 1.0.0: expect gaps on MariaDB that MySQL does not have (see "Known differences").
+MariaDB 10.11 and 11.4 are supported and tested in CI with the same test suite as MySQL. Expect a few differences from MySQL (see "Known differences").
 
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- every test file runs (175 files: 148 in `tests/*.sql` and 27 in `tests/shell/*.sh`) and 0 assertions fail. The same
+- every test file runs (245 files: 198 in `tests/*.sql` and 47 in `tests/shell/*.sh`) and 0 assertions fail. The same
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
-
-Measured locally on `mariadb:11.8` (2026-11-12, Docker): all 148 SQL files and all 27 shell files pass. The lock-timing tests
-`test-concurrent-data.sh` and `test-long-trx.sh` can fail under the load of a full run and pass when run alone.
 
 In `.github/workflows/test.yml` the MariaDB images are in the same matrix as the MySQL images: a failure on any of
 them fails the build.
 
 ## Install
 
-There is one install file for both servers: `dist/mysql_partman--0.9.0.sql`. There is no MariaDB variant; the few
+There is one install file for both servers: `dist/mysql_partman--1.2.0.sql`. There is no MariaDB variant; the few
 differences are handled by runtime branches (see "How the code branches"). Install it with the `mariadb` client the
 same way as with `mysql`.
 
@@ -118,9 +114,9 @@ The install refuses to run on an unsupported server: `_guard()` in `sql/guards.s
 with `partman: requires MySQL 8.0+ or MariaDB 10.11+` on MariaDB below 10.11 and on MySQL below 8.0. It cannot call
 `_server_version()`, which does not exist yet on a fresh install.
 
-The version check is a lower bound only. A newer server (MariaDB 11.8 or 12.x, MySQL 9) installs without a warning
-and is not tested. The tested versions are those in the CI matrix of `.github/workflows/test.yml`: MariaDB 10.11 and
-11.4; MySQL 8.0.39, 8.4 and latest.
+The version check is a lower bound only. A newer server installs without a warning. Only the versions in the CI matrix of
+`.github/workflows/test.yml` are tested: MariaDB 10.11 and 11.4; MySQL 8.0.39, 8.4 and `latest`
+(a floating tag; it pulled 26.10.0 on 2026-12-08).
 
 The guard also refuses a session whose `sql_mode` contains `ORACLE` (MariaDB; it changes the `CREATE PROCEDURE`
 grammar) or `NO_BACKSLASH_ESCAPES` (it changes string literals such as `'\\1'`), with `partman: install needs a

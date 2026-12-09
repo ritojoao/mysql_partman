@@ -1,6 +1,6 @@
 # Usage guide
 
-The long-form walkthrough that used to be the README: install notes, every `create_partition` option, layouts, maintenance, retention, settings, monitoring, data movement and manual procedures. The reference for each object is [mysql_partman.md](mysql_partman.md). Version 0.9.0 is unreleased; 0.8.0 is the last release, and the project has not been used in production yet.
+The long-form walkthrough that used to be the README: install notes, every `create_partition` option, layouts, maintenance, retention, settings, monitoring, data movement and manual procedures. The reference for each object is [mysql_partman.md](mysql_partman.md). Version 1.2.0 is the latest release.
 
 ## Why
 
@@ -11,7 +11,7 @@ The closest project, yahoo/mysql_partition_manager, was archived in 2020.
 ## Install
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
 ```
 
 The install file is `dist/mysql_partman--X.Y.Z.sql` in a clone, or attached to each GitHub release on its own; the release also carries `mysql_partman-X.Y.Z.tar.gz` (dist file, `updates/`, `bin/`, `docs/`) and `SHA256SUMS` to verify them with `sha256sum -c SHA256SUMS` (see [upgrading.md](upgrading.md)).

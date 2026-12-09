@@ -63,7 +63,7 @@ DELIMITER $$
 -- on the source (on the table itself for method stage), without binary, blob, float, double, bit, json, enum,
 -- set or geometry columns in it.
 CREATE PROCEDURE partition_data_proc(IN p_table VARCHAR(261), IN p_source_table VARCHAR(261), IN p_options JSON)
-BEGIN
+pdp: BEGIN
   DECLARE v_id INT UNSIGNED;
   DECLARE v_schema, v_table, v_col, v_src_schema, v_src_table VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
@@ -108,6 +108,9 @@ BEGIN
   DECLARE v_ig_arr JSON;
   DECLARE v_ig_i INT;
   DECLARE v_errno INT;
+  DECLARE v_dry, v_skip BOOL DEFAULT FALSE;
+  DECLARE v_wh_run TEXT;
+  DECLARE v_pmax_rows BIGINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_errmsg = MESSAGE_TEXT;
@@ -123,6 +126,13 @@ BEGIN
       DO RELEASE_LOCK(v_lock);
     END IF;
     IF v_started THEN
+      -- A run that fails before it moved anything leaves no marker: scheduled maintenance would skip the table for
+      -- a copy that never began. After progress the marker and the position stay, and the next call resumes.
+      UPDATE part_config SET partition_data_in_progress = 0, partition_data_position = NULL
+       WHERE id = v_id AND partition_data_position IS NOT NULL
+         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows') AS SIGNED), 0) = 0
+         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows_in') AS SIGNED), 0) = 0
+         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.slices') AS SIGNED), 0) = 0;
       CALL _log(v_id, 'partition_data', 'error', NULL, v_errmsg);
     END IF;
     IF v_errmsg LIKE 'partman: %' THEN
@@ -137,13 +147,14 @@ BEGIN
   IF v_id IS NULL THEN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
-  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait');
+  CALL _option_keys(p_options, 'batch_size,batches,sleep,delete_source,lock_wait_timeout,order,method,stage_table,allow_triggers,analyze,batch_interval,ignored_columns,max_threads_running,max_history_length,max_applier_queue,max_wait,dry_run');
   CALL _option_int(p_options, 'batch_size', 10000, 1, 10000000, FALSE, v_size);
   CALL _option_int(p_options, 'batches', NULL, 1, 2147483647, TRUE, v_max_batches);
   CALL _option_int(p_options, 'sleep', 0, 0, 3600, FALSE, v_sleep);
   CALL _option_int(p_options, 'lock_wait_timeout', NULL, 1, 3600, TRUE, v_opt_lwt);
   CALL _option_bool(p_options, 'delete_source', 0, FALSE, v_delete);
   CALL _option_bool(p_options, 'analyze', 0, FALSE, v_analyze);
+  CALL _option_bool(p_options, 'dry_run', 0, FALSE, v_dry);
   CALL _option_bool(p_options, 'batch_interval', 0, FALSE, v_ivl);
   CALL _option_int(p_options, 'max_threads_running', NULL, 1, 2147483647, TRUE, v_max_thr);
   CALL _option_int(p_options, 'max_history_length', NULL, 1, 2147483647, TRUE, v_max_hist);
@@ -258,6 +269,45 @@ BEGIN
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   ELSEIF NOT v_haspmax THEN
     CALL _fail('the table has no pmax partition (has_pmax = 0); there is nothing to drain');
+  END IF;
+
+  IF v_dry THEN
+    -- the plan only: nothing is created, moved, marked or positioned
+    DROP TEMPORARY TABLE IF EXISTS partman_result;
+    CREATE TEMPORARY TABLE partman_result (
+      action    VARCHAR(32) NOT NULL,
+      statement LONGTEXT NULL,
+      message   TEXT NULL
+    );
+    IF v_mode = 'source' THEN
+      SET v_pmax_rows = COALESCE((SELECT TABLE_ROWS FROM information_schema.TABLES
+                                   WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table), 0);
+      SET v_msg = CONCAT(IF(v_pos IS NOT NULL, 'an unfinished run would resume; ', ''), 'copy from ', v_srcname, ', order ', v_order,
+                         IF(v_ivl, ', one partition interval per batch',
+                            CONCAT(', ', v_size, ' rows per batch, about ', CEILING(v_pmax_rows / v_size), ' batches for about ', v_pmax_rows, ' rows')),
+                         IF(v_delete, ', deleting from the source', ''));
+      INSERT INTO partman_result VALUES ('partition_data', NULL, v_msg);
+      INSERT INTO partman_result VALUES ('partition_data',
+        CONCAT('INSERT INTO ', v_fq, ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_src_fq, ' WHERE <batch> ORDER BY ', v_pk),
+        'one statement per batch; the partitions each batch needs are created before it');
+    ELSE
+      SET v_pmax_rows = COALESCE((SELECT TABLE_ROWS FROM information_schema.PARTITIONS
+                                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME = 'pmax'), 0);
+      SET v_msg = CONCAT(IF(v_pos IS NOT NULL, 'an unfinished run would resume; ', ''), 'drain pmax, method ', v_method, ', ', v_size,
+                         ' rows per batch, about ', CEILING(v_pmax_rows / v_size), ' batches for about ', v_pmax_rows, ' rows in pmax');
+      INSERT INTO partman_result VALUES ('partition_data', NULL, v_msg);
+      IF v_method = 'stage' THEN
+        INSERT INTO partman_result VALUES ('partition_data',
+          CONCAT('CREATE TABLE ', _qi(v_schema), '.', _qi(COALESCE(v_stage_name, CONCAT(LEFT(v_table, 53), '_pmax_stage'))), ' LIKE ', v_fq),
+          'staging table; the rows move out of pmax into it and back in after the partitions exist');
+      END IF;
+      INSERT INTO partman_result VALUES ('partition_data',
+        CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (<new partitions up to the newest value>, PARTITION pmax VALUES LESS THAN (MAXVALUE))'),
+        'partitions are created upwards from the oldest value in pmax');
+    END IF;
+    CALL _log(v_id, 'partition_data', 'dry_run', NULL, v_msg);
+    CALL _emit_result(NULL);
+    LEAVE pdp;
   END IF;
 
   IF NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
@@ -393,6 +443,20 @@ BEGIN
                  IF(v_method = 'stage', CONCAT('started: drain pmax through ', v_stage_full), 'started: drain pmax')));
   END IF;
 
+  -- A fresh copy that keeps the source rows, and whose first row (in paging order) the target already holds, is a
+  -- call after a finished copy: it skips the keys the target holds and copies only the rows that are new. A target
+  -- that lacks the first row is an ordinary copy, where a duplicate key is an error (delete_source needs none of
+  -- this: the copied rows are gone from the source).
+  IF v_mode = 'source' AND NOT v_resume AND NOT v_delete THEN
+    SET @partman_k = NULL;
+    SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_k FROM (SELECT ', v_pk, ' FROM ', v_src_fq, ' ORDER BY ',
+                            IF(v_order = 'DESC', v_pkd, v_pk), ' LIMIT 1) AS f WHERE (', v_pk, ') IN (SELECT ', v_pk, ' FROM ', v_fq, ')');
+    PREPARE partman_q FROM @partman_q;
+    EXECUTE partman_q;
+    DEALLOCATE PREPARE partman_q;
+    SET v_skip = COALESCE(@partman_k, 0) > 0;
+  END IF;
+
   -- partitions are computed in the time zone of the table
   CALL _tz_enter(v_id);
   SET SESSION lock_wait_timeout = COALESCE(v_opt_lwt, v_lwt);
@@ -465,7 +529,8 @@ BEGIN
       END IF;
       SET v_in_txn = TRUE;
       START TRANSACTION;
-      CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
+      SET v_wh_run = IF(v_skip, CONCAT('(', v_where, ') AND (', v_pk, ') NOT IN (SELECT ', v_pk, ' FROM ', v_fq, ')'), v_where);
+      CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_wh_run, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_inext = v_newnext;
       UPDATE part_config
          SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'interval', 1,
@@ -504,7 +569,8 @@ BEGIN
       END IF;
       SET v_in_txn = TRUE;
       START TRANSACTION;
-      CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_where, v_delete, v_rows);
+      SET v_wh_run = IF(v_skip, CONCAT('(', v_where, ') AND (', v_pk, ') NOT IN (SELECT ', v_pk, ' FROM ', v_fq, ')'), v_where);
+      CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_wh_run, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
          SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED))

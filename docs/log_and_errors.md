@@ -2,7 +2,7 @@
 
 What mysql_partman writes to `partman.part_log` and every error it raises to the caller. The tables are
 built from the routines under `sql/procedures/`. For views and alert rules see [monitoring.md](monitoring.md).
-Describes version 0.9.0.
+Describes version 1.2.0.
 
 - [How rows are written](#how-rows-are-written)
 - [part_log actions and statuses](#part_log-actions-and-statuses)
@@ -52,9 +52,14 @@ A cell with "yes" in the status columns means the action can be written with tha
 | `undo` | | yes | yes | yes | | | | `undo_partition`, `undo_partition_proc` | `REMOVE PARTITIONING` or `DROP PARTITION` while undoing (via `_exec`); `ok` rows without a statement for progress, resume and end of run; `error` for a batch that failed and was rolled back |
 | `config_cleanup` | | yes | | | | | | `config_cleanup` | the `part_config` row was removed; table and partitions are untouched. Written before the row goes |
 | `maintenance` | | | | yes | | yes | yes | `_run_maintenance`, `_maintain_one`, `_maintain_core` | the run or the table as a whole, not one statement; see below |
+| `export` | yes | yes | | yes | | | | `export_partition`, `export_pending`, `record_export`, `_export_step` (via `run_maintenance`) | the cold tier (1.1.0): one row per partition exported, with the `INTO OUTFILE` statement; `ok` with `verified: <n> rows to <target>` (`recorded: <n> rows of <partition> as <format> at <target>` from `record_export`); `error` with `<partition> not exported: <reason>` or `<partition> not verified: <reason>` when the count differs or the server refuses (a missing privilege, `secure_file_priv`), and `export failed: errno <n>: <message>` or `cold tier step failed: errno <n>: <message>` for a failure around it; `dry_run` with the statement |
+| `export_drop` | yes | yes | yes | yes | yes | | | `_export_warm_drop` (via `run_maintenance`) | `DROP TABLE` of an archive table whose export is `verified` and older than `export_warm_retention` (via `_exec`); `alert` with `archive table <name> not dropped: it has <n> rows, the manifest <m>`, or when `export_warm_retention` is not `'<n> <unit>'` with n of 1 or more or is out of range; `error` with `archive table <name> not dropped, count failed: errno <n>: <message>` |
+| `restore` | | yes | | yes | | yes | | `restore_partition` | the cold tier coming back (1.1.0): `ok` with `restored <n> rows into <schema>.<table> from <uri>` and the `LOAD DATA` statement; `skip` when MySQL refuses `LOAD DATA` inside the routine (error 1295): `table <schema>.<table> created empty: run the statement, then restore_partition with verify`, the statement is the one to run; `dry_run` with the statement; `error` with `<partition> not restored: errno <n>: <message>` or `<partition> not restored: table <n>, manifest <m>`, after the table of the call was dropped |
+| `convert_verify` | | yes | | yes | | | | `convert_verify` | one row per call: the counts and the checksums of the plain table and of its partitioned copy; `ok` when they are equal, `error` when they differ (whether or not `strict` raised) |
+| `convert_cutover` | yes | yes | yes | yes | | | | `convert_cutover` | every step of the swap: the validation, the `ALTER TABLE ... AUTO_INCREMENT`, the `RENAME TABLE`, `tail: <n> rows copied from <old> to <new>`, the verification, the `part_config` row moved (via `_exec` for the statements); `dry_run` with the plan; `error` for a failure, with the state of the names (see the table below) |
 
 Status values, all of them: `ok`, `dry_run`, `retry`, `error`, `alert`, `skip`, `skipped`. Seven statuses,
-eleven actions.
+sixteen actions.
 
 Messages of `maintenance` rows:
 
@@ -103,6 +108,9 @@ Alerts are counted by `partman.status.alerts_24h`. Only `error` and `alert` are 
 | `gap_fill` | `partition <name> needs <k> pieces, more than max_partitions_per_run (<n>); not split` | the wide partition would be cut into more pieces than `max_partitions_per_run` | raise the setting, or use a longer interval. The partition is left as it is |
 | `gap_fill` | `partition <name> not split: the table would exceed 8192 partitions` | the pieces would take the table (times its subpartitions) past the MySQL limit of 8192 | use a longer interval, or drop old partitions first |
 | `gap_fill` | `partition <name> holds more than pmax_repair_max_rows (<n>) rows; not split` | `REORGANIZE` copies every row of the partition, and it has more rows than `pmax_repair_max_rows` | raise `pmax_repair_max_rows` if the copy is acceptable, or leave the partition as it is |
+| `maintenance` | `partition name does not match its bound: <names>` | *since 1.1.0.* A `time` partition has a name that differs from the name its lower bound gives, for example after a hand made `REORGANIZE PARTITION`. One row per run, up to 400 characters of names; nothing is renamed; not written on a dry run | rename the partition by hand (a `REORGANIZE PARTITION` into the same bounds), or leave it: retention reads the real bounds, never the name |
+| `export_drop` | `archive table <name> not dropped: it has <n> rows, the manifest <m>` | the archive table changed after its export was verified | find why the table changed, then `export_partition` with `overwrite` again; the table stays until then |
+| `export_drop` | `export_warm_retention must be '<n> <unit>' with n >= 1, got '<value>': no archive table dropped` | the column holds a value the drop cannot read | write it as `'7 days'` or similar, or set NULL |
 | `gap_fill` | `partition <name> not split: a piece would take the name of another partition` | a piece would get the name of a partition that already exists in the table | rename or reorganize the other partition by hand, then run `partition_gap_fill` again |
 
 Rows with status `error` need the same attention, from the `statement` and `message` columns. The most
@@ -217,6 +225,9 @@ Option checks of `create_parent` (and of the routines that read an options JSON)
 | `options time_encoder, text_format, epoch and uuid are exclusive` | `time_encoder` is combined with one of the others |
 | `option time_encoder needs an integer or CHAR/VARCHAR column, <column> is <type>` | the control column has another type |
 | `option datetime_string is coarser than the interval: names would repeat` | the pattern lacks a token the interval needs (`%m` for months, `%d` for days, `%H`, `%i`, `%s` for hours, minutes, seconds), so two partitions would get one name |
+| `option time_zone needs a DATE or DATETIME control column (a TIMESTAMP table keeps the session zone)` | option `time_zone` with a `TIMESTAMP`, integer, UUID or text control column |
+| `option time_zone must be a string of 1 to 64 characters` | the value is not a string, or is empty or too long |
+| `unknown time_zone <zone>: use +hh:mm, or a name when the time zone tables are loaded` | the server refuses the zone (a name without the time zone tables, or a typo); nothing is created |
 
 Adopting a table that is already partitioned (`create_parent` on a partitioned table):
 
@@ -465,15 +476,114 @@ routines that call them later.
 | `time encoder returned NULL for a partition bound` | during maintenance or creation of partitions, the encoder gave NULL | fix the encoder |
 | `bound of partition <n> does not match time_encoder` | adopting a table: an existing bound is not what the encoder gives for that instant | change the encoder, or fix the layout |
 
+### export_partition, export_pending and record_export
+
+| message | cause | what to do |
+|---|---|---|
+| `not managed: <table>` | as in [Shared by routines that take a table name](#shared-by-routines-that-take-a-table-name) | register the table |
+| `partition name is required` | `p_partition` is NULL or empty | pass the partition name |
+| `export_target is not set for <table>` | `export_pending` for one table that has no `export_target` | set `part_config.export_target` |
+| `no target: pass the option target or set part_config.export_target` | no `target` option and no `export_target` | pass one of them |
+| `option target must be a string` | `target` is not a JSON string | pass a string |
+| `option format must be a string` | `format` is not a JSON string | pass a string |
+| `target is longer than 512 characters` | `target` or `export_target` is too long | shorten it |
+| `target must be s3-<region>://bucket/prefix or file:///dir/prefix` | the server-side routines accept only these two forms | use one of them |
+| `format must be csv or text` | `export_partition` or `export_pending` with another format | use `csv` or `text`; `parquet` goes through `record_export` |
+| `format must be 1 to 8 lower case letters or digits` | `record_export` with another format | for example `parquet` |
+| `manifest row exists for <partition> (<format>, <status>): pass overwrite` | `part_export` already has a row for the partition and format | pass `"overwrite": true` to replace it |
+| `no archive table and no partition named <name>` | neither the archive table nor the partition exists | check the name with `show_partitions` |
+| `option rows is required` | `record_export` without `rows` | pass the number of rows the client wrote |
+| `option rows must be an integer >= 0` | `rows` is not a non-negative integer | pass an integer |
+| `a maintenance run or another manual operation holds the lock partman.maintenance; try again later` | `export_partition` waited `lock_wait_timeout` seconds | try again later |
+
+A failed export is not an error of the call: it is a `failed` row in `part_export` and an `error` row in `part_log`.
+
+### restore_partition
+
+| message | cause | what to do |
+|---|---|---|
+| `not managed: <table>` | as in [Shared by routines that take a table name](#shared-by-routines-that-take-a-table-name) | register the table |
+| `partition name is required` | `p_partition` is NULL or empty | pass the partition name |
+| `unknown option <key>` | a key other than `target`, `restore_schema`, `replace`, `allow_live`, `dry_run`, `verify` | remove it |
+| `option <key> must be true, false, 1 or 0` | `replace`, `allow_live`, `dry_run` or `verify` has another value | pass `true`, `false`, `1` or `0` |
+| `options verify and dry_run cannot be combined` | both are true | pass one |
+| `option target must be a string` | `target` is not a JSON string | pass a string |
+| `target is longer than 512 characters` | `target` is too long | shorten it |
+| `target must be s3-<region>://bucket/prefix or file:///dir/prefix` | another form | use one of them |
+| `option restore_schema must be a string` | `restore_schema` is not a JSON string | pass a string |
+| `restore_schema is longer than 64 characters` | the name is too long | shorten it |
+| `a maintenance run or another manual operation holds the lock partman.maintenance; try again later` | the lock was not free within `lock_wait_timeout` seconds | try again later |
+| `managed table does not exist: <schema>.<table>` | the table in `part_config` is gone | check `part_config` |
+| `no verified export of <partition> in part_export` | no manifest row with status `verified` and format `csv` or `text` | `export_partition` first, or check `part_export` |
+| `parquet cannot be restored by the server, read it with DuckDB` | the latest verified export is Parquet | read it with DuckDB, see [tiered_storage.md](tiered_storage.md#restore) |
+| `format <format> cannot be restored by the server, use an external tool` | the verified export has another format | use the tool that wrote it |
+| `manifest of <partition> has no row count` | `rows_exported` is NULL | export again with `overwrite` |
+| `partition <partition> still exists in <table>: pass allow_live` | the partition is still in the managed table | pass `"allow_live": true` if that is what you want |
+| `schema <schema> does not exist` | `restore_schema` (or `retention_schema`) is not a schema | create it or pass another |
+| `table <schema>.<table> already exists: pass replace` | the archive table exists | pass `"replace": true` |
+| `table <schema>.<table> does not exist: nothing to verify` | `verify` without the table of a first call | call without `verify` first |
+| `restore failed errno <n>: <server text>` | the load was refused (a missing file, the `FILE` privilege, `secure_file_priv`); the text is cut at 128 characters | fix the cause; the table of the call was dropped |
+| `restore row count differs: table <n>, manifest <m>` | the loaded table has another count | check the files and the format; the table of the call was dropped |
+
+The refusals before the load create nothing and log no `restore` row. The two last messages log an `error` row. The
+`pending` answer of MySQL is not an error: it is a `skip` row and a result row.
+
+### convert_verify
+
+| message | cause | what to do |
+|---|---|---|
+| `table names must be schema.table` | a name without a schema | write `schema.table` |
+| `source and new table are the same table` | both arguments name one table | pass the plain table and its partitioned copy |
+| `not managed: <table>` | `p_new` is not in `part_config` | register it with `create_partition` |
+| `table not found: <table>` | one of the two tables does not exist | check the names |
+| `the two tables do not have the same columns` | the copy was created with other columns | recreate it with `CREATE TABLE ... LIKE` |
+| `option checksum_columns must be a JSON array of 1 to 64 column names` | `checksum_columns` is not an array, or has no or too many names | pass an array |
+| `option checksum_columns must be a JSON array of column names` | an element is not a string | pass names only |
+| `checksum column not found: <name>` | the name is not a column of the source | check the spelling |
+| `option where must be a string of at most 2000 characters` | `where` is not a string or too long | shorten it |
+| `verification failed: <message>` | the counts or the checksums differ and `strict` is true | read the message (`row_count` or `checksum`), copy the missing rows, call again; `"strict": false` returns the result without raising |
+
+### convert_cutover
+
+| message | cause | what to do |
+|---|---|---|
+| `table names must be schema.table` | a name without a schema | write `schema.table` |
+| `the table and its new table must be in the same schema` | the two names are in two schemas | create the copy in the schema of the table |
+| `the table and its new table are the same table` | both arguments name one table | pass the plain table and `<t>_new` |
+| `the old table name is too long (<n> > 64): give option old_name` | `<t>_old` is too long | pass `old_name` |
+| `option old_name must be a string of 1 to 64 characters` | `old_name` has another type or length | fix it |
+| `option old_name must differ from both table names` | `old_name` equals one of the two tables | choose another name |
+| `already converted: <table> is partitioned and managed (rollback: option rollback)` | the conversion is done | nothing to do, or call with `"rollback": true` |
+| `not managed: <table>` | `p_new` is not in `part_config` (for a rollback: neither name is, `not managed: <t> and <t_new> are in part_config under neither name`) | register it, or check the names |
+| `table not found: <table>` | a table does not exist | check the names |
+| `<table> is not a partitioned table` | `p_new` has no partitions | create it with `create_partition` |
+| `<table> is already partitioned` | the plain table is partitioned | nothing to convert |
+| `<table> has a foreign key (or is referenced by one): partitioned tables cannot have them` | MySQL and MariaDB cannot partition such a table | drop the keys first |
+| `the table and its new table do not have the same columns` | the copy has other columns | recreate it with `CREATE TABLE ... LIKE` |
+| `no primary key: <table>` | the tail copy pages by primary key | add one |
+| `table already exists: <schema>.<old>` | the name for the old table is taken | pass `old_name` or drop the leftover |
+| `<table> is not a partitioned table: nothing to roll back` | rollback on a table that is not partitioned | nothing to do |
+| `the old plain table <schema>.<old> was not found` | rollback without the old table | restore it from a backup, or keep the partitioned table |
+| `the table and the old table do not have the same columns` | rollback with a changed old table | compare the two tables |
+| `partition_data_proc or undo_partition_proc has not finished on this table` | an unfinished run owns the table | finish it |
+| `a maintenance run or another manual call holds the lock partman.maintenance; try again later` | the lock did not come in `lock_wait_timeout` seconds | try again later |
+| `partition_data_proc is running on this table; wait for it to finish` | another session holds `partman_data_<id>` | wait |
+| `verification failed before the swap, nothing changed: <message>` | `pre_verify` found a difference below the watermark | finish the copy, check with `convert_verify`, call again |
+| `verification failed after the swap (names are swapped, rollback restores them): <message>` | the final check failed | call `convert_cutover` with `"rollback": true` or fix the difference |
+| `cutover aborted, no name changed: <message>` | the `RENAME` did not run, for example a metadata lock outlasted `lock_wait_timeout` | close the long transaction and call again |
+| `rollback done but the tables differ: <message>` | the rows copied back do not match | compare the tables before dropping anything |
+
+A failure logs one `convert_cutover` `error` row with the state of the names. `convert_cutover` also raises the option errors of the other routines (`unknown option ...`, `option <name> must be ...`).
+
 ### Install and upgrade guards
 
 `sql/guards.sql` runs first. It stops an install on an unsupported server with `partman: requires MySQL 8.0+ or
 MariaDB 10.11+`. It stops a session whose `sql_mode` contains `ORACLE` or `NO_BACKSLASH_ESCAPES` with `partman:
 install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES`. It also stops an install over an old layout, with `partman: part_config has an older layout; apply
-updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for five columns, in this order. The
+updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for six columns, in this order. The
 first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
 (`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`),
-`time_decoder` (`0.8.0--0.9.0`). The step 0.7.0 to 0.8.0 is the only one with no check: it changes no table.
+`time_decoder` (`0.8.0--0.9.0`), `export_warm_retention` (`1.0.0--1.1.0`). The steps 0.7.0 to 0.8.0 and 0.9.0 to 1.0.0 have no check: they change no table.
 The step 0.8.0 to 0.9.0 adds `time_encoder` and `time_decoder`, and the routines name them, so the update must
 come first. Apply the script, then install again. See [upgrading.md](upgrading.md).
 

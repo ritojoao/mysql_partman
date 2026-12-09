@@ -11,6 +11,7 @@ pages linked in each entry; the full list of `part_log` messages and errors is i
 - [A partition is missing (gap)](#a-partition-is-missing-gap)
 - [A run stopped early on load limits](#a-run-stopped-early-on-load-limits)
 - [Error rows in part_log](#error-rows-in-part_log)
+- [Server crash during an operation](#server-crash-during-an-operation)
 - [An upgrade left a version mismatch](#an-upgrade-left-a-version-mismatch)
 - [A replica differs from the source](#a-replica-differs-from-the-source)
 
@@ -90,7 +91,16 @@ row with a date far in the future.
   `CALL partman.run_maintenance_table('app.events', NULL, 0);` does it now.
 - More rows: `CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 10000, "sleep": 1}');` drains
   `pmax` in slices. Each slice is a `REORGANIZE` that blocks writes to its rows, so use a quiet time. Stop with
-  `"batches": N` and call again to resume.
+  `"batches": N` and call again to resume. Details, all pinned by tests:
+  - `batch_size` may be far below the rows of one partition (7 against 40 rows a day): a day is then drained in several
+    slices, nothing is lost or duplicated, and a second call on the drained table does nothing and raises no key error
+    (`test-dflt-drain-small-batch.sql`).
+  - Two methods drain: the default `reorganize`, and `"method": "stage"`, which moves the rows through a staging table
+    named `<table>_pmax_stage`. Both give the same result (`test-dflt-drain-small-batch.sql`).
+  - A stopped drain (`batches`, a failure, or a session that died) leaves `partition_data_in_progress = 1` and the
+    position in `partition_data_position`. Call again with the same options to resume; rows that reached `pmax`
+    meanwhile are drained too, and the resume is logged. A drain with the other method is refused until the run ends.
+    The stage table is kept for the resume (`test-dflt-resume-interrupted.sql`).
 - Alert `more than max_partitions_per_run (<n>) partitions needed; nothing created`: look at
   `MAX(<control column>)` and at the rows in `pmax`. Fix or delete a bad row (a typo date, a huge id), or raise
   `max_partitions_per_run` if the jump is real.
@@ -99,6 +109,49 @@ row with a date far in the future.
 - Raise `premake` if the insert rate needs it.
 
 See [cookbook.md](cookbook.md#7-rows-landing-in-pmax) and [faq.md](faq.md#rows-are-in-pmax-what-happens-and-what-do-i-do).
+
+## Maintenance created nothing after a long stop
+
+**Symptom.** The scheduler or the whole server was down for a long time, maintenance runs again and still no partition
+appears. `partman.status.alerts_24h` grows by one per run, `premade` stays low, and `part_log` has `premake` alerts.
+
+**Cause.** `premake` fills contiguously from the last existing partition up to now plus `premake`. When that needs more
+partitions than `max_partitions_per_run` (default 100), the run logs the alert `more than max_partitions_per_run (<n>)
+partitions needed; nothing created` and creates nothing. It is an alert, not an error, and a second run is refused the
+same way: there is no partial progress (`tests/test-mnt-premake-gap.sql`, `tests/test-idx-partition-limit.sql`).
+
+**Fix.** Raise the limit once, run maintenance, then put it back if you want the guard:
+
+```sql
+UPDATE partman.part_config SET max_partitions_per_run = 400 WHERE table_schema = 'app' AND table_name = 'events';
+CALL partman.run_maintenance_table('app.events', NULL, 0);
+```
+
+One call creates every missing partition up to now plus `premake`, with no hole (a scheduler down for 11 months on a daily
+table: 339 partitions plus `pmax`). Check the total against the 8192 limit first
+(see [cookbook.md](cookbook.md#6-approaching-8192-partitions)). If the alert shows after a normal run instead, a row with a far
+future date is the likely cause (see [Rows are piling up in pmax](#rows-are-piling-up-in-pmax)).
+
+## A partition name does not match its bound
+
+**Symptom.** A partition such as `p20261299`, or one named after the last of three merged days, sits in a table made with
+`REORGANIZE PARTITION` by hand. Nothing complains.
+
+**Cause.** The product trusts the bound, never the name. `partition_gap_fill` plans nothing when the bounds are contiguous,
+`check_default` only reads `pmax`, and `run_maintenance` neither fails nor creates a duplicate; rows stay where they are and
+maintenance keeps adding partitions after the odd one (`tests/test-dflt-wrong-bounds.sql`). No `part_log` row reports the
+odd name. This is not verified by the suite as an alert: a test that expects one is still pending
+(`tests/pending/test-dflt-misnamed-partition-report.sql`).
+
+**Fix.** Find it by comparing names with bounds, and rename it with a `REORGANIZE PARTITION` into one named for its bound.
+Do it before relying on retention or a drop by name:
+
+```sql
+CALL partman.show_partitions('app.events', 'ASC');    -- bounds, rows and sizes per partition
+```
+
+A partition wider than the interval is a different case: `partition_gap_fill` splits it back, every row kept in its day
+(dry run first, a second run is a no-op); see [A partition is missing (gap)](#a-partition-is-missing-gap).
 
 ## An ALTER waits on a metadata lock or hits lock_wait_timeout
 
@@ -249,6 +302,51 @@ cause. Then run `CALL partman.run_maintenance_table('app.events', NULL, 0);` for
 
 See [cookbook.md](cookbook.md#9-read-part_log-for-failures) and [monitoring.md](monitoring.md#queries).
 
+## Server crash during an operation
+
+**Symptom.** The server was killed (power loss, OOM killer, `kill -9`) while `run_maintenance`,
+`partition_data_proc`, `convert_cutover`, `export_partition` or `restore_partition` was running. Nothing in
+`part_log` says what happened: a process that dies writes no error row.
+
+**What the tests prove.** `tests/shell/test-crash-*.sh` start a server, kill it with `SIGKILL` in the middle of each
+operation, start it again on the same data directory and run the same call again. On MySQL 8.4 and MariaDB 11.4,
+for the crash points below, no row was lost or duplicated (row count and `CRC32` sum equal), `part_config` and the
+partition list were consistent, and the same call, or the recovery in the table, converged. Other servers (MariaDB
+10.11, MySQL 8.0) and other crash points are not measured. A server without atomic DDL can leave a partition `ALTER`
+half done: compare `SHOW CREATE TABLE` with `part_config` before you run anything.
+
+**Check.**
+
+```sql
+SELECT id, logged_at, action, status, message FROM partman.part_log ORDER BY id DESC LIMIT 20;
+SELECT table_name, partition_data_in_progress, partition_data_position FROM partman.part_config WHERE partition_data_in_progress = 1;
+SELECT partition_name, status, rows_table, rows_exported, error FROM partman.part_export WHERE status <> 'verified';
+SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = 'app' AND (TABLE_NAME LIKE '%\_old' OR TABLE_NAME LIKE '%\_new' OR TABLE_NAME LIKE 'events\_p%');
+SHOW CREATE TABLE app.events;
+```
+
+**What you may find, and what to do.**
+
+| Operation | State after the restart | Recovery |
+|---|---|---|
+| `run_maintenance` (premake `REORGANIZE`, retention `EXCHANGE`) | Each partition `ALTER` is done or rolled back as a whole; steps finished before the crash stay. No row lost. An empty archive table `<table>_<partition>` may exist next to a table that still holds the partition (the crash came after `CREATE TABLE ... LIKE`, before the `EXCHANGE`). | Run `CALL partman.run_maintenance();` again. An empty archive table of the same shape is reused; a non-empty one is refused (see "Retention did not drop anything"). The second run changes nothing. |
+| `partition_data_proc` (copy of a source table, or drain of `pmax`) | Only whole batches landed (one transaction each). `partition_data_in_progress` is 1 and the position is kept. Nothing is locked. | Call it again with the same arguments: it resumes. Do not drop the target to start over. |
+| `convert_cutover`, crash before the `RENAME` (for example while it waits for a metadata lock) | Nothing changed: both tables keep their names and rows, `part_config` still names `<t>_new`, no `<t>_old`. | Run the same call again. |
+| `convert_cutover`, crash after the `RENAME` (during the tail copy) | The swap is whole (the `RENAME` is one atomic statement): `<t>` is the partitioned table, `<t>_old` the plain one with every row. `part_config` still names `<t>_new` and there is no `done` row for `convert_cutover` in `part_log`. The partitioned table holds part of the tail. | `CALL partman.convert_cutover('app.events', 'app.events_new', '{"rollback": true}');` swaps back with every row. Then call `convert_cutover` again. |
+| `export_partition` to `file:///` | A partial file is left, and the manifest row is `exported`, never `verified`. A call without `overwrite` is refused (a manifest row exists). With `overwrite` the server refuses to write over the partial file (`INTO OUTFILE` never replaces a file): the row becomes `failed`, `error` says the file exists. | Remove the partial file on the server host, then call `export_partition` with `{"overwrite": true}`; the row ends `verified` with the row count. Check `rows_exported` against the table. |
+| `restore_partition` (MariaDB: the load runs inside the call) | The `LOAD DATA` is one transaction and is rolled back: the archive table exists and is empty, or does not exist. No `ok` row of action `restore` in `part_log`. The export manifest is untouched. | Call it again with `{"replace": true}` (without it an existing table is refused). The call counts the rows against the manifest before it logs `ok`. |
+
+On MySQL `restore_partition` does not load inside the call (error 1295), so that crash point does not exist there;
+the client runs the `LOAD DATA`. That case is not covered by a crash test; if the server dies during that load, use
+`replace` and let the call verify the row count.
+
+If a table is in a state this page does not list, do not run `run_maintenance` on it until you know whether the rows
+are in the table, in an archive table or in `<t>_old`; count them in each place first.
+
+See [best_practices.md](best_practices.md), [migrate_to_partman.md](migrate_to_partman.md) and
+[tiered_storage.md](tiered_storage.md).
+
 ## An upgrade left a version mismatch
 
 **Symptom.** `SELECT partman.version()` does not return the version of the file you loaded, or loading the install
@@ -260,20 +358,24 @@ file stopped with `partman: part_config has an older layout; apply updates/mysql
 SELECT partman.version();
 ```
 
-The failed load changed nothing, so the version is still the old one. The guard looks at `part_config` for four
-columns, in this order, and the first missing one names the script to apply: `maintenance_last_run`
-(`0.2.0--0.3.0`), `partition_method` (`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`),
-`datetime_string` (`0.6.0--0.7.0`).
+The failed load changed nothing, so the version is still the old one. The guard (`sql/guards.sql`) checks the layout
+in this order, and the first missing item names the script to apply. In `part_config`, the columns
+`maintenance_last_run` (`0.2.0--0.3.0`), `partition_method` (`0.4.0--0.5.0`), `partition_data_in_progress`
+(`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`) and `time_decoder` (`0.8.0--0.9.0`). Then the index
+`ix_config_run` on `part_log` (`0.8.0--0.9.0`). Last, the column `export_warm_retention` of `part_config`
+(`1.0.0--1.1.0`).
 
 ```sql
 SHOW COLUMNS FROM partman.part_config WHERE Field IN
-  ('maintenance_last_run', 'partition_method', 'partition_data_in_progress', 'datetime_string');
+  ('maintenance_last_run', 'partition_method', 'partition_data_in_progress', 'datetime_string',
+   'time_decoder', 'export_warm_retention');
+SHOW INDEX FROM partman.part_log WHERE Key_name = 'ix_config_run';
 ```
 
 **Fix.** Run `bin/upgrade.sh -- -h HOST -u USER -p`, which applies every update file from the installed version
 and then the install file. By hand: apply the files in `updates/` in order starting at the one whose `<from>` is
-your installed version, then `dist/mysql_partman--0.9.0.sql`, then check `SELECT partman.version();` again. Do it
-on the primary only. The steps 0.7.0 to 0.8.0 and 0.8.0 to 0.9.0 change no table layout. If the mismatch comes from a
+your installed version, then `dist/mysql_partman--1.2.0.sql`, then check `SELECT partman.version();` again. Do it
+on the primary only. The steps 0.7.0 to 0.8.0, 0.9.0 to 1.0.0 and 1.1.0 to 1.2.0 change no table layout. If the mismatch comes from a
 dist file built with another definer, rebuild with the same `--definer` and load that file.
 
 See [upgrading.md](upgrading.md).

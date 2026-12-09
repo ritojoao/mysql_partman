@@ -1,0 +1,9 @@
+mysql_partman
+Copyright 2026 João Rito
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+mysql_partman is an independent port of the design of pg_partman, the partition
+manager for PostgreSQL by Keith Fiske, released under the PostgreSQL License.
+No pg_partman source code is copied; its architecture, table and procedure
+names, and test categories are followed so that users of one can use the other.

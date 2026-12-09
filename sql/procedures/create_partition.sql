@@ -16,7 +16,8 @@ DELIMITER $$
 --              automatic_maintenance,
 --              infinite_time_partitions, retention, retention_keep_table, retention_keep_index,
 --              retention_schema, maintenance_order, sub_partition_method, sub_partition_expr,
---              sub_partitions, partition_data_directory, datetime_string, allow_copy, dry_run.
+--              sub_partitions, partition_data_directory, datetime_string, time_zone (DATE and DATETIME
+--              tables: the zone maintenance runs in; NULL follows the session), allow_copy, dry_run.
 --              See docs/mysql_partman.md. Unknown keys and bad values raise 'partman: ' errors.
 CREATE PROCEDURE create_partition(IN p_table VARCHAR(261), IN p_control VARCHAR(64),
                                   IN p_interval VARCHAR(32), IN p_options JSON)

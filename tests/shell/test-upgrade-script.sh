@@ -50,7 +50,7 @@ out=$(upg --dry-run 2>&1) && rc=0 || rc=$?
 eq "dry run exits 0" "$rc" "0"
 eq "dry run lists the update scripts, then the dist file, in order" \
   "$(grep '^  mysql_partman--' <<< "$out" | tr -d ' ' | paste -sd, -)" \
-  "mysql_partman--0.5.0--0.6.0.sql,mysql_partman--0.6.0--0.7.0.sql,mysql_partman--0.7.0--0.8.0.sql,mysql_partman--0.8.0--0.9.0.sql,mysql_partman--$VERSION.sql"
+  "mysql_partman--0.5.0--0.6.0.sql,mysql_partman--0.6.0--0.7.0.sql,mysql_partman--0.7.0--0.8.0.sql,mysql_partman--0.8.0--0.9.0.sql,mysql_partman--0.9.0--1.0.0.sql,mysql_partman--1.0.0--1.1.0.sql,mysql_partman--1.1.0--1.2.0.sql,mysql_partman--$VERSION.sql"
 eq "dry run changed nothing" "$(q 'SELECT partman.version()')" "0.5.0"
 
 # ---- real run ---------------------------------------------------------------------------------

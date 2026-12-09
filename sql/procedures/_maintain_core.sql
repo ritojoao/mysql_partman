@@ -39,6 +39,7 @@ proc: BEGIN
 
   DECLARE v_dd VARCHAR(255);
   DECLARE v_dts VARCHAR(32);
+  DECLARE v_misnamed TEXT;
 
   SELECT table_schema, table_name, control_column, control_type, partition_type, partition_interval,
          partition_method, epoch, premake, retention, retention_keep_table, retention_schema, max_partitions_per_run, lock_wait_timeout,
@@ -117,6 +118,20 @@ proc: BEGIN
       UPDATE part_config SET maintenance_last_run = NULL WHERE id = p_id;
     END IF;
     LEAVE proc;
+  END IF;
+  -- A partition whose name differs from the name its lower bound gives (a hand made REORGANIZE) is reported once
+  -- per run in one alert (not on a dry run); nothing is changed. The first partition has no known lower bound and is not checked.
+  IF v_decoded AND v_ptype = 'time' AND NOT p_dry_run THEN
+    SET v_misnamed = (SELECT GROUP_CONCAT(m.name ORDER BY m.pos SEPARATOR ', ')
+                        FROM (SELECT d.pos, d.name, d.bound_desc,
+                                     LAG(d.upper_t) OVER (ORDER BY d.pos) AS lower_t
+                                FROM _partition_decoded AS d) AS m
+                       WHERE m.lower_t IS NOT NULL AND m.bound_desc <> 'MAXVALUE'
+                         AND m.name <> _time_name(m.lower_t, v_unit, v_dts));
+    IF v_misnamed IS NOT NULL THEN
+      CALL _log(p_id, 'maintenance', 'alert', NULL,
+                CONCAT('partition name does not match its bound: ', LEFT(v_misnamed, 400)));
+    END IF;
   END IF;
 
   -- A long transaction holding a metadata lock on the table would queue our ALTER behind it, and every

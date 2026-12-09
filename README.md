@@ -1,51 +1,87 @@
 # mysql_partman
 
-[![test](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml/badge.svg)](https://github.com/ritojoao/mysql_partman/actions/workflows/test.yml)
+**Set it up once. Never think about MySQL partitions again.**
 
-mysql_partman is a partition manager for MySQL, written in pure SQL (stored procedures, functions, views and one
-EVENT). It is for DBAs and developers who run time-series or id-ranged tables on MySQL and want partitions created
-ahead of the data and expired on schedule. Think of it as pg_partman for MySQL: it follows the model of
-[pg_partman](https://github.com/pgpartman/pg_partman), the PostgreSQL extension, adapted to what MySQL can do.
+[![tested on](https://img.shields.io/badge/tested%20on-MySQL%208.0%20%7C%208.4%20%7C%20latest%20%7C%20MariaDB%2010.11%20%7C%2011.4-success.svg)](docs/testing.md)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-## Why
+PostgreSQL has had `pg_partman` for years. MySQL had a pile of cron scripts and late-night `ALTER TABLE` sessions.
+**mysql_partman fixes that.** It is the partition manager MySQL never shipped: pure SQL, nothing to compile, no
+agent to run, no language runtime to babysit. One file, one `mysql < install.sql`, and your tables stay partitioned
+ahead of the data and trimmed on schedule.
 
-MySQL has native partitioning but no maintained tool to run it day to day. Doing it by hand goes wrong in
-predictable ways:
+```sql
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4}');
+-- done. Tomorrow's partition exists before tomorrow's first row.
+```
 
-- Nobody adds the next partition, and inserts fail or pile up in `pmax`.
-- Retention is a manual `DROP PARTITION`, run late or against the wrong range.
-- `pmax` collects rows, and splitting it later rewrites them.
-- Moving a live table onto partitions means one blocking copy, or a hand-written batch job.
+## The 3 a.m. problem it removes
 
-mysql_partman registers a table once and then keeps the layout ahead of the data, applies retention, and logs
-every statement it runs.
+| Without it | With mysql_partman |
+|---|---|
+| Nobody adds next month's partition, inserts fail or pile up in `pmax` | `premake` partitions are always created ahead of the data |
+| Retention is a hand-typed `DROP PARTITION`, late or on the wrong range | Retention runs on schedule, by `DROP` or by `EXCHANGE` into an archive table |
+| `pmax` swells, and splitting it later rewrites rows | Rows never wait in `pmax`; a drain procedure exists for the ones that already do |
+| Moving a live table onto partitions means one blocking copy | Batched online copy with `partition_data_proc`, then `convert_cutover`: one atomic rename, a checked tail and a way back |
+| Old data is either kept on expensive disks or deleted for good | Hot, warm and cold: archive tables, then CSV or Parquet in S3 or a directory, dropped only after the counts match |
+| "What did the cron job do last night?" | Every statement it runs is in `part_log`, and `partman.status` shows the health of each table |
 
-## Features
+## Why you will like it
+
+- **Zero dependencies.** Stored procedures, functions, views and one `EVENT`. If you can run SQL, you can run it.
+- **Familiar by design.** The model, the table names and the test categories follow
+  [pg_partman](https://github.com/pgpartman/pg_partman). If you know one, you already know the other
+  ([map](docs/pg_partman_comparison.md), [parity matrix](docs/parity.md)).
+- **Safe to try.** Dry run for maintenance, for `create_partition`, for the drain and for the undo: you get the plan,
+  the `ALTER`, and ready-made gh-ost, pt-online-schema-change and spirit command lines before anything changes.
+- **Safe to convert.** `convert_verify` compares counts and checksums before the swap; `convert_cutover` swaps the
+  names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
+- **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
+  awareness, and an optional least-privilege definer account.
+- **Tested hard.** 245 test files (198 SQL, 47 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
+  MariaDB 10.11 and 11.4, plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
+  On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
+- **Open and friendly.** Apache-2.0. Use it, fork it, build a business around it.
+
+## What it does
 
 - Time partitions (second to year) and integer id partitions, with `premake` partitions kept ahead of the data.
-- Control columns: `DATE`, `DATETIME`, `TIMESTAMP` (with a stored time zone), integer epoch columns, and
-  integer `id` columns. `BINARY(16)` UUID columns (v7, experimental, and v1) and
-  text columns that hold a time are supported too.
+- Hot, warm and cold tiers (1.1.0): retention keeps old partitions as archive tables, and `export_target` sends them
+  to S3 (Aurora MySQL), a directory or, with `bin/export_parquet.sh`, Parquet. A manifest records every export, and an
+  archive table is dropped only after its row count matches. `restore_partition` loads a cold partition back. See [docs/tiered_storage.md](docs/tiered_storage.md).
+- Safe conversion of a big plain table: `convert_verify` and `convert_cutover`, with rollback
+  ([docs/migrate_to_partman.md](docs/migrate_to_partman.md)).
+- Control columns: `DATE`, `DATETIME`, `TIMESTAMP` (with a stored time zone), integer epoch columns and integer `id`
+  columns. `BINARY(16)` UUID columns (v7, experimental, and v1) and text columns that hold a time are supported too.
 - `HASH` and `KEY` subpartitions under the managed partitions.
 - Retention by `DROP` or by `EXCHANGE` into an archive table, optionally in another schema.
 - Adopts a table that is already partitioned, including layouts with no `pmax` and `LIST` layouts.
 - Partitions a table that already has rows: one blocking copy (`allow_copy`) or batched online copy
-  (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`). Rows that already wait in `pmax`
-  can be drained with row locks only through a staging table (`"method": "stage"`, 0.8.0).
-- Dry run for maintenance and for `create_partition`: the plan is returned and written to `part_log`; the
-  `create_partition` dry run also prints the `ALTER` and ready-made gh-ost, pt-online-schema-change and spirit lines.
+  (`partition_data_proc`), plus the way back (`undo_partition`, `undo_partition_proc`). Rows that already wait in
+  `pmax` can be drained with row locks only through a staging table (`"method": "stage"`).
 - Inspection procedures (`show_partitions`, `check_default`, `check_unique`, and others) and the views
   `partman.partitions` and `partman.status`.
 - Manual procedures for one-off work: backfill, gap fill, retention once, `dump_partitioned_table_definition`.
-- Lock wait retry, a maintenance lock between runs, and a log table with a retention of its own.
-- An optional least-privilege definer account and an archive dump tool in `bin/`.
+- A log table with a retention of its own, and an archive dump tool in `bin/`.
 
-The full list and the status of each pg_partman feature is in [docs/parity.md](docs/parity.md).
+The status of every pg_partman feature is in [docs/parity.md](docs/parity.md).
+
+## Try it in two minutes
+
+```bash
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
+```
+
+Then see [Quickstart](#quickstart) below.
+
+## Contact
+
+Questions and bug reports: [GitHub issues](https://github.com/ritojoao/mysql_partman/issues). For anything else, contact the maintainer through the [ritojoao](https://github.com/ritojoao) GitHub profile.
 
 ## Requirements
 
 - MySQL 8.0 or 8.4. CI runs the suite on `mysql:8.0.39`, `mysql:8.4` and `mysql:latest`.
-- MariaDB 10.11 or 11.4 (experimental until 1.0.0). CI runs the suite on both images; see [docs/mariadb.md](docs/mariadb.md) for the known differences.
+- MariaDB 10.11 or 11.4. CI runs the suite on both images; see [docs/mariadb.md](docs/mariadb.md) for the known differences.
 - An account that can create the `partman` schema and alter the managed tables.
 - `event_scheduler = ON` if you use the installed event. It is ON by default in MySQL 8.0, but OFF in the default
   RDS and Aurora parameter groups.
@@ -59,7 +95,7 @@ Notes for RDS, Aurora, Cloud SQL and Azure are in [docs/managed_services.md](doc
 The install file is committed in `dist/`:
 
 ```bash
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
 ```
 
 This creates the `partman` schema. Running it again keeps the tables and the event and replaces the routines and
@@ -139,6 +175,16 @@ See [Scheduling](docs/mysql_partman.md#scheduling) and [docs/replication.md](doc
 | [docs/development.md](docs/development.md) | Development rules and the work plan. |
 | [docs/release.md](docs/release.md) | Release checklist and `bin/release-check.sh`. |
 
+## Alternatives
+
+- [yahoo/mysql_partition_manager](https://github.com/yahoo/mysql_partition_manager): also pure SQL and an event.
+  Its last commit is from 2015, it was tested on MySQL 5.5 and 5.6, and it manages a numeric time column (epoch).
+- [letsencrypt/mariadb-sequential-partition-manager-py](https://github.com/letsencrypt/mariadb-sequential-partition-manager-py):
+  a Python tool for MariaDB tables partitioned by sequential id, run from outside the server.
+
+mysql_partman stays inside the server like the first one, and adds time and id partitions on current MySQL and
+MariaDB, online conversion of live tables, archive and cold tiers, and a log of every statement it runs.
+
 ## Coming from pg_partman
 
 [docs/pg_partman_comparison.md](docs/pg_partman_comparison.md) maps pg_partman objects and settings to their
@@ -161,8 +207,8 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status
 
-Version 0.8.0 is the latest release (see the releases page for the install file of each version). The project is pre-1.0 and has not been used in
-production. The API may still change before 1.0. See [CHANGELOG.md](CHANGELOG.md) and
+Version 1.2.0 is the latest release (see the [releases page](https://github.com/ritojoao/mysql_partman/releases) for the install file of each version). The public API is frozen since 1.0.0 ([docs/api_stability.md](docs/api_stability.md)).
+The project has not been used in production yet. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
 
 ## Contributing and security
@@ -172,4 +218,5 @@ follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 
 ## License
 
-No license has been chosen yet. Until one is added, all rights are reserved.
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). mysql_partman follows the design of
+[pg_partman](https://github.com/pgpartman/pg_partman) (PostgreSQL License).

@@ -54,10 +54,11 @@ die() { echo "$PROG: $*" >&2; exit 1; }
 usage_error() { echo "$PROG: $*" >&2; usage >&2; exit 2; }
 
 DEFAULTS="" HOST="" PORT="" USER_NAME="" OUTDIR="." COMPRESS="gzip" DROP=0 DRYRUN=0 VERIFY="" TARGET=""
+# need: take the value of option $opt from --opt=value (has_val) or from the next argument.
+need() { if (( has_val )); then return; fi; [[ $# -ge 2 ]] || usage_error "$opt needs a value"; val="$2"; SHIFT=2; }
 while [[ $# -gt 0 ]]; do
   opt="$1"; val=""
   if [[ "$opt" == --*=* ]]; then val="${opt#*=}"; opt="${opt%%=*}"; has_val=1; else has_val=0; fi
-  need() { if (( has_val )); then return; fi; [[ $# -ge 2 ]] || usage_error "$opt needs a value"; val="$2"; SHIFT=2; }
   SHIFT=1
   case "$opt" in
     --defaults-file) need "$@"; DEFAULTS="$val" ;;
@@ -212,7 +213,8 @@ PARTIAL="$FILE.partial"
 trap 'rm -f -- "$PARTIAL"' EXIT
 # --set-gtid-purged is a MySQL option; the MariaDB dump tool rejects it.
 GTIDOPT=(--set-gtid-purged=OFF)
-if "$MYSQLDUMP_BIN" --version 2>/dev/null | grep -qi mariadb; then GTIDOPT=(); fi
+# Read the version first: with pipefail, grep -q in a pipe can fail the pipeline by closing it early (SC2337).
+if grep -qi mariadb <<< "$("$MYSQLDUMP_BIN" --version 2>/dev/null || true)"; then GTIDOPT=(); fi
 "$MYSQLDUMP_BIN" ${DUMPCONN[@]+"${DUMPCONN[@]}"} --single-transaction --skip-extended-insert --no-tablespaces \
     ${GTIDOPT[@]+"${GTIDOPT[@]}"} --skip-triggers --default-character-set=utf8mb4 "$SCHEMA" "$TABLE" \
   | compress_cmd > "$PARTIAL" || die "mysqldump failed; nothing was dropped"

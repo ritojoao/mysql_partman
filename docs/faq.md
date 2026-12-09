@@ -1,7 +1,8 @@
 # FAQ
 
-Operational questions, with short answers. Each answer ends with a link to the reference section. Answers
-describe version 0.9.0.
+Operational questions, with short answers. Each answer ends with a link to the reference section. Most answers
+were written for 0.9.0. The install and upgrade steps are current for 1.2.0. For later features (cold-tier export,
+the `time_zone` option) see [CHANGELOG.md](../CHANGELOG.md) and [mysql_partman.md](mysql_partman.md).
 
 - [Tables and keys](#tables-and-keys)
 - [Partitions, pmax and the limit](#partitions-pmax-and-the-limit)
@@ -117,6 +118,33 @@ if the partitions are wanted.
 
 Reference: [part_config](mysql_partman.md#part_config), [The catch-all partition](architecture.md#the-catch-all-partition).
 
+### How do I drain a large pmax?
+
+`CALL partman.partition_data_proc('app.events', NULL, '{"batch_size": 10000, "sleep": 1}');` empties `pmax` in slices.
+`batch_size` may be smaller than the rows of one partition; the drain stays correct and a second call is a no-op. The
+default method `reorganize` blocks writes to the rows of each slice, `"method": "stage"` goes through a staging table.
+A stopped drain (`"batches": N`, a failure, a dead session) resumes with the same call; rows that reached `pmax` meanwhile
+are drained too. Pinned by `test-dflt-drain-small-batch.sql` and `test-dflt-resume-interrupted.sql`.
+
+Reference: [Rows are piling up in pmax](troubleshooting.md#rows-are-piling-up-in-pmax),
+[partition_data_proc](mysql_partman.md#partition_data_proc).
+
+### My maintenance does not create partitions after the server was down. Why?
+
+The run needs more partitions than `max_partitions_per_run` (default 100), so it logs an `alert` and creates nothing,
+on every run, until the limit is raised. Raise it once, run maintenance once, and every partition up to now plus `premake`
+is created without a hole.
+
+Reference: [Maintenance created nothing after a long stop](troubleshooting.md#maintenance-created-nothing-after-a-long-stop).
+
+### A partition has a name that does not match its bound. Is that a problem?
+
+The product goes by the bound, not by the name: gap fill plans nothing, maintenance neither fails nor duplicates, and rows stay
+put. It does not report the odd name, so look for it with `show_partitions` before using retention or a drop by name
+(not reported as an alert; the test for that is still pending).
+
+Reference: [A partition name does not match its bound](troubleshooting.md#a-partition-name-does-not-match-its-bound).
+
 ### How do I split a partition that spans several intervals?
 
 `partition_gap_fill` splits partitions wider than the interval with `REORGANIZE PARTITION`. Splitting a
@@ -193,9 +221,13 @@ Reference: [best_practices.md](best_practices.md#when-partitioning-pays-off).
 
 The control column decides.
 
-- `DATE` and `DATETIME`: the bounds are plain values with no zone. "Now" is `NOW()` in the session of the
-  caller. The event runs in the time zone stored with the event (the session zone when it was created), a manual
-  call in yours. Keep them the same.
+- `DATE` and `DATETIME`: the bounds are plain values with no zone. By default "now" is `NOW()` in the session of
+  the caller: the event runs in the time zone stored with the event (the session zone when it was created), a
+  manual call or a cron session in theirs, and the same instant can give different partitions. If maintenance
+  runs from sessions with different zones, create the table with the option `time_zone`
+  (`'{"time_zone": "+00:00"}'`, since 1.2.0): it is saved in `part_config.time_zone` and maintenance uses it
+  whoever calls, as for `TIMESTAMP`. Without the option (NULL) the behaviour is the one above, so keep the sessions
+  the same. The option is not accepted for `TIMESTAMP` tables.
 - `TIMESTAMP`: stored as `RANGE (UNIX_TIMESTAMP(col))` with integer bounds. The zone at `create_partition` is
   saved in `part_config.time_zone`; maintenance switches the session to it and back. Do not change it after
   partitions exist.
@@ -346,6 +378,10 @@ SELECT table_schema, table_name, maintenance_last_run, seconds_since_last_run, l
 `maintenance_last_run` is `NULL` for a table that never ran and for one whose last run failed; read the `error`
 rows of `partman.part_log`.
 
+The scheduler state is not a column of `partman.status`; the check is the `SELECT @@event_scheduler` above. The
+`DATETIME` control column and the session `time_zone` are covered in
+[Which time zone do the partitions use?](#which-time-zone-do-the-partitions-use).
+
 Reference: [Scheduling](mysql_partman.md#scheduling), [monitoring.md](monitoring.md),
 [managed_services.md](managed_services.md#the-event-scheduler).
 
@@ -404,7 +440,10 @@ mysql -u root -p < updates/mysql_partman--0.5.0--0.6.0.sql
 mysql -u root -p < updates/mysql_partman--0.6.0--0.7.0.sql
 mysql -u root -p < updates/mysql_partman--0.7.0--0.8.0.sql
 mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql
-mysql -u root -p < dist/mysql_partman--0.9.0.sql
+mysql -u root -p < updates/mysql_partman--0.9.0--1.0.0.sql
+mysql -u root -p < updates/mysql_partman--1.0.0--1.1.0.sql
+mysql -u root -p < updates/mysql_partman--1.1.0--1.2.0.sql
+mysql -u root -p < dist/mysql_partman--1.2.0.sql
 ```
 
 ```sql
@@ -419,7 +458,7 @@ Reference: [README](../README.md#install), [architecture.md](architecture.md#ins
 
 ### Does it work on MariaDB?
 
-Yes, on MariaDB 10.11 and 11.4, as an experimental target until 1.0.0. The same install file is used and CI runs the
+Yes, on MariaDB 10.11 and 11.4, with the same install file. CI runs the
 whole test suite on both versions. A few things differ (views and privileges, the long-transaction pre-check, generated
 control columns); they are listed in [mariadb.md](mariadb.md). The main target remains MySQL 8.0.19 and later (8.0.39
 is the oldest tested), 8.4 and current releases.

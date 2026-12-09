@@ -155,7 +155,8 @@ fi
 ( TGT="$REP"; q "$RO_SQL" >/dev/null ) || die "cannot set the replica read-only"
 
 # rfield REGEX: one field of SHOW REPLICA STATUS (MySQL names start with Replica_, MariaDB's with Slave_).
-rstatus() { local TGT="$REP"; mysql_client -e 'SHOW REPLICA STATUS\G' 2>&1 || true; }
+# --vertical, not \G: the MySQL 26.10 client refuses \G inside -e ("Unknown command '\G'").
+rstatus() { local TGT="$REP"; mysql_client --vertical -e 'SHOW REPLICA STATUS' 2>&1 || true; }
 rfield() {
   rstatus | awk -v re="$1" '{ k = $1; sub(/:$/, "", k); if (k ~ re) { sub(/^[^:]*: ?/, ""); print; exit } }'
 }
@@ -237,12 +238,15 @@ eq "partman tables arrive on the replica" "$(rv "$TABLES_SQL")" "$src_tables"
 src_rout="$(sv "$ROUT_SQL")"
 eq "partman routines arrive on the replica" "$(rv "$ROUT_SQL")" "$src_rout"
 has "the routines include run_maintenance" "$src_rout" "PROCEDURE:run_maintenance"
-eq "partman event arrives on the replica" "$(rv "$EV_SQL")" "run_maintenance_event"
-eq "event is ENABLED on the source" "$(sv "SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman'")" "ENABLED"
+# Two events: run_maintenance_event (ENABLED) and partition_data_async_event (created DISABLED, see
+# sql/events/partition_data_async_event.sql). The status checks below are about run_maintenance_event.
+eq "partman events arrive on the replica" "$(rv "$EV_SQL")" "partition_data_async_event,run_maintenance_event"
+MNT_EV="EVENT_SCHEMA = 'partman' AND EVENT_NAME = 'run_maintenance_event'"
+eq "event is ENABLED on the source" "$(sv "SELECT STATUS FROM information_schema.EVENTS WHERE $MNT_EV")" "ENABLED"
 matches "event is replica-side disabled on the replica" \
-  "$(rv "SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman'")" '^(SLAVESIDE_DISABLED|REPLICA_SIDE_DISABLED)$'
+  "$(rv "SELECT STATUS FROM information_schema.EVENTS WHERE $MNT_EV")" '^(SLAVESIDE_DISABLED|REPLICA_SIDE_DISABLED)$'
 eq "event never ran on the replica" \
-  "$(rv "SELECT IFNULL(LAST_EXECUTED, 'never') FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'partman'")" "never"
+  "$(rv "SELECT IFNULL(LAST_EXECUTED, 'never') FROM information_schema.EVENTS WHERE $MNT_EV")" "never"
 
 # ---- create_parent on the source
 q "CREATE DATABASE app; CREATE TABLE app.ev (id BIGINT NOT NULL, created_at DATETIME NOT NULL, payload VARCHAR(32),

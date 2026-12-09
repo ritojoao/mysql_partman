@@ -16,7 +16,7 @@ DELIMITER $$
 --                   is read from the table, so it has no option here; partition_data_directory does)
 --   update_config   UPDATE partman.part_config SET ... for what create_partition has no option for
 --                   (premake, which restores a premake of 0 that create_partition refuses, pmax_repair_max_rows, max_partitions_per_run, lock_*, long_trx_threshold, analyze_new_partition,
---                   and time_zone for a TIMESTAMP table: the zone the stored bounds were computed in)
+--                   and time_zone for a TIMESTAMP table (a DATE or DATETIME table has it as an option): the zone the stored bounds were computed in)
 -- Raises an error when the table is not managed or has no partitions.
 CREATE PROCEDURE dump_partitioned_table_definition(IN p_table VARCHAR(261))
 BEGIN
@@ -77,6 +77,7 @@ BEGIN
            'premake', GREATEST(premake, 1),
            'offset_id', IF(partition_type = 'id', offset_id, NULL),
            'retention', retention,
+           'time_zone', IF(partition_method = 'range_unix_timestamp', NULL, time_zone),
            'text_format', IF(partition_method = 'range_columns_text', SUBSTRING(epoch, 6), NULL),
            'time_decoder', time_decoder,
            'time_encoder', time_encoder,

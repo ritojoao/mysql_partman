@@ -58,7 +58,6 @@ Both lines must say `OK` (add `--ignore-missing` when you downloaded only one of
 
 ## First public release (owner decisions)
 
-- Which license applies? No license has been chosen yet; until one is, all rights are reserved. Reference it here
-  and in the README once chosen.
+- License: Apache-2.0 (`LICENSE`, `NOTICE`), chosen for 0.9.0.
 - When does the repository become public? Versions 0.1.0 to 0.8.0 are tagged and have GitHub releases, made
   while the repository was still private.

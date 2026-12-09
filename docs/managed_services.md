@@ -57,7 +57,7 @@ On a managed service that account is normally the master user (`admin` on RDS an
 SQL, the administrator login on Azure):
 
 ```bash
-mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--0.6.0.sql
+mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--1.2.0.sql
 ```
 
 What the master user can and cannot do *(provider)*:
@@ -415,12 +415,19 @@ DROP TABLE app.events_p20260101;
 For a plain dump, `bin/dump_partition.sh` dumps the archive table with `mysqldump`, verifies the dump and drops the
 table only with `--drop`; see [Scripts in the reference](mysql_partman.md#scripts).
 
+For the three tiers (hot, warm, cold), the `export_*` settings, the manifest, Parquet and the restore, see
+[tiered_storage.md](tiered_storage.md). To bring an exported partition back, `partman.restore_partition` loads it with
+`LOAD DATA FROM S3 PREFIX` on Aurora MySQL; that statement was only checked as text with `dry_run` and never run
+against Aurora ([tiered_storage.md](tiered_storage.md#restore)).
+
 ## Manual verification checklist
 
 **This checklist has not been run against a real RDS, Aurora, Cloud SQL or Azure instance.** Run it
 on a scratch instance of each service before a release, from a client with TLS. Record the engine
 version and the result of every step. A step that does not give the expected result is a bug in this page
-or in the code; open an issue with the output.
+or in the code; open an issue with the output. The restrictions part (binary log on, `log_bin_trust_function_creators = 0`,
+scheduler off, a master user without SUPER) is already exercised by `tests/replication/rds.sh`; what only a real instance
+can show is the provider plumbing.
 
 Use a scratch schema `mpm_check` and the account that will install. Replace `<region>`, bucket and role
 names.
@@ -439,7 +446,7 @@ names.
 2. **Install as the master user.**
 
    ```bash
-   mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--0.6.0.sql
+   mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--1.2.0.sql
    ```
 
    ```sql
@@ -450,7 +457,7 @@ names.
    Expected: with `log_bin_trust_function_creators = 1` the file runs with no error, also when `log_bin = 1`; with
    `log_bin_trust_function_creators = 0` and `log_bin = 1` it stops with error 1419 (write down which of the two
    your service has);
-   `version()` returns `0.6.0`.
+   `version()` returns `1.2.0`.
 
 3. **Install as a dedicated definer.** On a second scratch instance (or after `DROP DATABASE partman;`)
    create `partman` with the grants of [A dedicated definer](#a-dedicated-definer) and run the file as that

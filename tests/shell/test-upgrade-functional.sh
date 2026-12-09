@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional upgrade: from every release fixture (0.2.0 to 0.8.0), create managed tables with the API of
+# Functional upgrade: from every release fixture (0.2.0 to 1.1.0), create managed tables with the API of
 # that version, run maintenance, apply the update scripts and the current dist file, then check that the
 # managed tables still work (config rows, premake, retention, views, part_log).
 # test-upgrade.sh checks the table layouts; this one checks the behaviour.
@@ -7,32 +7,33 @@
 # Usage: test-upgrade-functional.sh <container>   (PW in the environment)
 #
 # Feature matrix assumed per fixture (decided from the fixture source, not at runtime):
-#   0.2.0  create_parent only (time, id); updates 23 34 45 56 67 78 89
-#   0.3.0  adds create_partition (no epoch, no uuid);  updates 34 45 56 67 78 89
-#   0.4.0  same API as 0.3.0;                           updates 45 56 67 78 89
-#   0.5.0  adds options epoch and uuid (v7);            updates 56 67 78 89
-#   0.6.0  same API as 0.5.0;                           updates 67 78 89
-#   0.7.0  same API as 0.5.0;                           updates 78 89
-#   0.8.0  same API as 0.5.0;                           updates 89
+#   0.2.0  create_parent only (time, id); updates 23 34 45 56 67 78 89 910
+#   0.3.0  adds create_partition (no epoch, no uuid);  updates 34 45 56 67 78 89 910
+#   0.4.0  same API as 0.3.0;                           updates 45 56 67 78 89 910
+#   0.5.0  adds options epoch and uuid (v7);            updates 56 67 78 89 910
+#   0.6.0  same API as 0.5.0;                           updates 67 78 89 910
+#   0.7.0  same API as 0.5.0;                           updates 78 89 910
+#   0.8.0  same API as 0.5.0;                           updates 89 910
+#   0.9.0  same API as 0.5.0;                           updates 910 1011
 #
 # Assertion plan (T = managed tables, n = update scripts to apply, the dist file not counted):
 #   version  T  n  count
-#   0.2.0    2  7  28
-#   0.3.0    2  6  27
-#   0.4.0    2  5  26
-#   0.5.0    4  4  35
-#   0.6.0    4  3  34
-#   0.7.0    4  2  33
-#   0.8.0    4  1  32
-#   fresh install at the end: 1        total 216
+#   0.2.0    2  8  29
+#   0.3.0    2  7  28
+#   0.4.0    2  6  27
+#   0.5.0    4  5  36
+#   0.6.0    4  4  35
+#   0.7.0    4  3  34
+#   0.8.0    4  2  33
+#   0.9.0    4  1  32
+#   fresh install at the end: 1        total 255
 # The per version count: fixture 1 + create calls T + pre-upgrade maintenance 1 + n updates + dist 1 +
 # version 1 + upgraded maintenance 1 + 3 for the 0.9.0 objects (settings test_hooks and schema_lock_wait,
 # throttle_set and throttle_clear, columns time_encoder and time_decoder NULL) + 3 per table (config row,
 # interval and premake, partitions view) + newest partition 1 + retention 1 + row counts (T - 1) +
 # part_log ok 1 + part_log no errors 1.
 #   T=2: 1+2+1+n+1+1+1 + 3 + 6 + 2 + 1 + 2 = 21 + n;  T=4: 1+4+1+n+1+1+1 + 3 + 12 + 2 + 3 + 2 = 31 + n
-#   0.2.0: n=7 -> 28, 0.3.0: n=6 -> 27, 0.4.0: n=5 -> 26, 0.5.0: n=4 -> 35, 0.6.0: n=3 -> 34, 0.7.0: n=2 -> 33, 0.8.0: n=1 -> 32;
-#   sum 215, +1 = 216
+#   sum 254, +1 = 255
 C="${1:?usage: test-upgrade-functional.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
 
@@ -46,6 +47,9 @@ FIX5="$ROOT/tests/fixtures/mysql_partman--0.5.0.sql"
 FIX6="$ROOT/tests/fixtures/mysql_partman--0.6.0.sql"
 FIX7="$ROOT/tests/fixtures/mysql_partman--0.7.0.sql"
 FIX8="$ROOT/tests/fixtures/mysql_partman--0.8.0.sql"
+FIX9="$ROOT/tests/fixtures/mysql_partman--0.9.0.sql"
+FIX10="$ROOT/tests/fixtures/mysql_partman--1.0.0.sql"
+FIX11="$ROOT/tests/fixtures/mysql_partman--1.1.0.sql"
 UPD23="$ROOT/updates/mysql_partman--0.2.0--0.3.0.sql"
 UPD34="$ROOT/updates/mysql_partman--0.3.0--0.4.0.sql"
 UPD45="$ROOT/updates/mysql_partman--0.4.0--0.5.0.sql"
@@ -53,6 +57,9 @@ UPD56="$ROOT/updates/mysql_partman--0.5.0--0.6.0.sql"
 UPD67="$ROOT/updates/mysql_partman--0.6.0--0.7.0.sql"
 UPD78="$ROOT/updates/mysql_partman--0.7.0--0.8.0.sql"
 UPD89="$ROOT/updates/mysql_partman--0.8.0--0.9.0.sql"
+UPD910="$ROOT/updates/mysql_partman--0.9.0--1.0.0.sql"
+UPD1011="$ROOT/updates/mysql_partman--1.0.0--1.1.0.sql"
+UPD1112="$ROOT/updates/mysql_partman--1.1.0--1.2.0.sql"
 
 T0="SET timestamp = UNIX_TIMESTAMP('2026-11-10 12:00:00');"
 T1="SET timestamp = UNIX_TIMESTAMP('2026-11-20 12:00:00');"
@@ -80,13 +87,16 @@ run_version() {
   local v="$1" fix upds eu=0 out u n_before ok_before ok_after
   local rows_id rows_epoch rows_uuid cfg_time cfg_id cfg_epoch cfg_uuid
   case "$v" in
-    0.2.0) fix="$FIX2"; upds=("$UPD23" "$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89") ;;
-    0.3.0) fix="$FIX3"; upds=("$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89") ;;
-    0.4.0) fix="$FIX4"; upds=("$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89") ;;
-    0.5.0) fix="$FIX5"; upds=("$UPD56" "$UPD67" "$UPD78" "$UPD89"); eu=1 ;;
-    0.6.0) fix="$FIX6"; upds=("$UPD67" "$UPD78" "$UPD89"); eu=1 ;;
-    0.7.0) fix="$FIX7"; upds=("$UPD78" "$UPD89"); eu=1 ;;
-    0.8.0) fix="$FIX8"; upds=("$UPD89"); eu=1 ;;
+    0.2.0) fix="$FIX2"; upds=("$UPD23" "$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112") ;;
+    0.3.0) fix="$FIX3"; upds=("$UPD34" "$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112") ;;
+    0.4.0) fix="$FIX4"; upds=("$UPD45" "$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112") ;;
+    0.5.0) fix="$FIX5"; upds=("$UPD56" "$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.6.0) fix="$FIX6"; upds=("$UPD67" "$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.7.0) fix="$FIX7"; upds=("$UPD78" "$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.8.0) fix="$FIX8"; upds=("$UPD89" "$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    0.9.0) fix="$FIX9"; upds=("$UPD910" "$UPD1011" "$UPD1112"); eu=1 ;;
+    1.0.0) fix="$FIX10"; upds=("$UPD1011" "$UPD1112"); eu=1 ;;
+    1.1.0) fix="$FIX11"; upds=("$UPD1112"); eu=1 ;;
   esac
 
   q "DROP DATABASE IF EXISTS partman; DROP DATABASE IF EXISTS tup; CREATE DATABASE tup"
@@ -147,6 +157,12 @@ run_version() {
   eq "$v: throttle_set then throttle_clear use part_throttle" "$n_before/$(q "SELECT COUNT(*) FROM partman.part_throttle")" "1/0"
   eq "$v: time_encoder and time_decoder exist and are NULL" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME IN ('time_encoder', 'time_decoder')), '/', (SELECT COUNT(*) FROM partman.part_config WHERE time_encoder IS NOT NULL OR time_decoder IS NOT NULL))")" "2/0"
 
+  # The objects of the 1.0.0--1.1.0 update (cold tier), on every upgraded layout: the manifest table, the three
+  # part_config columns with their defaults on the rows that existed before, and the new routines.
+  eq "$v: part_export exists and is empty" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_export'), '/', (SELECT COUNT(*) FROM partman.part_export))")" "1/0"
+  eq "$v: export columns exist and old rows hold the defaults" "$(q "SELECT CONCAT((SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config' AND COLUMN_NAME IN ('export_target', 'export_format', 'export_warm_retention')), '/', (SELECT COUNT(*) FROM partman.part_config WHERE export_target IS NULL AND export_format = 'csv' AND export_warm_retention IS NULL), '/', (SELECT COUNT(*) FROM partman.part_config))")" "3/$(q "SELECT COUNT(*) FROM partman.part_config")/$(q "SELECT COUNT(*) FROM partman.part_config")"
+  eq "$v: the 1.1.0 routines exist" "$(q "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'partman' AND ROUTINE_NAME IN ('export_partition', 'export_pending', 'record_export', 'convert_verify', 'convert_cutover', 'restore_partition')")" "convert_cutover,convert_verify,export_partition,export_pending,record_export,restore_partition"
+
   check_table "$v" t_time "" "$cfg_time"
   check_table "$v" t_id "" "$cfg_id"
   eq "$v t_time: newest partition is p20261124" "$(q "SELECT PARTITION_NAME FROM information_schema.PARTITIONS
@@ -162,14 +178,15 @@ run_version() {
     rows_same "$v" t_uuid "$rows_uuid"
   fi
   eq "$v: upgraded maintenance logged ok rows" "$(( ok_after > ok_before ))" "1"
+  n_err=$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'"); (( n_err )) && echo "# error rows: $(q "SELECT CONCAT_WS(' | ', config_id, action, message) FROM partman.part_log WHERE status = 'error' LIMIT 3")" >&2
   eq "$v: no error rows in part_log" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
 }
 
-tap_plan 216
+tap_plan 366
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 216; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 366; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -181,6 +198,9 @@ run_version 0.5.0
 run_version 0.6.0
 run_version 0.7.0
 run_version 0.8.0
+run_version 0.9.0
+run_version 1.0.0
+run_version 1.1.0
 
 q "DROP DATABASE IF EXISTS tup; DROP DATABASE IF EXISTS partman"
 out=$(sql < "$DIST" 2>&1) && pass "leaves a fresh $VERSION install" || fail "leaves a fresh $VERSION install" "$out"

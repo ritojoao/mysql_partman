@@ -78,7 +78,7 @@ mysql_partman: `status.partitions_left`, `max_partitions_per_run`, [cookbook rec
 
 ### Check pruning
 
-Look at the `partitions` column of `EXPLAIN` (MySQL 8.0 shows it without `EXTENDED` or `PARTITIONS`):
+Look at the `partitions` column of `EXPLAIN` (MySQL 8.0 and 8.4 show it without `EXTENDED` or `PARTITIONS`; MySQL 26.10 prints a tree by default, so write `EXPLAIN FORMAT=TRADITIONAL`):
 
 ```sql
 EXPLAIN SELECT COUNT(*) FROM app.events
@@ -109,6 +109,10 @@ On a `TIMESTAMP` table the partition bounds are integers computed in the time zo
 with an interval shorter than a day, the hour skipped in spring gets no partition. A fixed offset such as
 `'+00:00'` has no such change; set the session `time_zone` to it before `create_partition` for hourly or
 shorter intervals. See [mysql_partman.md](mysql_partman.md#timestamp-columns-and-time-zones) for the details.
+
+A `DATE` or `DATETIME` table has no stored zone unless you give one: when the event scheduler, a cron job and
+people run maintenance from sessions with different zones, create it with `{"time_zone": "+00:00"}` (see
+[DATE and DATETIME time zone](mysql_partman.md#date-and-datetime-time-zone)) so every caller gets the same partitions.
 
 ## Keep the catch-all empty
 
@@ -234,6 +238,98 @@ duration. For anything beyond a few gigabytes use one of:
 Change the primary key to include the partition column in the same operation.
 
 mysql_partman: `dump_partitioned_table_definition`, `partition_data_proc`, howto.
+
+If the server dies during a maintenance run, a copy, the cutover or an export, see [Server crash during an operation](troubleshooting.md#server-crash-during-an-operation).
+
+## Indexes, pruning and the server's limits
+
+Facts below were observed on the servers the suite runs against (MySQL 8.x and MariaDB 11.4). The test that pins each
+one is named in parentheses; tests live in `tests/` and `tests/shell/`.
+
+### Keys and indexes
+
+- A primary key or any UNIQUE key must contain the partition column, or the server refuses with error 1503. The
+  product checks first and raises a `partman: ...` message from `create_parent` and `create_partition`, leaving the table
+  alone. Because the server does not let such a key exist, `check_unique` never has one to report
+  (`test-idx-unique-key.sql`).
+- There is no global index. Every index is local to a partition. `ALTER TABLE ... ADD INDEX` on the parent reaches every
+  partition, including the ones `run_maintenance` creates later, and `SHOW CREATE TABLE` lists the index once, before the
+  partition list (`test-idx-local-index.sql`, `test-idx-show-create.sh`).
+- `ANALYZE`, `CHECK`, `REBUILD` and `OPTIMIZE PARTITION` leave the layout, `part_config` and `part_log` as they were.
+  InnoDB keeps persistent statistics per partition in `mysql.innodb_index_stats` under `<table>#P#<partition>`
+  (compare the name case-insensitively). On MySQL, `OPTIMIZE PARTITION` rebuilds the whole table. `REPAIR PARTITION`
+  is not tested (`test-idx-maintenance.sql`).
+- `EXCHANGE PARTITION` needs an identical structure and identical indexes; an index that differs gives error 1736. With
+  `retention_keep_index = 0` retention still archives: the product exchanges first, with the archive still carrying
+  every index, then drops the archive's secondary indexes (`test-idx-exchange.sql`).
+- On MySQL 8.0.29 and later, `ADD COLUMN ... ALGORITHM=INSTANT` blocks `EXCHANGE PARTITION` (row versions). The product
+  keeps the partition and writes an `alert` to `part_log`. MariaDB does not block
+  (`test-idx-exchange.sql`).
+- A foreign key and partitioning exclude each other. Partitioning a table that has one, or is referenced by one, gives
+  error 1506 on MySQL. Adding a foreign key to a managed table gives 1506 on MySQL and 1217 or errno 150 on MariaDB. The
+  product refuses such a table with a `partman: ...` message (`test-idx-foreign-key.sql`).
+- A NULL control value lands in the lowest partition, so the product refuses a nullable control column. A row that
+  ends up in `pmax` is moved out by maintenance (`test-idx-null-pmax.sql`, `test-dflt-drain-intervals.sql`).
+
+### Which statements prune
+
+Counts come from a table with 7 partitions (5 premade, the first one, `pmax`), daily interval, `DATETIME` control column
+(`test-idx-pruning.sh`). "Touched" is the number of partitions the plan lists.
+
+| WHERE on the control column | Touched |
+|---|---|
+| range for one day | 1 |
+| `BETWEEN` inside one day | 1 |
+| equality | 1 |
+| range of three days | 3 |
+| open range `>= '2026-11-13'` | 4 (every later partition, `pmax` included) |
+| arithmetic on the constant side | 1 |
+| `IN` of two values | 2 |
+| `OR` of two ranges | the partitions of both ends, `pmax` if one is open |
+| `OR` with a predicate on another column | all 7 |
+| a number (`20261111`) compared with the `DATETIME` | 6 |
+| `IS NULL` | 1, the lowest partition |
+| `ORDER BY ... LIMIT` without a predicate on the key | all 7 |
+| predicate on another column only | all 7 |
+| `YEAR(col) = ...` | all 7 |
+| `DATE_FORMAT(col, ...) = ...` | all 7 |
+| `DATE(col) = const` | MariaDB 11.4: 1; MariaDB 10.11 and MySQL: all 7 |
+| prepared statement with `?` parameters | 1, same as the literal |
+| `DELETE` and `UPDATE` for one day | 1 (`EXPLAIN DELETE` and `EXPLAIN UPDATE` show it) |
+| `DELETE` on another column | all 7 |
+
+For a `TIMESTAMP` table (`RANGE (UNIX_TIMESTAMP(col))`): `UNIX_TIMESTAMP(col)` in the predicate touches every
+partition, and `DATE(col)` touches 1 on MariaDB 11.4 and all of them on MariaDB 10.11 and on MySQL.
+
+- Wrapping the column in `YEAR`, `DATE_FORMAT`, `UNIX_TIMESTAMP` or, on MySQL, `DATE` defeats pruning. Compare the bare
+  column with constants instead. `DATE(col)` pruning is a server difference (MariaDB 11.4 only, measured; not on 10.11 or MySQL); do not rely on it if the same SQL
+  runs on MySQL.
+- The same literals can touch two partitions on a `TIMESTAMP` table when the session `time_zone` differs from the
+  table's: a one-day range touches 1 partition from a UTC session and 2 (`p20261110,p20261111`) from a `+05:00`
+  session. Build the bounds with `FROM_UNIXTIME(...)` from epoch values, and the range touches 1 again.
+- Plain `EXPLAIN` shows the partitions column on MySQL 8.0 and 8.4; on MySQL 26.10 the default format is a tree and `EXPLAIN FORMAT=TRADITIONAL` gives the column; MariaDB needs `EXPLAIN PARTITIONS`. The tests use `EXPLAIN FORMAT=TRADITIONAL` on MySQL and `EXPLAIN PARTITIONS` on MariaDB.
+- Rows in `pmax` are read by a query that asks for their dates and by an open range, and by no other query. After
+  `run_maintenance` empties it, the same date lists its own partition (`test-idx-pruning.sh`).
+- `SELECT ... PARTITION (p)` lists only that partition. An unknown name gives error 1735. `INSERT ... PARTITION (p)` with a
+  row that belongs to another partition gives error 1748, and the refused insert writes nothing.
+
+### Time zones
+
+Partition bounds do not depend on the time zone of the session that calls `run_maintenance`: the product stores
+`part_config.time_zone` and enters it for the run. Only fixed offsets (`+10:00`, `-08:00`) are exercised by this test; named zones
+are covered by `test-tz-dst-*.sql` when the server has the time zone tables (`test-idx-timezone.sql`). For a
+`DATETIME` control column and the session zone, see [faq.md](faq.md#which-time-zone-do-the-partitions-use).
+
+### Limits
+
+- The server allows 8192 partitions per table, subpartitions included (error 1499). The product refuses earlier, in
+  `create_parent` and in `run_maintenance`, with a `partman: ...` message or an `alert`.
+- `max_partitions_per_run` (default 100) refuses a call that would create more partitions than the limit and allows exactly
+  the limit. A gap of weeks makes `run_maintenance` log an `alert` and create nothing; it does not raise an exception
+  (`test-idx-partition-limit.sql`).
+- After a long stop (a scheduler down for months), the refusal is repeated on every run, with no partial progress, until
+  you raise `max_partitions_per_run` once. The next run then creates everything up to now plus `premake`, without a
+  hole (`test-mnt-premake-gap.sql`). See [troubleshooting.md](troubleshooting.md#maintenance-created-nothing-after-a-long-stop).
 
 ## Things partitioning does not support
 

@@ -1,8 +1,8 @@
 # Examples
 
-Self-contained scripts for mysql_partman 0.9.0. Each one creates its own schema `partman_example_<n>`, shows one task and drops what it created at the end.
+Self-contained scripts for mysql_partman 1.2.0. Each one creates its own schema `partman_example_<n>`, shows one task and drops what it created at the end.
 
-Install first (`mysql -u root -p < dist/mysql_partman--0.9.0.sql`), then run a script with `mysql < examples/01-daily-time-series.sql` (add `-u`/`-p` as needed; the user needs `CREATE`/`DROP` on schemas and the partman privileges).
+Install first (`mysql -u root -p < dist/mysql_partman--1.2.0.sql`), then run a script with `mysql < examples/01-daily-time-series.sql` (add `-u`/`-p` as needed; the user needs `CREATE`/`DROP` on schemas and the partman privileges).
 
 - `01-daily-time-series.sql`: daily partitions, premake, maintenance by hand and retention with a dry run.
 - `02-id-range.sql`: partitions by id range, maintenance following `MAX(id)`, retention by id.
