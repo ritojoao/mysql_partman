@@ -112,8 +112,8 @@ Status: done. UUIDv7 stays experimental.
 
 ### M5 — 0.6.0 Data movement
 
-Status: done, tasks 5.1 to 5.5, released in 0.6.0. The generated gh-ost, pt-osc and spirit command lines came in 0.7.0
-(`dry_run` of `create_partition`) and 0.9.0. The `max_lag` pause came in 0.9.0 as an external throttle flag
+Status: done, tasks 5.1 to 5.5, released in 0.6.0. The generated command lines came later: gh-ost and pt-osc
+in 0.7.0 (`dry_run` of `create_partition`), spirit in 0.9.0. The `max_lag` pause came in 0.9.0 as an external throttle flag
 (`throttle_set`, `bin/throttle_on_replica_lag.sh`) plus load-aware options; an option named `max_lag` is still refused.
 
 | # | task |
