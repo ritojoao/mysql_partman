@@ -11,6 +11,9 @@ Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 
+On 2026-12-09, `MPM_IMAGES=mariadb:11.8 tests/run.sh` (server 11.8.10-MariaDB) ran 245 files and passed 6831 assertions
+with 0 failures. This was a local run; `mariadb:11.8` is not in the CI matrix.
+
 In `.github/workflows/test.yml` the MariaDB images are in the same matrix as the MySQL images: a failure on any of
 them fails the build.
 
@@ -115,7 +118,7 @@ with `partman: requires MySQL 8.0+ or MariaDB 10.11+` on MariaDB below 10.11 and
 `_server_version()`, which does not exist yet on a fresh install.
 
 The version check is a lower bound only. A newer server installs without a warning. Only the versions in the CI matrix of
-`.github/workflows/test.yml` are tested: MariaDB 10.11 and 11.4; MySQL 8.0.39, 8.4 and `latest`
+`.github/workflows/test.yml` are tested in CI: MariaDB 10.11 and 11.4; MySQL 8.0.39, 8.4 and `latest`
 (a floating tag; it pulled 26.10.0 on 2026-12-08).
 
 The guard also refuses a session whose `sql_mode` contains `ORACLE` (MariaDB; it changes the `CREATE PROCEDURE`

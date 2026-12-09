@@ -148,6 +148,11 @@ Matrix:
 | `mysql:latest` | current release (26.10 on 2026-11-14: no `MD5()` or `SHA1()`, `EXPLAIN` prints a tree by default) |
 | `mariadb:10.11`, `mariadb:11.4` | MariaDB support; see [mariadb.md](mariadb.md); the test containers enable the `wait/lock/metadata/sql/mdl` instrument, so the long-transaction pre-check is tested there |
 
+Two more images were run locally with the full suite, outside the CI matrix. On 2026-12-09, `mariadb:11.8` (server
+11.8.10-MariaDB) passed 6831 assertions in 245 files and `mysql:9` (server 9.7.4) passed 6817 assertions in 245 files,
+both with 0 failures (`MPM_IMAGES="mariadb:11.8 mysql:9" tests/run.sh`, one image at a time). They are not a support
+promise.
+
 CI (GitHub Actions) runs the same script with one job per image. A failure on any image, MySQL or
 MariaDB, fails the build.
 
