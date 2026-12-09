@@ -72,6 +72,24 @@ for f in "${FILES[@]}"; do
     fail "$f" "$n" "SET GLOBAL is not allowed"
   done < <(grep -n -i -E 'SET[[:space:]]+(@@GLOBAL|GLOBAL)\b' "$f" || true)
 
+  # Rule: no SET sql_log_bin / SET PERSIST / SET PERSIST_ONLY (docs/architecture.md: nothing that needs SUPER). Covers
+  # SET [SESSION|LOCAL|@@SESSION.|@@]sql_log_bin and a multi-assignment (SET a = 1, sql_log_bin = 0). Comments and
+  # string literals are skipped like in the DEFINER rule.
+  while read -r n; do
+    fail "$f" "$n" "SET sql_log_bin and SET PERSIST[_ONLY] are not allowed (they need SUPER or a privileged account)"
+  done < <(awk '
+    /^[[:space:]]*--/ { next }
+    {
+      s = $0
+      gsub(/'"'"'([^'"'"']|'"'"''"'"')*'"'"'/, "", s)
+      gsub(/"([^"]|"")*"/, "", s)
+      sub(/--.*$/, "", s)
+      s = tolower(s)
+      if (s ~ /(^|[^a-z0-9_$@])set[[:space:]]+(.*[^a-z0-9_$])?sql_log_bin[[:space:]]*:?=/ ||
+          s ~ /(^|[^a-z0-9_$@])set[[:space:]]+persist(_only)?[^a-z0-9_]/ ||
+          s ~ /@@persist(_only)?[[:space:]]*\./) print NR
+    }' "$f")
+
   # Rule: SIGNAL SQLSTATE only in _fail.sql, or MESSAGE_TEXT starts with 'partman: (message may be on the next line)
   if [[ "$f" != "sql/procedures/_fail.sql" ]]; then
     while IFS=' ' read -r n bad; do
