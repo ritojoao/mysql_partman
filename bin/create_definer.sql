@@ -7,7 +7,7 @@
 -- Callers (applications, DBAs, cron) need only EXECUTE on partman.
 --
 -- Use:
---   1. Edit the four SET lines below (name, host, password, and the schemas variant if wanted).
+--   1. Edit the three SET lines below (name, host, password), and the schemas variant if wanted.
 --   2. mysql -u root -p < bin/create_definer.sql
 --   3. ./build.sh --definer 'partman_owner@localhost'
 --   4. mysql -u partman_owner -p < dist/mysql_partman--<version>.sql
