@@ -122,7 +122,7 @@ run --max-lag 010 r1
 has "leading zero: 010 is 10, so lag 9 clears the flag" "$OUT" "throttle off: worst lag 9 s <= 10"
 run --max-lag
 eq "missing value: --max-lag alone exits 64" "$RC" "64"
-run --max-lag 30 --expiry 08 r1
+run --max-lag 8 --expiry 08 r1
 has "leading zero: --expiry 08 is accepted as 8" "$OUT" "(expires in 8 s)"
 
 tap_finish
