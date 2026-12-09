@@ -64,6 +64,10 @@ DEFAULTS_EXTRA=""
 
 while (( $# > 0 )); do
   case "$1" in
+    --max-lag|--expiry|--host|--port|--user|--defaults-file|--defaults-extra-file)
+      (( $# >= 2 )) || bad_usage "$1 needs a value" ;;
+  esac
+  case "$1" in
     --max-lag) MAX_LAG="${2:?--max-lag needs seconds}"; shift 2 ;;
     --expiry) EXPIRY="${2:?--expiry needs seconds}"; shift 2 ;;
     --host) SRC_HOST="${2:?--host needs a host}"; shift 2 ;;
@@ -81,8 +85,12 @@ while (( $# > 0 )); do
   esac
 done
 
-[[ "$MAX_LAG" =~ ^[0-9]+$ ]] || bad_usage "--max-lag must be a whole number of seconds"
-[[ "$EXPIRY" =~ ^[0-9]+$ ]] && (( EXPIRY >= 1 && EXPIRY <= 31536000 )) || bad_usage "--expiry must be from 1 to 31536000 seconds"
+# base 10 on purpose: a leading zero must not read as octal (08 is an error there, 010 is 8)
+[[ "$MAX_LAG" =~ ^[0-9]{1,18}$ ]] || bad_usage "--max-lag must be a whole number of seconds"
+MAX_LAG=$((10#$MAX_LAG))
+[[ "$EXPIRY" =~ ^[0-9]{1,18}$ ]] || bad_usage "--expiry must be from 1 to 31536000 seconds"
+EXPIRY=$((10#$EXPIRY))
+(( EXPIRY >= 1 && EXPIRY <= 31536000 )) || bad_usage "--expiry must be from 1 to 31536000 seconds"
 (( ${#REPLICAS[@]} > 0 )) || bad_usage "give at least one replica host"
 # the host names go into the text of the flag: letters, digits and . _ : - only
 for h in "${REPLICAS[@]}" ${SRC_HOST:+"$SRC_HOST"}; do
