@@ -44,12 +44,14 @@ accepted() {
   else fail "accepts: $1" "exit $RC" "$OUT"; fi
 }
 
-tap_plan 13
+tap_plan 15
 accepted "-- untouched copy"
+accepted "SET v = 1; SELECT sql_log_bin = 0;"
 rejected "SET sql_log_bin = 0;"
 rejected "set session SQL_LOG_BIN=0;"
 rejected "SET @@SESSION.sql_log_bin = 0;"
 rejected "SET a = 1, sql_log_bin = 0;"
+rejected "SET v = 1; SET sql_log_bin = 0;"
 rejected 'SET `sql_log_bin` = 0;'
 rejected "SET PERSIST max_connections = 10;"
 rejected "SET PERSIST_ONLY x = 1;"
