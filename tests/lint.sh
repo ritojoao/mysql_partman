@@ -84,6 +84,7 @@ for f in "${FILES[@]}"; do
       gsub(/'"'"'([^'"'"']|'"'"''"'"')*'"'"'/, "", s)
       gsub(/"([^"]|"")*"/, "", s)
       sub(/--.*$/, "", s)
+      gsub(/`/, "", s)
       s = tolower(s)
       if (s ~ /(^|[^a-z0-9_$@])set[[:space:]]+(.*[^a-z0-9_$])?sql_log_bin[[:space:]]*:?=/ ||
           s ~ /(^|[^a-z0-9_$@])set[[:space:]]+persist(_only)?[^a-z0-9_]/ ||
