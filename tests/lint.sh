@@ -74,7 +74,7 @@ for f in "${FILES[@]}"; do
 
   # Rule: no SET sql_log_bin / SET PERSIST / SET PERSIST_ONLY (docs/architecture.md: nothing that needs SUPER). Covers
   # SET [SESSION|LOCAL|@@SESSION.|@@]sql_log_bin and a multi-assignment (SET a = 1, sql_log_bin = 0). Comments and
-  # string literals are skipped like in the DEFINER rule.
+  # string literals are skipped like in the DEFINER rule. The sql_log_bin pattern is tested per statement (split on ;).
   while read -r n; do
     fail "$f" "$n" "SET sql_log_bin and SET PERSIST[_ONLY] are not allowed (they need SUPER or a privileged account)"
   done < <(awk '
@@ -86,7 +86,11 @@ for f in "${FILES[@]}"; do
       sub(/--.*$/, "", s)
       gsub(/`/, "", s)
       s = tolower(s)
-      if (s ~ /(^|[^a-z0-9_$@])set[[:space:]]+(.*[^a-z0-9_$])?sql_log_bin[[:space:]]*:?=/ ||
+      hit = 0
+      k = split(s, p, ";")
+      for (i = 1; i <= k; i++)
+        if (p[i] ~ /(^|[^a-z0-9_$@])set[[:space:]]+(.*[^a-z0-9_$])?sql_log_bin[[:space:]]*:?=/) hit = 1
+      if (hit ||
           s ~ /(^|[^a-z0-9_$@])set[[:space:]]+persist(_only)?[^a-z0-9_]/ ||
           s ~ /@@persist(_only)?[[:space:]]*\./) print NR
     }' "$f")
