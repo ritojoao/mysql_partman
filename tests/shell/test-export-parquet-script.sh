@@ -63,7 +63,8 @@ run "" --table app.events --target /x; eq "missing --partition: usage error" "$R
 run "" --table events --partition p1 --target /x; eq "table without schema: usage error" "$RC" 2
 run "" --table 'app.ev"ents' --partition p1 --target /x; eq "quote in the table: usage error" "$RC" 2
 run "" "${GOOD[@]}" --port abc; eq "non numeric port: usage error" "$RC" 2
-run "" "${GOOD[@]}" --bogus; eq "unknown option: usage error" "$RC" 2
+run "" "${GOOD[@]}" --dry-run=1; dv="$RC"; [[ "$ERR" == *"--dry-run takes no value"* ]] || dv="no message"
+run "" "${GOOD[@]}" --bogus; eq "unknown option and --dry-run=VALUE: usage error (2 2)" "$RC $dv" "2 2"
 run "" "${GOOD[@]}" extra; eq "positional argument: usage error" "$RC" 2
 run "" --table app.events --partition p1 --target "s3-eu-west-1://b/p"; eq "s3-region target: usage error" "$RC" 2
 run "" "${GOOD[@]}" --defaults-file "$TW/missing.cnf"; eq "defaults file not found: exit 1" "$RC" 1

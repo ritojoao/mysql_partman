@@ -73,7 +73,7 @@ while [[ $# -gt 0 ]]; do
     --partition)      need "$@"; PARTITION="$val" ;;
     --archive-schema) need "$@"; ARCHIVE_SCHEMA="$val" ;;
     --target)         need "$@"; TARGET="$val" ;;
-    --dry-run)        DRYRUN=1 ;;
+    --dry-run)        (( has_val )) && usage_error "$opt takes no value"; DRYRUN=1 ;;
     -h|--help)        usage; exit 0 ;;
     --password|--password=*|-p*) usage_error "a password on the command line is not accepted: use --defaults-file or MYSQL_PWD" ;;
     -*)               usage_error "unknown option: $opt" ;;

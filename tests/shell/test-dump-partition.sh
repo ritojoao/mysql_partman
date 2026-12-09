@@ -63,7 +63,13 @@ out=$(dp --output-dir "$OUT" 'bad`name.x' 2>&1); rc=$?
 out=$(dp --password=secret --output-dir "$OUT" t.ev_p20261110 2>&1); rc=$?
 [[ $rc -eq 2 && "$out" == *"password on the command line"* ]] && pass "refuses a password on the command line" || fail "refuses a password on the command line" "rc=$rc $out"
 out=$(dp --output-dir "$OUT" 2>&1); rc=$?
-eq "no table given is a usage error" "$rc" "2"
+rcs="$rc"
+for bad in --drop=0 --drop=false --dry-run=1; do
+  out=$(dp "$bad" --output-dir "$OUT" t.ev_p20261110 2>&1); rc=$?
+  [[ "$out" == *"${bad%%=*} takes no value"* ]] || rc="no message: $out"
+  rcs="$rcs $rc"
+done
+eq "usage errors: no table given, a flag given a value (--drop=0, --drop=false, --dry-run=1)" "$rcs" "2 2 2 2"
 out=$(dp --output-dir "$OUT" --user no_such_user_x t.ev_p20261110 2>&1); rc=$?
 [[ $rc -eq 1 ]] && pass "a connection that fails stops before any file" || fail "a connection that fails stops before any file" "rc=$rc $out"
 eq "nothing written by the refusals" "$(cx "ls '$OUT' 2>/dev/null | wc -l" | tr -d ' ')" "0"
