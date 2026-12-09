@@ -54,7 +54,7 @@ run() {
 has() { if grep -qF -- "$3" <<< "$2"; then pass "$1"; else fail "$1" "have: $2" "want to contain: $3"; fi; }
 hasnt() { if grep -qF -- "$3" <<< "$2"; then fail "$1" "have: $2" "want not to contain: $3"; else pass "$1"; fi; }
 
-tap_plan 20
+tap_plan 24
 
 # clean run: only a flag of the watcher is deleted, in one statement
 channel Yes 5 > "$WORK/r1.out"
@@ -113,5 +113,16 @@ run --dry-run --max-lag 30 r1
 eq "dry run: nothing sent to the source" "$SQLS" ""
 run --max-lag 30 --defaults-extra-file=/etc/partman/throttle.cnf --user w r1
 eq "option file: --defaults-extra-file is the first client argument" "$(head -n 1 "$WORK/args.log" | cut -d' ' -f1)" "--defaults-extra-file=/etc/partman/throttle.cnf"
+
+# a leading zero is decimal, never octal; a missing option value is a usage error
+channel Yes 9 > "$WORK/r1.out"
+run --max-lag 08 r1
+has "leading zero: 08 is 8, so lag 9 sets the flag" "$OUT" "throttle on: replica r1 lag 9 s > 8"
+run --max-lag 010 r1
+has "leading zero: 010 is 10, so lag 9 clears the flag" "$OUT" "throttle off: worst lag 9 s <= 10"
+run --max-lag
+eq "missing value: --max-lag alone exits 64" "$RC" "64"
+run --max-lag 30 --expiry 08 r1
+has "leading zero: --expiry 08 is accepted as 8" "$OUT" "(expires in 8 s)"
 
 tap_finish
