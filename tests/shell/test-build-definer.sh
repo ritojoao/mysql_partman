@@ -13,7 +13,7 @@ refused() {
   else fail "$1" "exit $rc" "$out"; fi
 }
 
-tap_plan 9
+tap_plan 10
 before=$(cksum < "$ROOT/dist/mysql_partman--$(tr -d '[:space:]' < "$ROOT/VERSION").sql")
 refused "ampersand in the user" 'a&b@h'
 refused "slash in the host" 'u@h/x'
@@ -26,6 +26,10 @@ refused "space" 'a b@h'
 rc=0; out=$("$ROOT/build.sh" --definer 2>&1) || rc=$?
 if (( rc == 2 )) && [[ "$out" == *"--definer needs user@host"* && "$(wc -l <<< "$out" | tr -d ' ')" == 1 ]]; then pass "--definer without a value exits 2"
 else fail "--definer without a value exits 2" "exit $rc" "$out"; fi
+# An empty value is treated like a missing one.
+rc=0; out=$("$ROOT/build.sh" --definer '' 2>&1) || rc=$?
+if (( rc == 2 )) && [[ "$out" == *"--definer needs user@host"* && "$(wc -l <<< "$out" | tr -d ' ')" == 1 ]]; then pass "--definer with an empty value exits 2"
+else fail "--definer with an empty value exits 2" "exit $rc" "$out"; fi
 after=$(cksum < "$ROOT/dist/mysql_partman--$(tr -d '[:space:]' < "$ROOT/VERSION").sql")
 eq "dist/ untouched" "$after" "$before"
 tap_finish

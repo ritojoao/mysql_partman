@@ -8,7 +8,7 @@ DEFINER=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --definer)
-      [[ $# -ge 2 ]] || { echo "build.sh: --definer needs user@host" >&2; exit 2; }
+      [[ $# -ge 2 && -n $2 ]] || { echo "build.sh: --definer needs user@host" >&2; exit 2; }
       DEFINER="$2"; shift 2 ;;
     *) echo "usage: build.sh [--definer 'user@host']" >&2; exit 2 ;;
   esac

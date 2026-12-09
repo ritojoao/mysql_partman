@@ -34,10 +34,10 @@ while (( $# > 0 )); do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --dist)
-      [[ $# -ge 2 ]] || { echo "upgrade.sh: --dist needs a file" >&2; exit 64; }
+      [[ $# -ge 2 && -n $2 ]] || { echo "upgrade.sh: --dist needs a file" >&2; exit 64; }
       DIST="$2"; shift 2 ;;
     --updates)
-      [[ $# -ge 2 ]] || { echo "upgrade.sh: --updates needs a directory" >&2; exit 64; }
+      [[ $# -ge 2 && -n $2 ]] || { echo "upgrade.sh: --updates needs a directory" >&2; exit 64; }
       UPDATES="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
