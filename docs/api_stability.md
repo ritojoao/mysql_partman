@@ -70,9 +70,9 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 | `show_partition_info` | `IN p_table, IN p_partition` | The `show_partitions` row for one partition. |
 | `show_partition_name` | `IN p_table, IN p_value` | The partition that holds a value, or that would hold it by the naming rule. |
 | `show_partitions` | `IN p_table, IN p_order` | One row per partition of a managed table, pmax included. |
-| `throttle_clear` | (none) | *0.9.0.* Turn the external throttle flag off. Does nothing when it is off. |
-| `throttle_set` | `IN p_reason, IN p_seconds` | *0.9.0.* Turn the external throttle flag on, or replace its reason and expiry. NULL seconds keeps it on until `throttle_clear`. |
-| `throttle_status` | (none) | *0.9.0.* Function. One line: `off`, `off (expired: <reason>)`, `on: <reason>` or `on: <reason>, until <time> UTC`. |
+| `throttle_clear` | (none) | Turn the external throttle flag off. Does nothing when it is off. |
+| `throttle_set` | `IN p_reason, IN p_seconds` | Turn the external throttle flag on, or replace its reason and expiry. NULL seconds keeps it on until `throttle_clear`. |
+| `throttle_status` | (none) | One line: `off`, `off (expired: <reason>)`, `on: <reason>` or `on: <reason>, until <time> UTC`. |
 | `undo_partition` | `IN p_table, IN p_keep_config` | Take the partitioning off a managed table in one blocking copy. |
 | `undo_partition_proc` | `IN p_table, IN p_target_table, IN p_options` | Take the partitioning off a managed table in batches. |
 | `version` | (none) | Installed version. |
