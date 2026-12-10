@@ -65,17 +65,17 @@ DEFAULTS_EXTRA=""
 while (( $# > 0 )); do
   case "$1" in
     --max-lag|--expiry|--host|--port|--user|--defaults-file|--defaults-extra-file)
-      (( $# >= 2 )) || bad_usage "$1 needs a value" ;;
+      [[ $# -ge 2 && -n $2 ]] || bad_usage "$1 needs a value" ;;
   esac
   case "$1" in
-    --max-lag) MAX_LAG="${2:?--max-lag needs seconds}"; shift 2 ;;
-    --expiry) EXPIRY="${2:?--expiry needs seconds}"; shift 2 ;;
-    --host) SRC_HOST="${2:?--host needs a host}"; shift 2 ;;
-    --port) CONN+=(--port "${2:?--port needs a number}"); shift 2 ;;
-    --user) CONN+=(--user "${2:?--user needs a name}"); shift 2 ;;
-    --defaults-file) DEFAULTS_FILE="${2:?--defaults-file needs a file}"; shift 2 ;;
+    --max-lag) MAX_LAG="$2"; shift 2 ;;
+    --expiry) EXPIRY="$2"; shift 2 ;;
+    --host) SRC_HOST="$2"; shift 2 ;;
+    --port) CONN+=(--port "$2"); shift 2 ;;
+    --user) CONN+=(--user "$2"); shift 2 ;;
+    --defaults-file) DEFAULTS_FILE="$2"; shift 2 ;;
     --defaults-file=*) DEFAULTS_FILE="${1#*=}"; shift ;;
-    --defaults-extra-file) DEFAULTS_EXTRA="${2:?--defaults-extra-file needs a file}"; shift 2 ;;
+    --defaults-extra-file) DEFAULTS_EXTRA="$2"; shift 2 ;;
     --defaults-extra-file=*) DEFAULTS_EXTRA="${1#*=}"; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;

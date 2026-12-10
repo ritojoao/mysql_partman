@@ -54,7 +54,7 @@ run() {
 has() { if grep -qF -- "$3" <<< "$2"; then pass "$1"; else fail "$1" "have: $2" "want to contain: $3"; fi; }
 hasnt() { if grep -qF -- "$3" <<< "$2"; then fail "$1" "have: $2" "want not to contain: $3"; else pass "$1"; fi; }
 
-tap_plan 24
+tap_plan 26
 
 # clean run: only a flag of the watcher is deleted, in one statement
 channel Yes 5 > "$WORK/r1.out"
@@ -122,6 +122,15 @@ run --max-lag 010 r1
 has "leading zero: 010 is 10, so lag 9 clears the flag" "$OUT" "throttle off: worst lag 9 s <= 10"
 run --max-lag
 eq "missing value: --max-lag alone exits 64" "$RC" "64"
+# an empty value is treated like a missing one: exit 64 and a usage message, for every option that takes a value
+bad="" badmsg=""
+for opt in --max-lag --expiry --host --port --user --defaults-file --defaults-extra-file; do
+  run --max-lag 8 "$opt" "" r1
+  (( RC == 64 )) || bad="$bad $opt(exit $RC)"
+  [[ "$ERR" == *"$opt needs a value"* ]] || badmsg="$badmsg $opt"
+done
+if [[ -z "$bad" ]]; then pass "an empty option value exits 64"; else fail "an empty option value exits 64" "bad:$bad"; fi
+if [[ -z "$badmsg" ]]; then pass "an empty option value is reported as a usage error"; else fail "an empty option value is reported as a usage error" "bad:$badmsg" "last stderr: $ERR"; fi
 run --max-lag 8 --expiry 08 r1
 has "leading zero: --expiry 08 is accepted as 8" "$OUT" "(expires in 8 s)"
 
