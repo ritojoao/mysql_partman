@@ -740,9 +740,10 @@ main: BEGIN
       SET v_sx = NULL;
     END IF;
     SET v_apm = NULL;
-    -- The expression, in a normal form: lower case, no backticks, no blanks.
-    SET v_ne = LOWER(REPLACE(REPLACE(REPLACE(REPLACE(v_expr, '`', ''), ' ', ''), CHAR(9), ''), CHAR(10), '')),
-        v_nc = LOWER(REPLACE(REPLACE(v_col, '`', ''), ' ', ''));
+    -- The expression, in a normal form: lower case, no backticks, no double quotes, no blanks. A table created with
+    -- ANSI_QUOTES in sql_mode keeps its identifiers in double quotes in PARTITION_EXPRESSION, whatever the session now.
+    SET v_ne = LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(v_expr, '`', ''), '"', ''), ' ', ''), CHAR(9), ''), CHAR(10), '')),
+        v_nc = LOWER(REPLACE(REPLACE(REPLACE(v_col, '`', ''), '"', ''), ' ', ''));
     SET v_apm = NULL;
     IF v_method = 'RANGE COLUMNS' AND v_ne = v_nc AND v_pm <> 'list_columns' AND v_pm <> 'range_unix_timestamp' THEN
       -- range_columns (DATE, DATETIME, integer id), range_int_epoch (option epoch), range_columns_uuid7 (option uuid)

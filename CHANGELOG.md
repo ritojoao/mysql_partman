@@ -2,6 +2,10 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); older sections keep their original layout.
 
+## Unreleased
+
+- `create_partition` adopted nothing on MySQL when the table had been created with `ANSI_QUOTES` in `sql_mode`: `information_schema.PARTITIONS` keeps the identifier in double quotes (`"col"`), only backticks were removed before the layout check, and the call failed with `found RANGE COLUMNS; need RANGE COLUMNS(col) ...`. The same happened when `undo_partition` or a conversion rollback left such a table to be adopted again. Double quotes are now removed too. Test: `tests/test-adopt-ansi-quotes.sql`.
+
 ## 1.2.0 (2026-12-08)
 
 Additive only (see `docs/api_stability.md`).
