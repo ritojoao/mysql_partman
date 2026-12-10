@@ -68,8 +68,8 @@ while [[ $# -gt 0 ]]; do
     --output-dir)    need "$@"; OUTDIR="$val" ;;
     --compress)      need "$@"; COMPRESS="$val" ;;
     --verify)        need "$@"; VERIFY="$val" ;;
-    --drop)          DROP=1 ;;
-    --dry-run)       DRYRUN=1 ;;
+    --drop)          (( has_val )) && usage_error "$opt takes no value"; DROP=1 ;;
+    --dry-run)       (( has_val )) && usage_error "$opt takes no value"; DRYRUN=1 ;;
     -h|--help)       usage; exit 0 ;;
     --password|--password=*|-p*) usage_error "a password on the command line is not accepted: use --defaults-file or MYSQL_PWD" ;;
     -*)              usage_error "unknown option: $opt" ;;
