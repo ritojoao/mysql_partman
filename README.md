@@ -38,7 +38,7 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
   names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
 - **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
   awareness, and an optional least-privilege definer account.
-- **Tested hard.** 246 test files (198 SQL, 48 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
+- **Tested hard.** 247 test files (199 SQL, 48 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
   MariaDB 10.11 and 11.4, plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
   On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
   On 2026-12-09, a local run (not in the CI matrix) of the same suite passed on `mysql:9` (9.7.4, 6817 assertions) and
