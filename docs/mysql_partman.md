@@ -1491,7 +1491,7 @@ One row per managed table, made for monitoring and exporters:
 | `partitions` | count, `pmax` included |
 | `premade` | partitions after the current one, `pmax` not counted (NULL for a custom encoder). Time: partitions whose lower bound is after `NOW()` (UTC for epoch tables). Id: partitions after the last one that holds rows (estimates) |
 | `premake` | configured value |
-| `pmax_rows_estimate` | from table statistics; use `check_default` for an exact answer |
+| `pmax_rows_estimate` | from table statistics; use `check_default` for an exact answer. The view reads the statistics of `pmax` only, so reading it does not cost one table open per partition |
 | `oldest_partition` | the first partition |
 | `newest_partition` | the last partition before `pmax` |
 | `maintenance_last_run` | |
