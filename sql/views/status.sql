@@ -5,6 +5,8 @@
 --                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
 --                           A custom encoder table (range_columns_custom) shows NULL: a view cannot call time_decoder.
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
+--                           MySQL 8 computes the InnoDB statistics of every partition whose TABLE_ROWS it reads, so a time table
+--                           reads it for pmax only (an id table needs the rows of every partition for premade)
 --   oldest_partition        first partition; newest_partition: the last one before pmax (the last one without pmax)
 --   last_status             worst status logged for the table in its latest maintenance run (NULL: none); ranked
 --                           ok, dry_run, skip, skipped, retry, alert, error
@@ -59,7 +61,8 @@ SELECT c.table_schema, c.table_name,
                                     p.PARTITION_ORDINAL_POSITION AS pos,
                                     p.PARTITION_NAME AS name,
                                     MAX(p.PARTITION_DESCRIPTION) AS descr,
-                                    SUM(p.TABLE_ROWS) AS table_rows
+                                    SUM(CASE WHEN c2.partition_type = 'id' OR p.PARTITION_DESCRIPTION = 'MAXVALUE'
+                                             THEN p.TABLE_ROWS END) AS table_rows
                                FROM part_config AS c2
                                JOIN information_schema.PARTITIONS AS p
                                  ON p.TABLE_SCHEMA = c2.table_schema AND p.TABLE_NAME = c2.table_name

@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); old
 
 ## Unreleased
 
+- `partman.status` read `TABLE_ROWS` of every partition of every managed table, although a time table reports only the rows of `pmax`. MySQL 8 computes the InnoDB statistics of each partition whose `TABLE_ROWS` a query reads (one table open per partition), so a read of the view cost time that grows with the number of partitions: on mysql:8.4.13 one read of the view took a median of 94 ms with 1001 partitions and 2.8 s with 5001. The view now reads `TABLE_ROWS` for `pmax` only on a time table; an id table still reads it for every partition, because `premade` counts the partitions after the last one that holds rows. Same columns and values; the same reads take 44 ms and 0.6 s. Test: `tests/test-mnt-status-stats.sql`.
 - `create_partition` adopted nothing on MySQL when the table had been created with `ANSI_QUOTES` in `sql_mode`: `information_schema.PARTITIONS` keeps the identifier in double quotes (`"col"`), only backticks were removed before the layout check, and the call failed with `found RANGE COLUMNS; need RANGE COLUMNS(col) ...`. The same happened when `undo_partition` or a conversion rollback left such a table to be adopted again. Double quotes are now removed too. Test: `tests/test-adopt-ansi-quotes.sql`.
 
 ## 1.2.0 (2026-12-08)
