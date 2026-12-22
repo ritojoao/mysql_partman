@@ -5,45 +5,48 @@
 [![tested on](https://img.shields.io/badge/tested%20on-MySQL%208.0%20%7C%208.4%20%7C%20latest%20%7C%20MariaDB%2010.11%20%7C%2011.4-success.svg)](docs/testing.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-PostgreSQL has had `pg_partman` for years. MySQL had a pile of cron scripts and late-night `ALTER TABLE` sessions.
-**mysql_partman fixes that.** It is the partition manager MySQL never shipped: pure SQL, nothing to compile, no
-agent to run, no language runtime to babysit. One file, one `mysql < install.sql`, and your tables stay partitioned
-ahead of the data and trimmed on schedule.
+`mysql_partman` keeps RANGE partitions of a MySQL or MariaDB table ahead of the data and removes the old ones on
+schedule. It is pure SQL: stored procedures, views and one `EVENT`, installed from a single file. The model and the
+names follow [pg_partman](https://github.com/pgpartman/pg_partman).
 
 ```sql
 CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4}');
 -- done. Tomorrow's partition exists before tomorrow's first row.
 ```
 
-## The 3 a.m. problem it removes
+## See it work
+
+You need Docker. This starts a throwaway MySQL 8.4, plays the demo and removes the container:
+
+```bash
+git clone https://github.com/ritojoao/mysql_partman.git
+cd mysql_partman
+demo/run.sh
+```
+
+The demo table has daily partitions and no `pmax`, and nobody added a partition for today:
+
+```
+INSERT INTO app.events ...   ERROR 1526 (HY000): Table has no partition for value from column_list
+CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 4, "pmax": false}');
+CALL partman.run_maintenance();
+INSERT INTO app.events ...   OK, and the next 4 days already have a partition
+```
+
+Then it sets a retention of 3 days, turns the older partitions into archive tables, and prints the log of every
+statement that ran. The script is [demo/demo.sql](demo/demo.sql).
+
+## The problem it removes
 
 | Without it | With mysql_partman |
 |---|---|
-| Nobody adds next month's partition, inserts fail or pile up in `pmax` | `premake` partitions are always created ahead of the data |
-| Retention is a hand-typed `DROP PARTITION`, late or on the wrong range | Retention runs on schedule, by `DROP` or by `EXCHANGE` into an archive table |
-| `pmax` swells, and splitting it later rewrites rows | Rows never wait in `pmax`; a drain procedure exists for the ones that already do |
-| Moving a live table onto partitions means one blocking copy | Batched online copy with `partition_data_proc`, then `convert_cutover`: one atomic rename, a checked tail and a way back |
-| Old data is either kept on expensive disks or deleted for good | Hot, warm and cold: archive tables, then CSV or Parquet in S3 or a directory, dropped only after the counts match |
-| "What did the cron job do last night?" | Every statement it runs is in `part_log`, and `partman.status` shows the health of each table |
+| Nobody adds the next partition: inserts fail, or pile up in `pmax` when the table has one | `premake` partitions are created ahead of the data |
+| Retention is a hand-typed `DROP PARTITION` | Retention runs on schedule, by `DROP` or by `EXCHANGE` into an archive table |
+| Moving a live table onto partitions means one blocking copy | Batched online copy, then one atomic rename with a checked way back |
+| "What did the cron job do last night?" | Every statement is in `part_log`; `partman.status` shows the health of each table |
 
-## Why you will like it
-
-- **Zero dependencies.** Stored procedures, functions, views and one `EVENT`. If you can run SQL, you can run it.
-- **Familiar by design.** The model, the table names and the test categories follow
-  [pg_partman](https://github.com/pgpartman/pg_partman). If you know one, you already know the other
-  ([map](docs/pg_partman_comparison.md), [parity matrix](docs/parity.md)).
-- **Safe to try.** Dry run for maintenance, for `create_partition`, for the drain and for the undo: you get the plan,
-  the `ALTER`, and ready-made gh-ost, pt-online-schema-change and spirit command lines before anything changes.
-- **Safe to convert.** `convert_verify` compares counts and checksums before the swap; `convert_cutover` swaps the
-  names in one `RENAME TABLE`, copies the tail, verifies again, and rolls back on request.
-- **Built for real servers.** Lock wait retry, a maintenance lock between runs, replica and Group Replication
-  awareness, and an optional least-privilege definer account.
-- **Tested hard.** 248 test files (200 SQL, 48 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on
-  MariaDB 10.11 and 11.4, plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
-  On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
-  On 2026-12-09, a local run (not in the CI matrix) of the same suite passed on `mysql:9` (9.7.4, 6817 assertions) and
-  `mariadb:11.8` (11.8.10, 6831 assertions), 245 files each, 0 failures.
-- **Open and friendly.** Apache-2.0. Use it, fork it, build a business around it.
+You can dry-run maintenance, `create_partition`, the drain and the undo before anything changes. The suite runs in CI
+on MySQL 8.0, 8.4 and latest, and on MariaDB 10.11 and 11.4 ([docs/testing.md](docs/testing.md)).
 
 ## What it does
 
@@ -67,18 +70,6 @@ CALL partman.create_partition('app.events', 'created_at', '1 day', '{"premake": 
 - A log table with a retention of its own, and an archive dump tool in `bin/`.
 
 The status of every pg_partman feature is in [docs/parity.md](docs/parity.md).
-
-## Try it in two minutes
-
-```bash
-mysql -u root -p < dist/mysql_partman--1.2.0.sql
-```
-
-Then see [Quickstart](#quickstart) below.
-
-## Contact
-
-Questions and bug reports: [GitHub issues](https://github.com/ritojoao/mysql_partman/issues). For anything else, contact the maintainer through the [ritojoao](https://github.com/ritojoao) GitHub profile.
 
 ## Requirements
 
@@ -212,6 +203,12 @@ on GitHub Actions. See [docs/testing.md](docs/testing.md).
 Version 1.2.0 is the latest release (see the [releases page](https://github.com/ritojoao/mysql_partman/releases) for the install file of each version). The public API is frozen since 1.0.0 ([docs/api_stability.md](docs/api_stability.md)).
 The project has not been used in production yet. See [CHANGELOG.md](CHANGELOG.md) and
 [docs/scope.md](docs/scope.md).
+
+## Contact
+
+Questions and bug reports: [GitHub issues](https://github.com/ritojoao/mysql_partman/issues). For anything else, contact the maintainer through the [ritojoao](https://github.com/ritojoao) GitHub profile.
+
+Related: [mysql-ops-mcp](https://github.com/ritojoao/mysql-ops-mcp), a read-only MCP server for MySQL and MariaDB operations.
 
 ## Contributing and security
 

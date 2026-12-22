@@ -1,0 +1,18 @@
+# Throwaway MySQL with mysql_partman installed. No named volume: `down -v` removes everything.
+name: mysql-partman-demo
+services:
+  mysql:
+    image: ${DEMO_IMAGE:-mysql:8.4}
+    command: ["--event-scheduler=ON"]
+    environment:
+      MYSQL_ROOT_PASSWORD: demo
+    volumes:
+      - ../dist/mysql_partman--1.2.0.sql:/docker-entrypoint-initdb.d/01-partman.sql:ro
+      - ./setup.sql:/docker-entrypoint-initdb.d/02-setup.sql:ro
+      - ./demo.sql:/demo.sql:ro
+    healthcheck:
+      # TCP, not the socket: the temporary init server only listens on the socket.
+      test: ["CMD-SHELL", "MYSQL_PWD=demo mysql -h 127.0.0.1 -uroot -e 'SELECT 1 FROM app.events LIMIT 1'"]
+      interval: 2s
+      timeout: 5s
+      retries: 60

@@ -3,6 +3,14 @@
 pg_partman is trusted because every behaviour has a pgTAP test that runs on every
 supported PostgreSQL version. mysql_partman follows the same model.
 
+## Size and last full runs
+
+248 test files (200 SQL, 48 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
+plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
+On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
+On 2026-12-09, a local run (not in the CI matrix) of the same suite passed on `mysql:9` (9.7.4, 6817 assertions) and
+`mariadb:11.8` (11.8.10, 6831 assertions), 245 files each, 0 failures.
+
 ## Why not myTAP
 
 [myTAP](https://github.com/hepabolu/mytap) is the closest thing to pgTAP for
