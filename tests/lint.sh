@@ -11,9 +11,10 @@ fail() { echo "$1:$2: $3"; BAD=$((BAD + 1)); }
 
 # sql/header.sql is a comment/SET preamble, not an object file. build.sh emits everything else
 # under sql/ (tables, guards, functions, procedures, views, events); those are linted as objects.
-mapfile -t FILES < <(find sql -type f -name '*.sql' ! -path 'sql/header.sql' | LC_ALL=C sort)
-
-for f in "${FILES[@]}"; do
+# Use a redirected loop so Bash 3.2 can read the paths and BAD stays in this shell.
+count=0
+while IFS= read -r f; do
+  count=$((count + 1))
   base="$(basename "$f" .sql)"
 
   # Rule: first non-blank, non-comment line is a DROP ... IF EXISTS (or an idempotent CREATE for tables, views, events)
@@ -112,7 +113,7 @@ for f in "${FILES[@]}"; do
   while IFS=: read -r n _; do
     fail "$f" "$n" "_fail message must not start with 'partman:' (double prefix)"
   done < <(grep -n -E "_fail\([[:space:]]*'partman:" "$f" || true)
-done
+done < <(find sql -type f -name '*.sql' ! -path 'sql/header.sql' | LC_ALL=C sort)
 
 # Rule: every update script refuses to run twice. bin/check-update-guard.sh strips the SQL comments and looks for the
 # real guard (SIGNAL ... 'partman: update P--V already applied' and the CALL _guard(); that runs it); a script that is
@@ -128,4 +129,4 @@ if [[ "$BAD" -gt 0 ]]; then
   echo "lint: $BAD violation(s)" >&2
   exit 1
 fi
-echo "lint: ok (${#FILES[@]} files)"
+echo "lint: ok ($count files)"

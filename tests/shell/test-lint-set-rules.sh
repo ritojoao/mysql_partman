@@ -45,7 +45,13 @@ accepted() {
 }
 
 tap_plan 15
-accepted "-- untouched copy"
+# Exercise the clean tree without the mapfile builtin, as on macOS Bash 3.2.
+if OUT=$(bash -c 'enable -n mapfile 2>/dev/null || true; source "$1"' _ "$WORK/tests/lint.sh" 2>&1) &&
+   grep -q '^lint: ok' <<< "$OUT"; then
+  pass "accepts untouched copy without mapfile"
+else
+  fail "accepts untouched copy without mapfile" "$OUT"
+fi
 accepted "SET v = 1; SELECT sql_log_bin = 0;"
 rejected "SET sql_log_bin = 0;"
 rejected "set session SQL_LOG_BIN=0;"
