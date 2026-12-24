@@ -30,7 +30,7 @@ BEGIN
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
     IF @partman_cv_mk THEN
-      CALL _fail(CONCAT('cannot read the highest value of column ', p_key, ' of ', p_schema, '.', p_table));
+      CALL _fail(CONCAT('cannot read the highest value of column ', LEFT(p_key, 30), ' of ', LEFT(p_schema, 20), '.', LEFT(p_table, 20)));
     END IF;
   END IF;
   SET @partman_cv_sql = NULL, @partman_cv_mk = NULL;

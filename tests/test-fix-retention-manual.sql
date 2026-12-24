@@ -34,7 +34,7 @@ CREATE TABLE t.f_p10 (id BIGINT NOT NULL, PRIMARY KEY (id));
 INSERT INTO t.f_p0 VALUES (100);
 INSERT INTO t.f_p10 VALUES (100);
 SET @lwt = @@SESSION.lock_wait_timeout, @gc = @@SESSION.group_concat_max_len;
-CALL tap.throws_ok('CALL partman.drop_partition_id(''t.f'', ''10'', 1, NULL, 0)', '^partman: retention failed: archive table `t`.`f_p0` already exists and holds rows; partition p0 not archived; move', 'first error, with the next step');
+CALL tap.throws_ok('CALL partman.drop_partition_id(''t.f'', ''10'', 1, NULL, 0)', '^partman: retention failed: archive table `t`.`f_p0` already exists and holds rows; partition p0 not archived; rename that', 'first error, with the next step');
 CALL tap.query_is('SELECT COUNT(*) FROM t.f WHERE id < 20', '2', 'blocked partitions keep their rows');
 CALL tap.query_is('SELECT IS_FREE_LOCK(''partman.maintenance'')', '1', 'lock released after a failure');
 CALL tap.query_is('SELECT @@SESSION.lock_wait_timeout = @lwt AND @@SESSION.group_concat_max_len = @gc', '1', 'session restored');

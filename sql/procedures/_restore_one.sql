@@ -20,7 +20,8 @@ DELIMITER $$
 -- The replaced table is kept as <name>_mpmold (a shortened name with a hash when that is over 64 characters). While it
 -- exists, only verify is accepted: it may be the only copy of the original. A table with INVISIBLE columns is not
 -- replaced, the export does not hold their values. The new table gets '[partman:restored]' in its comment, so that
--- the warm drop of the cold tier leaves it alone.
+-- the warm drop of the cold tier leaves it alone, and '[partman:pending]' until its rows are counted, so that
+-- retention does not exchange a partition into a table that a client is about to load.
 CREATE PROCEDURE _restore_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
                               IN p_schema VARCHAR(64), IN p_dry_run BOOL, IN p_replace BOOL, IN p_allow_live BOOL,
                               IN p_verify BOOL, OUT p_statement LONGTEXT, OUT p_rows BIGINT, OUT p_pending BOOL)
@@ -167,7 +168,7 @@ BEGIN
         END IF;
         SET @partman_q = CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
               QUOTE(CONCAT((SELECT LEFT(TABLE_COMMENT, 1000) FROM information_schema.TABLES
-                             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), ' [partman:restored]')));
+                             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), ' [partman:restored][partman:pending]')));
         PREPARE partman_q FROM @partman_q;
         EXECUTE partman_q;
         DEALLOCATE PREPARE partman_q;
@@ -199,6 +200,17 @@ BEGIN
       CALL _log(p_id, 'restore', 'skip', v_stmt,
                 CONCAT('table ', v_aschema, '.', v_archive, ' created empty: run the statement, then restore_partition with verify'));
     ELSEIF v_errno = 0 AND v_count = v_expected THEN
+      BEGIN
+        -- when this fails the mark stays: retention then refuses the table, nothing is lost
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        SET @partman_q = CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
+              QUOTE(REPLACE((SELECT TABLE_COMMENT FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), '[partman:pending]', '')));
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET @partman_q = NULL;
+      END;
       IF v_hasold THEN
         BEGIN
           DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;

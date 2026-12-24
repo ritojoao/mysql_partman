@@ -126,7 +126,7 @@ CALL tap.query_is('SELECT COUNT(DISTINCT TABLE_NAME) FROM information_schema.STA
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.sc_pre'', 0, 0)', 'sc_pre: retention run does not raise');
 CALL tap.log_count_is('t.sc_pre', 'retention', 'error', 1, 'sc_pre: one retention error');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''sc_pre'' AND status = ''error''
-                    AND message = ''archive table `t`.`sc_pre_p20260110` already exists and holds rows; partition p20260110 not archived; move or empty that table''',
+                    AND message = ''archive table `t`.`sc_pre_p20260110` already exists and holds rows; partition p20260110 not archived; rename that table''',
                   '1', 'sc_pre: the error names the table and the partition');
 CALL tap.log_count_is('t.sc_pre', 'retention', 'ok', 71, 'sc_pre: 17 x 4, the reused empty archive 2 (exchange, drop), the filled one 1 (drop)');
 CALL tap.partitions_are('t', 'sc_pre',

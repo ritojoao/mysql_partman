@@ -37,6 +37,7 @@ BEGIN
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows, v_resume BOOL DEFAULT FALSE;
   DECLARE v_keepix VARCHAR(64);
+  DECLARE v_acomment VARCHAR(2048);
   DECLARE v_try, v_retries, v_sleep INT UNSIGNED;
   DECLARE v_errno INT;
 
@@ -216,7 +217,19 @@ BEGIN
           SET v_failed = TRUE;
           CALL _log(p_id, 'retention', 'error', NULL,
                     CONCAT('archive table ', v_afq, ' already exists and holds rows; partition ', v_part,
-                           ' not archived; move or empty that table'));
+                           ' not archived; rename that table'));
+          ITERATE archive;
+        END IF;
+
+        -- restore_partition marks the table it creates (see _restore_one)
+        SET v_acomment = IF(v_aexists AND NOT v_arows,
+                            (SELECT TABLE_COMMENT FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), NULL);
+        IF v_acomment LIKE '%[partman:pending]%' THEN
+          SET v_failed = TRUE;
+          CALL _log(p_id, 'retention', 'error', NULL,
+                    CONCAT('archive table ', v_afq, ' waits for a restore; partition ', v_part,
+                           ' not archived; finish the restore with verify, or drop that table'));
           ITERATE archive;
         END IF;
 
@@ -238,6 +251,15 @@ BEGIN
         IF v_ok AND NOT v_arows THEN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' EXCHANGE PARTITION ', _qi(v_part),
                                                ' WITH TABLE ', v_afq), p_dry_run, v_ok, v_msg);
+          -- the table held a restored copy and now holds the partition: without the mark the cold tier treats it as
+          -- any archive table. After the EXCHANGE, so that an empty table is never up for export.
+          IF v_ok AND v_acomment LIKE '%[partman:restored]%' THEN
+            CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
+                       QUOTE(REPLACE(v_acomment, '[partman:restored]', ''))), p_dry_run, v_ok, v_msg);
+            IF NOT v_ok THEN
+              SET v_failed = TRUE, v_ok = TRUE;
+            END IF;
+          END IF;
         END IF;
         IF v_ok AND p_dry_run THEN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part)),

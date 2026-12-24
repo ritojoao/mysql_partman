@@ -22,7 +22,7 @@ release() { local id; for id in $(q "SELECT ID FROM information_schema.PROCESSLI
 pause() { q "DROP TRIGGER IF EXISTS partman.tap_boom"; q "CREATE TRIGGER partman.tap_boom BEFORE INSERT ON partman.part_log FOR EACH ROW
   SET @x = IF($1, SLEEP($2), 0)"; }
 
-tap_plan 15
+tap_plan 16
 
 # 1. a transaction holds a metadata lock
 mk lk
@@ -34,9 +34,12 @@ out=$(q "CALL partman.drop_partition_id('t.lk', '10', 1, NULL, FALSE)" 2>&1); rc
 if [[ "$ps_on" == 1 ]]; then
   if (( rc != 0 )) && grep -q "partman: retention failed: session .* holds a metadata lock" <<< "$out"; then pass "manual drop refused"
   else fail "manual drop refused" "exit $rc" "$out"; fi
+  out=$(q "SET time_zone = '-05:00'; CALL partman.drop_partition_id('t.lk', '10', 1, NULL, FALSE)" 2>&1); rc=$?
+  if (( rc != 0 )) && grep -q "partman: retention failed: session .* holds a metadata lock" <<< "$out"; then pass "and from a session in another time zone"
+  else fail "and from a session in another time zone" "exit $rc" "$out"; fi
   eq "no statement ran" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE table_name = 'lk' AND action = 'retention'")" "0"
 else
-  skip "manual drop refused" "performance_schema off"; skip "no statement ran" "performance_schema off"
+  skip "manual drop refused" "performance_schema off"; skip "and from a session in another time zone" "performance_schema off"; skip "no statement ran" "performance_schema off"
   q "TRUNCATE partman.part_log"
 fi
 do_sql "a dry run is not refused" "CALL partman.drop_partition_id('t.lk', '10', 0, NULL, TRUE)"

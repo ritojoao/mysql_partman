@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # restore_partition safety: a second replace while a restore is pending keeps the saved original (MySQL); a leftover
 # <name>_mpmold is never dropped; an archive name of 64 characters survives replace and verify; the warm drop leaves a
-# restored table alone.
+# restored table alone; retention refuses a table that waits for its load, and clears the mark of an emptied copy it reuses.
 # Usage: test-fix-export-restore.sh <container>   (PW in the environment)
 C="${1:?usage: test-fix-export-restore.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
@@ -37,7 +37,7 @@ ALTER TABLE t.$1 DROP PARTITION p20261110;
 SQL
 }
 
-tap_plan 18
+tap_plan 25
 q "TRUNCATE partman.part_export"
 
 # ---- replace twice -----------------------------------------------------------------------------------------------
@@ -103,5 +103,26 @@ finish "$LONG" p20261110
 eq "replace: the table holds the exported rows" "$(count "$LA")" "2"
 eq "replace: no side table is left" "$(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_NAME LIKE '%mpmold'")" "0"
 eq "the restored table is marked in its comment" "$(q "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = '$LA'")" " [partman:restored]"
+
+# ---- retention meets a table of restore_partition ------------------------------------------------------------------
+# rt is restored while an expired partition of the same name is back in the managed table
+retain() { q "SET timestamp = UNIX_TIMESTAMP('2026-11-20 12:00:00'); CALL partman.run_maintenance_table('t.rt', NULL, NULL)" >/dev/null 2>&1; }
+comment() { q "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = '$1'"; }
+setup rt >/dev/null
+RT=rt_p20261110
+q "ALTER TABLE t.rt REORGANIZE PARTITION p20261111 INTO (PARTITION p20261110 VALUES LESS THAN ('2026-11-11'), PARTITION p20261111 VALUES LESS THAN ('2026-11-12'));
+   INSERT INTO t.rt VALUES (7, '2026-11-10 10:00:00', 7);
+   UPDATE partman.part_config SET retention = '3 days', retention_keep_table = 1, export_target = NULL WHERE table_name = 'rt'"
+q "CREATE TABLE t.$RT LIKE t.rt; ALTER TABLE t.$RT REMOVE PARTITIONING; ALTER TABLE t.$RT COMMENT = ' [partman:restored][partman:pending]'"
+retain
+eq "retention leaves a table that waits for its load alone" "$(count $RT)" "0"
+eq "the expired rows stay in the managed table" "$(q "SELECT COUNT(*) FROM t.rt WHERE id = 7")" "1"
+eq "and the reason is logged" "$(q "SELECT COUNT(*) > 0 FROM partman.part_log WHERE action = 'retention' AND status = 'error' AND message LIKE '%$RT% waits for a restore%'")" "1"
+q "ALTER TABLE t.$RT COMMENT = 'mine [partman:restored]'"
+retain
+eq "an emptied restored copy is reused" "$(q "SELECT GROUP_CONCAT(id) FROM t.$RT")" "7"
+eq "its mark is cleared, the rest of the comment stays" "$(comment $RT)" "mine "
+eq "the partition is gone" "$(q "SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'rt' AND PARTITION_NAME = 'p20261110'")" "0"
+eq "a finished restore has no pending mark" "$(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_COMMENT LIKE '%[partman:pending]%'")" "0"
 
 tap_finish

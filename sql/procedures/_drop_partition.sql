@@ -128,16 +128,17 @@ BEGIN
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table) + IF(v_pm = 'list_columns', 1, 0);
     SET v_i_target = v_offset + (FLOOR((v_i_max - v_offset) / v_interval_n) + 1 + v_premake) * v_interval_n;
     IF v_i_target > v_i_last + v_maxrun * v_interval_n THEN
-      CALL _fail(CONCAT('retention failed: MAX(', v_col, ') is over max_partitions_per_run partitions ahead; ',
-                        'check pmax for bad rows or raise the limit'));
+      CALL _fail(CONCAT('retention failed: MAX(', LEFT(v_col, 20), ') is over max_partitions_per_run partitions ahead; ',
+                        'check for bad rows'));
     END IF;
   END IF;
   -- the long transaction check of _maintain_core: our ALTER would queue behind it, and every new query behind
-  -- the ALTER. Without performance_schema or the privilege on these tables it finds nothing.
+  -- the ALTER. Without performance_schema or the privilege on these tables it finds nothing. trx_started is in the
+  -- time zone of the server, SYSDATE() in the session's.
   IF NOT v_dry AND v_trx > 0 THEN
     BEGIN
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
-      SET v_blk = (SELECT CONCAT(th.PROCESSLIST_ID, '|', TIMESTAMPDIFF(SECOND, trx.trx_started, SYSDATE()))
+      SET v_blk = (SELECT th.PROCESSLIST_ID
                      FROM performance_schema.metadata_locks AS ml
                      JOIN performance_schema.threads AS th ON th.THREAD_ID = ml.OWNER_THREAD_ID
                      JOIN information_schema.INNODB_TRX AS trx ON trx.trx_mysql_thread_id = th.PROCESSLIST_ID
@@ -145,13 +146,12 @@ BEGIN
                       AND ml.OBJECT_SCHEMA = v_schema
                       AND ml.OBJECT_NAME = v_table
                       AND th.PROCESSLIST_ID <> CONNECTION_ID()
-                      AND TIMESTAMPDIFF(SECOND, trx.trx_started, SYSDATE()) > v_trx
+                      AND TIMESTAMPDIFF(SECOND, trx.trx_started, CONVERT_TZ(SYSDATE(), @@SESSION.time_zone, 'SYSTEM')) > v_trx
                     ORDER BY trx.trx_started
                     LIMIT 1);
     END;
     IF v_blk IS NOT NULL THEN
-      CALL _fail(CONCAT('retention failed: session ', SUBSTRING_INDEX(v_blk, '|', 1), ' holds a metadata lock on ',
-                        v_schema, '.', v_table, ' in a transaction open for ', SUBSTRING_INDEX(v_blk, '|', -1), ' s'));
+      CALL _fail(CONCAT('retention failed: session ', v_blk, ' holds a metadata lock on the table in a long transaction'));
     END IF;
   END IF;
   SET v_base = COALESCE((SELECT MAX(id) FROM part_log), 0);

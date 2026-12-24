@@ -286,6 +286,14 @@ pdp: BEGIN
     END IF;
     SET v_srcname = CONCAT(v_src_schema, '.', v_src_table),
         v_src_fq = CONCAT(_qi(v_src_schema), '.', _qi(v_src_table));
+    -- MIN, MAX and the range of a batch follow the order of the source column: a string column sorts '10' before '5',
+    -- and rows would be left behind without an error
+    IF v_ivl AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                              WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table AND COLUMN_NAME = v_col
+                                AND FIND_IN_SET(DATA_TYPE, IF(v_ptype = 'id', 'tinyint,smallint,mediumint,int,bigint,decimal',
+                                                              'date,datetime,timestamp'))) THEN
+      CALL _fail('option batch_interval needs an integer or date control column in the source; copy by rows');
+    END IF;
     CALL _pk_columns(v_src_schema, v_src_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
     CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_ign, v_cols);
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
@@ -544,7 +552,7 @@ pdp: BEGIN
         SET v_finished = TRUE;
         LEAVE interval_batches;
       END IF;
-      -- the value goes unquoted into the batch predicate: only an integer may (the source column can be a string)
+      -- the value goes unquoted into the batch predicate: only an integer may (the source column can be DECIMAL)
       IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
         CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
       END IF;
