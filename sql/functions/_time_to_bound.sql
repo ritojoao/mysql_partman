@@ -26,8 +26,9 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'partman: range_columns_custom bounds come from _encode_time_by';
   ELSEIF p_method = 'range_unix_timestamp' THEN
     SET v_u = UNIX_TIMESTAMP(p_t);
-    -- UNIX_TIMESTAMP gives 0 outside its range (1970 to 3001 on 8.0.28 and later)
-    IF v_u = 0 AND p_t > CAST('1971-01-01 00:00:00' AS DATETIME) THEN
+    -- Outside its range UNIX_TIMESTAMP gives 0 on MySQL (1970 to 3001 on 8.0.28 and later) and NULL on MariaDB
+    -- (past 2038-01-19 before 11.5, past 2106 from 11.5)
+    IF (v_u IS NULL AND p_t IS NOT NULL) OR (v_u = 0 AND p_t > CAST('1971-01-01 00:00:00' AS DATETIME)) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'partman: boundary is outside the range of UNIX_TIMESTAMP';
     END IF;
     RETURN CAST(v_u AS CHAR);
