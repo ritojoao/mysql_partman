@@ -111,6 +111,8 @@ pdp: BEGIN
   DECLARE v_dry, v_skip BOOL DEFAULT FALSE;
   DECLARE v_wh_run TEXT;
   DECLARE v_pmax_rows BIGINT;
+  -- information_schema_stats_expiry is MySQL only; NULL = not changed, nothing to restore
+  DECLARE v_old_exp BIGINT DEFAULT NULL;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_errmsg = MESSAGE_TEXT;
@@ -121,19 +123,39 @@ pdp: BEGIN
       ROLLBACK;
     END IF;
     CALL _tz_leave(v_old_tz);
-    SET SESSION lock_wait_timeout = v_old_lwt;
-    IF v_lock IS NOT NULL THEN
-      DO RELEASE_LOCK(v_lock);
+    IF v_old_exp IS NOT NULL THEN
+      SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
     END IF;
     IF v_started THEN
       -- A run that fails before it moved anything leaves no marker: scheduled maintenance would skip the table for
       -- a copy that never began. After progress the marker and the position stay, and the next call resumes.
-      UPDATE part_config SET partition_data_in_progress = 0, partition_data_position = NULL
-       WHERE id = v_id AND partition_data_position IS NOT NULL
-         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows') AS SIGNED), 0) = 0
-         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows_in') AS SIGNED), 0) = 0
-         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.slices') AS SIGNED), 0) = 0;
+      -- The staging table this call created goes with the marker, if it is empty, or every rerun would be refused.
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        UPDATE part_config SET partition_data_in_progress = 0, partition_data_position = NULL
+         WHERE id = v_id AND partition_data_position IS NOT NULL
+           AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows') AS SIGNED), 0) = 0
+           AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows_in') AS SIGNED), 0) = 0
+           AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.slices') AS SIGNED), 0) = 0;
+        IF ROW_COUNT() > 0 AND v_method = 'stage' AND NOT v_resume THEN
+          SET @partman_k = 1;
+          SET @partman_q = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_stage_fq, ') INTO @partman_k');
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+          IF @partman_k = 0 THEN
+            CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE ', v_stage_fq), FALSE, v_ok, v_msg);
+          END IF;
+        END IF;
+      END;
       CALL _log(v_id, 'partition_data', 'error', NULL, v_errmsg);
+    END IF;
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    IF v_lock IS NOT NULL THEN
+      DO RELEASE_LOCK(v_lock);
     END IF;
     IF v_errmsg LIKE 'partman: %' THEN
       RESIGNAL;
@@ -279,6 +301,18 @@ pdp: BEGIN
       statement LONGTEXT NULL,
       message   TEXT NULL
     );
+    -- MySQL caches TABLE_ROWS for a day by default: read it fresh, as _bounds does
+    IF _server_flavor() = 'mysql' THEN
+      SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_old_exp = @partman_v;
+      SET @partman_q = 'SET SESSION information_schema_stats_expiry = 0';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
     IF v_mode = 'source' THEN
       SET v_pmax_rows = COALESCE((SELECT TABLE_ROWS FROM information_schema.TABLES
                                    WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table), 0);
@@ -304,6 +338,13 @@ pdp: BEGIN
       INSERT INTO partman_result VALUES ('partition_data',
         CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (<new partitions up to the newest value>, PARTITION pmax VALUES LESS THAN (MAXVALUE))'),
         'partitions are created upwards from the oldest value in pmax');
+    END IF;
+    IF v_old_exp IS NOT NULL THEN
+      SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_old_exp = NULL;
     END IF;
     CALL _log(v_id, 'partition_data', 'dry_run', NULL, v_msg);
     CALL _emit_result(NULL);
@@ -366,10 +407,13 @@ pdp: BEGIN
         SET v_lower = JSON_EXTRACT(v_pos, '$.key');
       END IF;
       SET v_total = COALESCE(CAST(JSON_EXTRACT(v_pos, '$.rows') AS SIGNED), 0);
+      -- a run over a finished copy keeps skipping the keys the target holds; never with delete_source, whose
+      -- DELETE must cover exactly the rows copied
+      SET v_skip = NOT v_delete AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.skip')), '0') = '1';
     ELSEIF v_method = 'stage' THEN
       SET v_phase = COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.phase')), ''),
           v_sval = JSON_EXTRACT(v_pos, '$.stage');
-      IF v_phase NOT IN ('out', 'in') OR v_sval IS NULL OR JSON_TYPE(v_sval) <> 'STRING'
+      IF v_phase NOT IN ('out', 'in', 'done') OR v_sval IS NULL OR JSON_TYPE(v_sval) <> 'STRING'
          OR LEFT(JSON_UNQUOTE(v_sval), CHAR_LENGTH(v_schema) + 1) <> CONCAT(v_schema, '.') THEN
         CALL _fail('the stored position does not fit this table; clear partition_data_position and restart');
       END IF;
@@ -402,9 +446,21 @@ pdp: BEGIN
         v_pmax_from = CONCAT(v_fq, ' PARTITION (pmax)');
     SET v_exists = EXISTS (SELECT 1 FROM information_schema.TABLES
                             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_stage_name);
-    IF v_resume THEN
+    IF v_resume AND v_phase = 'done' THEN
+      -- the drain had finished: only the empty staging table, if it is still there, and the marker are left
+      IF v_exists THEN
+        SET @partman_q = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_stage_fq, ') INTO @partman_k');
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        IF @partman_k THEN
+          CALL _fail(CONCAT('staging table has rows: ', LEFT(v_stage_full, 66), '; check them, then drop it'));
+        END IF;
+      END IF;
+    ELSEIF v_resume THEN
       IF NOT v_exists THEN
-        CALL _fail(CONCAT('staging table not found: ', v_stage_full, '; the drain cannot resume'));
+        CALL _fail(CONCAT('staging table not found: ', LEFT(v_stage_full, 46),
+                          '; check rows, then clear partition_data_position'));
       END IF;
     ELSE
       IF v_exists THEN
@@ -420,7 +476,9 @@ pdp: BEGIN
         CALL _fail(v_msg);
       END IF;
     END IF;
-    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, NULL, v_cols);
+    IF v_phase <> 'done' THEN
+      CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, NULL, v_cols);
+    END IF;
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   END IF;
 
@@ -455,6 +513,9 @@ pdp: BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     SET v_skip = COALESCE(@partman_k, 0) > 0;
+    IF v_skip THEN
+      UPDATE part_config SET partition_data_position = JSON_SET(partition_data_position, '$.skip', 1) WHERE id = v_id;
+    END IF;
   END IF;
 
   -- partitions are computed in the time zone of the table
@@ -482,6 +543,10 @@ pdp: BEGIN
       IF v_icur IS NULL THEN
         SET v_finished = TRUE;
         LEAVE interval_batches;
+      END IF;
+      -- the value goes unquoted into the batch predicate: only an integer may (the source column can be a string)
+      IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
+        CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
       END IF;
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
@@ -534,7 +599,8 @@ pdp: BEGIN
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_inext = v_newnext;
       UPDATE part_config
          SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'interval', 1,
-                                                   'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED))
+                                                   'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED),
+                                                   'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -573,7 +639,8 @@ pdp: BEGIN
       CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_wh_run, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
-         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED))
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED),
+                                                   'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -591,6 +658,10 @@ pdp: BEGIN
     -- Phase in: the staging table is the source of a copy with delete, as in source mode, after creating the
     -- partitions each batch needs (pmax holds almost nothing now, so splitting it is cheap).
     staging: LOOP
+      IF v_phase = 'done' THEN
+        SET v_finished = TRUE;
+        LEAVE staging;
+      END IF;
       IF v_phase = 'out' THEN
         IF v_out_done THEN
           SET v_upper = NULL, v_lower = NULL;
@@ -730,8 +801,13 @@ pdp: BEGIN
 
   IF v_finished THEN
     IF v_method = 'stage' THEN
-      -- the staging table is empty: a failure here leaves the marker set, and a rerun drops it
-      CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE ', v_stage_fq), FALSE, v_ok, v_msg);
+      -- the staging table is empty: record that before it is dropped, so that a failure from here on leaves a
+      -- position a rerun can finish from
+      UPDATE part_config
+         SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'done', 'stage', v_stage_full,
+                                                   'key', NULL, 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
+       WHERE id = v_id;
+      CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE IF EXISTS ', v_stage_fq), FALSE, v_ok, v_msg);
       IF NOT v_ok THEN
         CALL _fail(v_msg);
       END IF;
