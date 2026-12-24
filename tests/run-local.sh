@@ -3,7 +3,8 @@
 #   tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]
 #   MPM_TESTS="tests/test-time-*.sql" tests/run-local.sh -h 127.0.0.1 -u root -p secret
 #   MPM_REPLICATION_IMAGE=mysql:8.4 tests/run-local.sh ...   # also run the source + replica test (opt-in, see docs/testing.md)
-# WARNING: drops schemas t, t_archive and tap, and truncates the partman tables. Use a scratch server.
+# WARNING: use a disposable server only. The run drops schemas t, t_archive and tap and truncates the partman tables;
+# the shell tests also drop schemas (partman, u, tup and others), create and drop users and use SET GLOBAL.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,7 +30,9 @@ if [[ -z "${MYSQLDUMP:-}" && "$MPM_CLIENT" == mariadb* ]]; then export MYSQLDUMP
 command -v "$MPM_CLIENT" >/dev/null 2>&1 || { echo "$MPM_CLIENT client not found in PATH" >&2; exit 2; }
 
 echo "WARNING: this run DROPs schemas t, t_archive and tap and TRUNCATEs partman.part_config," >&2
-echo "         partman.part_log, partman.part_async_queue, partman.part_throttle and partman.part_settings on $MPM_HOST:$MPM_PORT. Do not use a production server." >&2
+echo "         partman.part_log, partman.part_async_queue, partman.part_throttle and partman.part_settings on $MPM_HOST:$MPM_PORT." >&2
+echo "         The shell tests also DROP schemas (partman, u, tup and others), create and drop users and use SET GLOBAL." >&2
+echo "         Use a disposable server only." >&2
 
 DIST="$("$ROOT/build.sh")" || { echo "build failed"; exit 1; }
 
