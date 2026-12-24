@@ -468,7 +468,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-mnt-single-flight.sh` (15) | maintenance runs one at a time: a second call during a long run logs `skip` and returns | 1.1.0 |
 | `shell/test-crash-maintenance.sh` (29) | `kill -9` of the server during `run_maintenance` (premake `REORGANIZE` of an 80000 row `pmax`, retention `EXCHANGE`, once while a partition `ALTER` runs, held in the process list by an open reader, and once while the `EXCHANGE` waits on a lock): no row lost or twice (count and `CRC32` over table and archives), the next run converges, a second changes nothing | 1.1.0 |
 | `shell/test-crash-resume.sh` (28) | `kill -9` during `partition_data_proc` (copy of a plain table, drain of `pmax`): whole batches only, marker and position kept, the same call resumes to the exact count and checksum | 1.1.0 |
-| `shell/test-crash-cutover.sh` (35) | `kill -9` during `convert_cutover`: while the `RENAME` waits (all or nothing, the same call then succeeds) and after the `RENAME` during the tail (swap whole, `rollback` then the forward call end with every row) | 1.1.0 |
+| `shell/test-crash-cutover.sh` (36) | `kill -9` during `convert_cutover`: while the `RENAME` waits (all or nothing, the same call then succeeds) and after the `RENAME` during the tail (swap whole, `rollback` then the forward call end with every row) | 1.1.0 |
 | `shell/test-crash-export.sh` (21) | `kill -9` during `export_partition` to `file:///` (server held to a tenth of a core so the file is half written): manifest never `verified`, refusal without `overwrite`, `failed` over the partial file, `verified` after the file is removed, same SHA-256 as a plain `INTO OUTFILE` | 1.1.0 |
 | `shell/test-crash-restore.sh` (15) | `kill -9` of MariaDB during the `LOAD DATA` of `restore_partition`: table absent or empty, no `ok` row, a call with `replace` restores every row; skipped on MySQL (the load is the client's, errno 1295) | 1.1.0 |
 | `test-fix-create-batches.sql` (5) | `create_partition_id` adds partitions in statements of 400; a later failure keeps the earlier ones and says how many | Unreleased |
@@ -477,7 +477,7 @@ File names mirror pg_partman where the case is the same.
 | `test-fix-cutover-columns.sql` (9) | `convert_cutover` copies by column name: generated and `INVISIBLE` columns | Unreleased |
 | `test-fix-cutover-composite-tail.sql` (5) | the tail carries a low key written after the copy when the first key column does not increase | Unreleased |
 | `test-fix-cutover-deleted-after-copy.sql` (25) | a row deleted from the old table after its copy stops the cutover, or is reported after the swap | Unreleased |
-| `test-fix-cutover-config.sql` (14) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback | Unreleased |
+| `test-fix-cutover-config.sql` (24) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback | Unreleased |
 | `test-fix-data-dryrun-stats.sql` (3) | `dry_run` estimates rows from current statistics | Unreleased |
 | `test-fix-data-dump-key-quotes.sql` (4) | dump of a `KEY` subpartitioned table created under `ANSI_QUOTES` | Unreleased |
 | `test-fix-data-interval-integer.sql` (14) | `batch_interval` refuses a source control column of the wrong type, and a value past `BIGINT` | Unreleased |

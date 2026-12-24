@@ -9,10 +9,10 @@ DELIMITER $$
 -- <t>_old that p_new lacks, idempotent), verify (the checks of convert_verify, strict, over the rows up to the highest key
 -- of <t>_old: the new table is taking writes by then), and move the part_config row of p_new
 -- to the final name. Every step is in part_log (action convert_cutover).
--- Validation refuses ('partman: ...'): p_new not managed or not partitioned, a partition_data_proc or undo
+-- Validation refuses ('partman: ...'): p_new not managed or not partitioned, both names in part_config, a partition_data_proc or undo
 -- not finished, p_table partitioned already, a foreign key on or to p_table, different columns, no primary key,
 -- an <t>_old that exists or whose name is longer than 64 characters, tables of two schemas. A call after the
--- conversion is done says "already converted".
+-- conversion is done says "already converted"; after one that stopped behind the swap it says that it did not finish.
 -- Options, all optional:
 --   dry_run              true = validate, then return the plan and the statements without running them
 --   auto_increment_margin  default 1000: the counter of p_new goes to at least max(id of p_table) + margin, and at
@@ -32,8 +32,8 @@ DELIMITER $$
 --                        copy_back), and the part_config row is named p_new again. Call it as
 --                        convert_cutover(t, t_new, '{"rollback": true}'): the same two names as the forward call
 --   copy_back            rollback only, default true
--- The part_config row follows the live table: forward, once the RENAME and the tail are done, before the verification;
--- rollback, together with the RENAME. After the RENAME a failure (the tail, the verification, an id collision) leaves
+-- The part_config row follows the live table: it is renamed right after the RENAME, forward and rollback, before the
+-- tail and the verification. After the RENAME a failure (the tail, the verification, an id collision) leaves
 -- the names swapped and says so; after a forward call the rollback call restores them. Rollback copies inserted rows
 -- only: updates and deletes made on the partitioned table are not copied back (deleted rows reappear). Result set and partman.partman_result, one row per step: step, action, statement, message.
 -- Takes GET_LOCK('partman.maintenance') like the scheduled run (so maintenance never works on the tables in
@@ -43,6 +43,7 @@ BEGIN
   DECLARE v_ts, v_tn, v_ns, v_nn VARCHAR(64);
   DECLARE v_old VARCHAR(80);
   DECLARE v_id INT UNSIGNED;
+  DECLARE v_renamed BIGINT UNSIGNED;
   DECLARE v_val JSON;
   DECLARE v_dry, v_rollback, v_pre, v_copyback TINYINT;
   DECLARE v_margin, v_batch, v_lwt_opt BIGINT;
@@ -124,7 +125,16 @@ BEGIN
     -- ---- validation, forward ----
     SET v_id = _config_id(p_new);
     IF v_id IS NULL THEN
-      IF _config_id(p_table) IS NOT NULL AND _convert_partitioned(v_ts, v_tn) THEN
+      SET v_id = _config_id(p_table);
+      IF v_id IS NOT NULL AND _convert_partitioned(v_ts, v_tn) THEN
+        -- a crash or an error behind the RENAME leaves no 'done' row after it: the old table may be the only full copy
+        SELECT MAX(id) INTO v_renamed FROM part_log
+         WHERE config_id = v_id AND action = 'convert_cutover' AND status = 'ok' AND statement LIKE 'RENAME TABLE%';
+        IF v_renamed IS NOT NULL AND _convert_exists(v_ts, v_old)
+           AND NOT EXISTS (SELECT 1 FROM part_log WHERE config_id = v_id AND id > v_renamed
+                              AND action = 'convert_cutover' AND message LIKE 'done: %') THEN
+          CALL _fail('names are swapped, but that call did not finish: rows may be missing. Keep the old table, see part_log');
+        END IF;
         CALL _fail(CONCAT('already converted: ', LEFT(p_table, 64), ' is partitioned and managed (rollback: option rollback)'));
       END IF;
       CALL _fail(CONCAT('not managed: ', LEFT(COALESCE(p_new, 'NULL'), 64)));
@@ -178,6 +188,10 @@ BEGIN
                     WHERE TABLE_SCHEMA = v_ts AND TABLE_NAME = v_old AND INDEX_NAME = 'PRIMARY') THEN
       CALL _fail(CONCAT('no primary key: ', v_ts, '.', v_old));
     END IF;
+  END IF;
+  -- the row of v_id takes the other name behind the RENAME: a leftover row there would stop the call half way
+  IF _config_id(p_table) IS NOT NULL AND _config_id(p_new) IS NOT NULL THEN
+    CALL _fail('both names are in part_config: remove the row that is not of the partitioned table with config_cleanup');
   END IF;
   -- a column generated on one side only would be recomputed by a copy, and its stored values lost
   IF NOT v_rollback OR v_copyback THEN

@@ -1,7 +1,7 @@
 -- part_config follows the live table even when a check after the RENAME fails: forward (a difference found by the
 -- verification), rollback after an update and a delete on the partitioned table, and a rollback whose copy-back fails.
--- Plan: 14 assertions.
-CALL tap.plan(14);
+-- Plan: 24 assertions.
+CALL tap.plan(24);
 CALL tap.set_now('2026-11-10 12:00:00');
 CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 SET @partman_quiet = 1;
@@ -41,4 +41,47 @@ CALL tap.query_is('SELECT COUNT(*) FROM t.u_new', '2', 'u_new keeps every row');
 CALL tap.query_is('SELECT COUNT(*) FROM t.u', '1', 'u is the plain table');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''error'' AND table_name = ''u_new'' AND message LIKE ''rollback failed after the RENAME%Duplicate entry%''', '1', 'logged as a rollback failure');
 CALL tap.lives_ok('CALL partman.run_maintenance_table(''t.u_new'', NULL, FALSE)', 'u_new is maintained');
+
+-- a leftover row under the name of the plain table is refused before anything changes
+CREATE TABLE t.s (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, v INT);
+CALL partman.create_partition('t.s', 'id', '10', '{"premake": 2}');
+ALTER TABLE t.s REMOVE PARTITIONING;
+INSERT INTO t.s (v) VALUES (1), (2), (3);
+CREATE TABLE t.s_new LIKE t.s;
+CALL partman.create_partition('t.s_new', 'id', '10', '{"premake": 2}');
+CALL partman.partition_data_proc('t.s_new', 't.s', NULL);
+INSERT INTO t.s (v) VALUES (4), (5);
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.s'', ''t.s_new'', NULL)', '^partman: both names are in part_config', 'a leftover row is refused');
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''s_old''', '0', 'before the swap');
+CALL partman.config_cleanup('t.s');
+CALL tap.lives_ok('CALL partman.convert_cutover(''t.s'', ''t.s_new'', NULL)', 'without it the cutover runs');
+CALL tap.query_is('SELECT COUNT(*) FROM t.s', '5', 'with the tail');
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.s'', ''t.s_new'', NULL)', '^partman: already converted', 'and is done');
+INSERT INTO partman.part_config (table_schema, table_name, control_column, control_type, partition_type, partition_interval)
+SELECT table_schema, 's_new', control_column, control_type, partition_type, partition_interval FROM partman.part_config WHERE table_name = 's';
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.s'', ''t.s_new'', ''{"rollback": true}'')', '^partman: both names are in part_config', 'the rollback refuses it too');
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''s_new''', '0', 'before the swap');
+
+-- autocommit off: a ROLLBACK after a failed tail does not take the name back, the RENAME stays too
+CREATE TABLE t.f (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, v INT);
+INSERT INTO t.f (v) VALUES (1), (2);
+CREATE TABLE t.f_new LIKE t.f;
+CALL partman.create_partition('t.f_new', 'id', '10', '{"premake": 2}');
+CALL partman.partition_data_proc('t.f_new', 't.f', NULL);
+ALTER TABLE t.f_new ADD CONSTRAINT f_small CHECK (v < 100);
+INSERT INTO t.f (v) VALUES (500);
+DELIMITER $$
+CREATE PROCEDURE t.f_cutover()
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+  CALL partman.convert_cutover('t.f', 't.f_new', NULL);
+END$$
+DELIMITER ;
+SET autocommit = 0;
+CALL t.f_cutover();
+ROLLBACK;
+SET autocommit = 1;
+CALL tap.query_is('SELECT table_name FROM partman.part_config WHERE table_name IN (''f'', ''f_new'')', 'f', 'autocommit off: part_config names the live table');
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.f'', ''t.f_new'', NULL)', 'that call did not finish', 'the same call again says that the conversion did not finish');
+CALL tap.lives_ok('CALL partman.convert_cutover(''t.f'', ''t.f_new'', ''{"rollback": true}'')', 'the rollback runs');
 CALL tap.finish();
