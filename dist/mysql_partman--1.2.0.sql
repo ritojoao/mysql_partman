@@ -831,8 +831,10 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'partman: range_columns_custom bounds come from _encode_time_by';
   ELSEIF p_method = 'range_unix_timestamp' THEN
     SET v_u = UNIX_TIMESTAMP(p_t);
-    -- UNIX_TIMESTAMP gives 0 outside its range (1970 to 3001 on 8.0.28 and later)
-    IF v_u = 0 AND p_t > CAST('1971-01-01 00:00:00' AS DATETIME) THEN
+    -- Past its upper limit UNIX_TIMESTAMP gives 0 on MySQL (year 3001 on 8.0.28 and later) and NULL on MariaDB
+    -- (2038-01-19 before 11.5, 2106 from 11.5). MariaDB also gives NULL at or before the epoch: that is no error,
+    -- the caller leaves out a bound that is NULL.
+    IF COALESCE(v_u, 0) = 0 AND p_t > CAST('1971-01-01 00:00:00' AS DATETIME) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'partman: boundary is outside the range of UNIX_TIMESTAMP';
     END IF;
     RETURN CAST(v_u AS CHAR);
@@ -1068,14 +1070,16 @@ DELIMITER $$
 
 -- Copy the batch selected by p_where (see _batch_range) from p_from into p_tgt and, with p_delete, delete it
 -- from p_from. The caller owns the transaction. Raises an error when the delete removes another number of
--- rows than the insert copied (the source changed under the batch).
+-- rows than the insert copied (the source changed under the batch). With p_delete the SELECT locks the rows it
+-- reads (FOR UPDATE): under READ COMMITTED it would not, and an UPDATE committed before the DELETE would be lost.
 CREATE PROCEDURE _batch_copy(IN p_from TEXT, IN p_tgt TEXT, IN p_cols TEXT, IN p_pk TEXT, IN p_where TEXT,
                              IN p_delete BOOL, OUT p_rows BIGINT)
 BEGIN
   DECLARE v_deleted BIGINT;
 
   SET @partman_q = CONCAT('INSERT INTO ', p_tgt, ' (', p_cols, ') SELECT ', p_cols, ' FROM ', p_from,
-                          ' WHERE ', p_where, ' ORDER BY ', p_pk);
+                          ' WHERE ', p_where, ' ORDER BY ', p_pk,
+                          IF(p_delete, ' FOR UPDATE', ''));
   PREPARE partman_q FROM @partman_q;
   EXECUTE partman_q;
   SET p_rows = ROW_COUNT();
@@ -1337,7 +1341,10 @@ DELIMITER $$
 -- p_encoder and p_decoder are 'schema.function'; p_ctype is the DATA_TYPE and p_coltype the COLUMN_TYPE of the
 -- control column (for the length of a CHAR/VARCHAR and for unsigned). Errors:
 --   - both names must be given, each as schema.function, with only the characters of a plain identifier
---   - each must exist as a FUNCTION, be DETERMINISTIC and take exactly one parameter
+--   - each must exist as a FUNCTION, be DETERMINISTIC, be SQL SECURITY DEFINER and take exactly one parameter. An
+--     INVOKER function called from a partman procedure runs with the rights of the partman definer, so its author
+--     would get them. _encode_time_by and _decode_value_by check it again before each call, since a function can be
+--     replaced later. The owners of the functions must still be trusted: the check and the call are not atomic
 --   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
 --   - every sampled value must fit the control column: text no longer than the column, an integer inside the
@@ -1382,6 +1389,13 @@ BEGIN
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                       AND IS_DETERMINISTIC = 'YES') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be DETERMINISTIC'));
+    END IF;
+    -- before the first call: the sample below runs the function
+    IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                    WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+                      AND SECURITY_TYPE = 'DEFINER') THEN
+      CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be SQL SECURITY DEFINER'));
     END IF;
     IF (SELECT COUNT(*) FROM information_schema.PARAMETERS
          WHERE SPECIFIC_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
@@ -1504,15 +1518,38 @@ DROP PROCEDURE IF EXISTS _convert_maxkey;
 
 DELIMITER $$
 
--- The highest value of column p_key in schema.table, as text; NULL when the table is empty.
-CREATE PROCEDURE _convert_maxkey(IN p_schema VARCHAR(64), IN p_table VARCHAR(64), IN p_key VARCHAR(64), OUT p_max TEXT)
+-- The highest value of column p_key, as a SQL literal to put in a condition: X'..' for binary types (their bytes
+-- are not text: CAST AS CHAR may give NULL), the quoted text otherwise. NULL when there is no row; a NULL maximum
+-- over existing rows is an error. p_schema.p_table says the type of the column; p_from is the FROM clause to read,
+-- NULL = that table.
+CREATE PROCEDURE _convert_maxkey(IN p_schema VARCHAR(64), IN p_table VARCHAR(64), IN p_key VARCHAR(64), IN p_from TEXT,
+                                 OUT p_lit TEXT)
 BEGIN
+  DECLARE v_type VARCHAR(64);
+  DECLARE v_from TEXT DEFAULT COALESCE(p_from, CONCAT(_qi(p_schema), '.', _qi(p_table)));
+  DECLARE v_max TEXT DEFAULT CONCAT('MAX(', _qi(p_key), ')');
+
+  SELECT DATA_TYPE INTO v_type FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_table AND COLUMN_NAME = p_key;
   SET @partman_cv_mk = NULL;
-  SET @partman_cv_sql = CONCAT('SELECT CAST(MAX(', _qi(p_key), ') AS CHAR) INTO @partman_cv_mk FROM ', _qi(p_schema), '.', _qi(p_table));
+  SET @partman_cv_sql = CONCAT('SELECT ', IF(v_type IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'),
+    CONCAT('IF(', v_max, ' IS NULL, NULL, CONCAT(''X'''''', HEX(', v_max, '), ''''''''))'),
+    CONCAT('IF(CAST(', v_max, ' AS CHAR) IS NULL, NULL, QUOTE(CAST(', v_max, ' AS CHAR)))')),
+    ' INTO @partman_cv_mk FROM ', v_from);
   PREPARE partman_cv FROM @partman_cv_sql;
   EXECUTE partman_cv;
   DEALLOCATE PREPARE partman_cv;
-  SET p_max = @partman_cv_mk, @partman_cv_sql = NULL, @partman_cv_mk = NULL;
+  SET p_lit = @partman_cv_mk;
+  IF p_lit IS NULL THEN
+    SET @partman_cv_sql = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_from, ') INTO @partman_cv_mk');
+    PREPARE partman_cv FROM @partman_cv_sql;
+    EXECUTE partman_cv;
+    DEALLOCATE PREPARE partman_cv;
+    IF @partman_cv_mk THEN
+      CALL _fail(CONCAT('cannot read the highest value of column ', LEFT(p_key, 30), ' of ', LEFT(p_schema, 20), '.', LEFT(p_table, 20)));
+    END IF;
+  END IF;
+  SET @partman_cv_sql = NULL, @partman_cv_mk = NULL;
 END$$
 
 DELIMITER ;
@@ -1525,23 +1562,35 @@ DELIMITER $$
 --   p_next   the table that takes the name p_live
 --   p_plain  the one of the two that is the plain table (p_live going forward, p_next on rollback): its primary key
 --            says which rows the other lacks
--- Steps: (1) raise the AUTO_INCREMENT of p_next to at least the counter of p_live and max(id of p_live) + p_margin,
--- before the RENAME, so p_next never hands out an id p_live handed out; (2) read the watermark, the highest key
--- of p_next; (3) one RENAME TABLE p_live TO p_park, p_next TO p_live under lock_wait_timeout = p_lwt (retried by _exec
--- as the part_config row says); no LOCK TABLES, so the same sequence runs on MySQL and MariaDB; (4) when p_tail,
--- the rows of p_park from the watermark up that p_live lacks (_convert_tail). A failure before the RENAME leaves the
--- names as they were. @partman_cv_swapped is 1 from the moment the RENAME has succeeded.
+-- Steps: (1) read the watermark, the highest key of p_next, when the first primary key column is the AUTO_INCREMENT
+-- one; any other key may get new rows below it, so then there is none and the tail looks at every row; when p_tail,
+-- keep the primary keys p_next holds from the watermark up (all of them without one) in the temporary table
+-- partman_tail_keys, read before p_next takes traffic; (2) before
+-- every attempt of the RENAME, raise the AUTO_INCREMENT of p_next to at least the counter of p_live and
+-- max(id of p_live) + p_margin, so p_next never hands out an id p_live handed out (p_live takes inserts while the
+-- RENAME waits); (3) one RENAME TABLE p_live TO p_park, p_next TO p_live under lock_wait_timeout = p_lwt (retried as
+-- the part_config row says); no LOCK TABLES, so the same sequence runs on MySQL and MariaDB; then, when p_cfg_name is
+-- not NULL, the part_config row is renamed to it at once; (4) when p_tail, the rows of p_park from the watermark up
+-- whose key p_next did not hold at (1) (_convert_tail): a row deleted from p_live after the RENAME is in that list and
+-- so is not inserted again. A failure before the RENAME leaves the names as they were. @partman_cv_swapped is
+-- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
+-- given to p_next: ids may be in both tables, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
 -- runs nothing and only logs and lists the statements.
 CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_live VARCHAR(64),
                                IN p_next VARCHAR(64), IN p_park VARCHAR(64), IN p_plain VARCHAR(64),
                                IN p_margin BIGINT, IN p_lwt INT UNSIGNED, IN p_batch BIGINT, IN p_dry BOOL,
-                               IN p_tail BOOL, OUT p_rows BIGINT, OUT p_wm TEXT)
+                               IN p_tail BOOL, IN p_cfg_name VARCHAR(64), OUT p_rows BIGINT, OUT p_wm TEXT,
+                               OUT p_collision TEXT)
 BEGIN
   DECLARE v_auto, v_key VARCHAR(64);
-  DECLARE v_join TEXT;
+  DECLARE v_join, v_kjoin, v_pk, v_opk, v_idx, v_from_wm TEXT;
   DECLARE v_c_live, v_c_next, v_target BIGINT UNSIGNED;
-  DECLARE v_max BIGINT UNSIGNED;
+  DECLARE v_max, v_new BIGINT UNSIGNED;
+  DECLARE v_try, v_retries, v_sleep INT UNSIGNED DEFAULT 0;
+  DECLARE v_errno INT DEFAULT 0;
+  DECLARE v_cols TEXT;
+  DECLARE v_wm_key BOOL;
   DECLARE v_sql TEXT;
   DECLARE v_ok BOOL;
   DECLARE v_msg TEXT;
@@ -1553,7 +1602,7 @@ BEGIN
     RESIGNAL;
   END;
 
-  SET p_rows = 0, p_wm = NULL, @partman_cv_swapped = 0;
+  SET p_rows = 0, p_wm = NULL, p_collision = NULL, @partman_cv_swapped = 0;
 
   -- the key of the plain table: its first primary key column finds the tail, all of them identify a row
   SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
@@ -1561,59 +1610,122 @@ BEGIN
   IF v_key IS NULL THEN
     CALL _fail(CONCAT('no primary key: ', p_schema, '.', p_plain));
   END IF;
-  SELECT GROUP_CONCAT(CONCAT('n.', _qi(COLUMN_NAME), ' = o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ' AND ')
-    INTO v_join FROM information_schema.STATISTICS
+  SELECT GROUP_CONCAT(CONCAT('n.', _qi(COLUMN_NAME), ' = o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ' AND '),
+         GROUP_CONCAT(CONCAT('k.', _qi(COLUMN_NAME), ' = o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ' AND '),
+         GROUP_CONCAT(_qi(COLUMN_NAME) ORDER BY SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT('o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT(_qi(COLUMN_NAME), IF(SUB_PART IS NULL, '', CONCAT('(', SUB_PART, ')')))
+                      ORDER BY SEQ_IN_INDEX SEPARATOR ', ')
+    INTO v_join, v_kjoin, v_pk, v_opk, v_idx FROM information_schema.STATISTICS
    WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_plain AND INDEX_NAME = 'PRIMARY';
 
   SET SESSION lock_wait_timeout = p_lwt;
+  CALL _move_columns(p_schema, p_live, p_schema, p_next, NULL, v_cols);
 
-  -- 1. the counter
-  SELECT COLUMN_NAME INTO v_auto FROM information_schema.COLUMNS
-   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_live AND EXTRA LIKE '%auto_increment%' LIMIT 1;
-  IF v_auto IS NOT NULL THEN
-    CALL _convert_counter(p_schema, p_live, v_c_live);
-    CALL _convert_counter(p_schema, p_next, v_c_next);
-    SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_live));
+  -- 1. the watermark
+  SELECT COUNT(*) INTO v_wm_key FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_plain AND COLUMN_NAME = v_key AND EXTRA LIKE '%auto_increment%';
+  IF v_wm_key THEN
+    CALL _convert_maxkey(p_schema, p_next, v_key, NULL, p_wm);
+  END IF;
+  SET v_from_wm = IF(p_wm IS NULL, '1 = 1', CONCAT('o.', _qi(v_key), ' >= ', p_wm));
+  -- the keys p_next holds before it takes traffic: after the RENAME a key missing from it may just have been deleted
+  IF p_tail AND NOT p_dry THEN
+    DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
+    SET @partman_cv_sql = CONCAT('CREATE TEMPORARY TABLE partman_tail_keys (PRIMARY KEY (', v_idx, ')) ENGINE=InnoDB AS SELECT ',
+                                 v_pk, ' FROM ', v_qs, _qi(p_next), ' LIMIT 0');
     PREPARE partman_cv FROM @partman_cv_sql;
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
-    SET v_max = COALESCE(@partman_cv_max, 0);
-    SET v_target = GREATEST(COALESCE(v_c_live, 1), v_max + p_margin, COALESCE(v_c_next, 1));
-    SET v_sql = CONCAT('ALTER TABLE ', v_qs, _qi(p_next), ' AUTO_INCREMENT = ', v_target);
-    CALL _exec(p_cfg, 'convert_cutover', v_sql, p_dry, v_ok, v_msg);
-    IF NOT v_ok THEN
+    SET @partman_cv_sql = CONCAT('INSERT INTO partman_tail_keys (', v_pk, ') SELECT ', v_opk, ' FROM ', v_qs, _qi(p_next),
+                                 ' o WHERE ', v_from_wm);
+    PREPARE partman_cv FROM @partman_cv_sql;
+    EXECUTE partman_cv;
+    DEALLOCATE PREPARE partman_cv;
+  END IF;
+
+  -- 2. and 3. the counter, then the RENAME; both again on every retry
+  SELECT COLUMN_NAME INTO v_auto FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_live AND EXTRA LIKE '%auto_increment%' LIMIT 1;
+  SET v_retries = LEAST(COALESCE((SELECT lock_retries FROM part_config WHERE id = p_cfg), 3), 100),
+      v_sleep = LEAST(COALESCE((SELECT lock_retry_sleep FROM part_config WHERE id = p_cfg), 2), 3600);
+  SET v_sql = CONCAT('RENAME TABLE ', v_qs, _qi(p_live), ' TO ', v_qs, _qi(p_park), ', ', v_qs, _qi(p_next), ' TO ', v_qs, _qi(p_live));
+  attempt: LOOP
+    SET v_try = v_try + 1, v_errno = 0, v_msg = NULL;
+    IF v_auto IS NOT NULL THEN
+      CALL _convert_counter(p_schema, p_live, v_c_live);
+      CALL _convert_counter(p_schema, p_next, v_c_next);
+      SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_live));
+      PREPARE partman_cv FROM @partman_cv_sql;
+      EXECUTE partman_cv;
+      DEALLOCATE PREPARE partman_cv;
+      SET v_max = COALESCE(@partman_cv_max, 0);
+      SET v_new = GREATEST(COALESCE(v_c_live, 1), v_max + p_margin, COALESCE(v_c_next, 1));
+      IF v_target IS NULL OR v_new > v_target THEN
+        SET v_target = v_new;
+        SET @partman_cv_sql = CONCAT('ALTER TABLE ', v_qs, _qi(p_next), ' AUTO_INCREMENT = ', v_target);
+        CALL _exec(p_cfg, 'convert_cutover', @partman_cv_sql, p_dry, v_ok, v_msg);
+        IF NOT v_ok THEN
+          SET SESSION lock_wait_timeout = v_old_lwt;
+          CALL _fail(CONCAT('cutover aborted, no name changed: ', v_msg));
+        END IF;
+        INSERT INTO partman_result (action, statement, message)
+        VALUES ('auto_increment', CONCAT('ALTER TABLE ', v_qs, _qi(p_next), ' AUTO_INCREMENT = ', v_target),
+                CONCAT(IF(p_dry, 'would raise', 'raised'), ' the counter of ', p_next, ' from ', COALESCE(v_c_next, 1), ' to ',
+                       v_target, ' (counter of ', p_live, ' ', COALESCE(v_c_live, 1), ', max id ', v_max, ', margin ', p_margin, ')'));
+      END IF;
+    END IF;
+    IF p_dry THEN
+      CALL _exec(p_cfg, 'convert_cutover', v_sql, p_dry, v_ok, v_msg);
+      LEAVE attempt;
+    END IF;
+    BEGIN
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_msg = MESSAGE_TEXT;
+      SET @partman_ddl = v_sql;
+      PREPARE partman_ddl FROM @partman_ddl;
+      EXECUTE partman_ddl;
+    END;
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+      DEALLOCATE PREPARE partman_ddl;
+      SET @partman_ddl = NULL;
+    END;
+    IF v_errno = 0 THEN
+      CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, NULL);
+      LEAVE attempt;
+    ELSEIF v_errno IN (1205, 1213) AND v_try <= v_retries THEN
+      CALL _log(p_cfg, 'convert_cutover', 'retry', v_sql, CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
+      DO SLEEP(v_sleep);
+    ELSE
+      CALL _log(p_cfg, 'convert_cutover', 'error', v_sql, CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
       SET SESSION lock_wait_timeout = v_old_lwt;
       CALL _fail(CONCAT('cutover aborted, no name changed: ', v_msg));
     END IF;
-    INSERT INTO partman_result (action, statement, message)
-    VALUES ('auto_increment', v_sql, CONCAT(IF(p_dry, 'would raise', 'raised'), ' the counter of ', p_next, ' from ',
-            COALESCE(v_c_next, 1), ' to ', v_target, ' (counter of ', p_live, ' ', COALESCE(v_c_live, 1), ', max id ', v_max,
-            ', margin ', p_margin, ')'));
-  END IF;
-
-  -- 2. the watermark
-  SET @partman_cv_sql = CONCAT('SELECT CAST(MAX(', _qi(v_key), ') AS CHAR) INTO @partman_cv_wm FROM ', v_qs, _qi(p_next));
-  PREPARE partman_cv FROM @partman_cv_sql;
-  EXECUTE partman_cv;
-  DEALLOCATE PREPARE partman_cv;
-  SET p_wm = @partman_cv_wm;
-
-  -- 3. the RENAME
-  SET v_sql = CONCAT('RENAME TABLE ', v_qs, _qi(p_live), ' TO ', v_qs, _qi(p_park), ', ', v_qs, _qi(p_next), ' TO ', v_qs, _qi(p_live));
-  CALL _exec(p_cfg, 'convert_cutover', v_sql, p_dry, v_ok, v_msg);
+  END LOOP;
   SET SESSION lock_wait_timeout = v_old_lwt;
-  IF NOT v_ok THEN
-    CALL _fail(CONCAT('cutover aborted, no name changed: ', v_msg));
-  END IF;
   INSERT INTO partman_result (action, statement, message)
   VALUES ('rename', v_sql, IF(p_dry, 'would swap the names in one atomic statement', 'swapped the names in one atomic statement'));
   IF NOT p_dry THEN
     SET @partman_cv_swapped = 1;
+    IF p_cfg_name IS NOT NULL THEN
+      UPDATE part_config SET table_name = p_cfg_name WHERE id = p_cfg;
+    END IF;
+    IF v_auto IS NOT NULL THEN
+      SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_park));
+      PREPARE partman_cv FROM @partman_cv_sql;
+      EXECUTE partman_cv;
+      DEALLOCATE PREPARE partman_cv;
+      SET v_max = COALESCE(@partman_cv_max, 0);
+      IF v_max >= v_target THEN
+        SET p_collision = CONCAT('id collision, ids ', v_target, ' to ', v_max, ' of ', p_park, ' may be reused in ', p_live);
+      END IF;
+    END IF;
   END IF;
 
   -- 4. the tail
-  SET v_sql = CONCAT('INSERT INTO ', v_qs, _qi(p_live), ' SELECT o.* FROM ', v_qs, _qi(p_park), ' o WHERE o.', _qi(v_key),
-                     IF(p_wm IS NULL, ' IS NOT NULL', CONCAT(' >= ', QUOTE(p_wm))),
+  SET v_sql = CONCAT('INSERT INTO ', v_qs, _qi(p_live), ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_qs, _qi(p_park),
+                     ' o WHERE ', v_from_wm, ' AND NOT EXISTS (SELECT 1 FROM partman_tail_keys k WHERE ', v_kjoin, ')',
                      ' AND NOT EXISTS (SELECT 1 FROM ', v_qs, _qi(p_live), ' n WHERE ', v_join, ')');
   IF NOT p_tail THEN
     INSERT INTO partman_result (action, statement, message) VALUES ('tail', NULL, 'skipped (copy_back is off)');
@@ -1621,7 +1733,8 @@ BEGIN
     INSERT INTO partman_result (action, statement, message)
     VALUES ('tail', v_sql, CONCAT('would copy in batches of ', p_batch, ' the rows of ', p_park, ' that ', p_live, ' lacks'));
   ELSE
-    CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_key, v_join, p_wm, p_batch, p_rows);
+    CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_pk, v_opk, v_from_wm, v_kjoin, v_join, p_batch, p_rows);
+    DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
     CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, CONCAT('tail: ', p_rows, ' rows copied from ', p_park, ' to ', p_live));
     INSERT INTO partman_result (action, statement, message)
     VALUES ('tail', v_sql, CONCAT(p_rows, ' rows copied from ', p_park, ' to ', p_live));
@@ -1633,46 +1746,50 @@ DROP PROCEDURE IF EXISTS _convert_tail;
 
 DELIMITER $$
 
--- Behind convert_cutover: copy the rows of the source table that the target lacks, in batches of p_batch rows by key.
--- Rows from p_wm (inclusive) up, by p_key (NULL = from the start); a row counts as present when p_join holds
--- for some row n of the target and the row o of the source (n.`id` = o.`id` AND ...). So the copy is idempotent:
--- run again it copies nothing, and one that stopped halfway is finished by the next run. p_rows = rows inserted.
--- The caller owns the transaction mode; every batch is its own statement.
+-- Behind convert_cutover (_convert_swap): copy the rows written to the source table that the target never had. First
+-- the keys to copy go to the temporary table partman_tail_todo: the rows o of the source that hold p_from and whose
+-- key is not in partman_tail_keys k (p_kjoin), the keys the target held before it took traffic. So a row deleted from
+-- the target since then is not inserted again. Then they are copied in batches of p_batch rows. A row counts as
+-- present when p_join holds for some row n of the target and the row o of the source (n.`id` = o.`id` AND ...), so
+-- a copied row is never duplicated. p_pk and p_opk list the primary key columns, plain and as o.`col`; p_rows = rows
+-- inserted. The columns are listed by name (_move_columns): INVISIBLE ones are carried, generated ones are computed
+-- by the target. The caller owns the transaction mode; every batch is its own statement.
 CREATE PROCEDURE _convert_tail(IN p_ss VARCHAR(64), IN p_st VARCHAR(64), IN p_ds VARCHAR(64), IN p_dt VARCHAR(64),
-                               IN p_key VARCHAR(64), IN p_join TEXT, IN p_wm TEXT, IN p_batch BIGINT,
-                               OUT p_rows BIGINT)
+                               IN p_pk TEXT, IN p_opk TEXT, IN p_from TEXT, IN p_kjoin TEXT, IN p_join TEXT,
+                               IN p_batch BIGINT, OUT p_rows BIGINT)
 BEGIN
   DECLARE v_src, v_dst VARCHAR(140);
-  DECLARE v_cur, v_hi TEXT DEFAULT NULL;
-  DECLARE v_lo TEXT;
-  DECLARE v_first BOOL DEFAULT TRUE;
+  DECLARE v_lo, v_max BIGINT UNSIGNED DEFAULT 1;
   DECLARE v_rows BIGINT;
+  DECLARE v_cols TEXT;
 
-  SET p_rows = 0, v_cur = p_wm,
+  SET p_rows = 0,
       v_src = CONCAT(_qi(p_ss), '.', _qi(p_st)), v_dst = CONCAT(_qi(p_ds), '.', _qi(p_dt));
-  batches: LOOP
-    SET v_lo = IF(v_cur IS NULL, '', CONCAT(' AND o.', _qi(p_key), IF(v_first, ' >= ', ' > '), QUOTE(v_cur)));
-    SET @partman_ct_hi = NULL;
-    SET @partman_ct_sql = CONCAT('SELECT CAST(MAX(k) AS CHAR) INTO @partman_ct_hi FROM (SELECT o.', _qi(p_key),
-                                 ' AS k FROM ', v_src, ' o WHERE 1 = 1', v_lo, ' ORDER BY o.', _qi(p_key),
-                                 ' LIMIT ', p_batch, ') x');
-    PREPARE partman_ct FROM @partman_ct_sql;
-    EXECUTE partman_ct;
-    DEALLOCATE PREPARE partman_ct;
-    SET v_hi = @partman_ct_hi;
-    IF v_hi IS NULL THEN
-      LEAVE batches;
-    END IF;
-    SET @partman_ct_sql = CONCAT('INSERT INTO ', v_dst, ' SELECT o.* FROM ', v_src, ' o WHERE 1 = 1', v_lo,
-                                 ' AND o.', _qi(p_key), ' <= ', QUOTE(v_hi),
+  CALL _move_columns(p_ss, p_st, p_ds, p_dt, NULL, v_cols);
+  DROP TEMPORARY TABLE IF EXISTS partman_tail_todo;
+  SET @partman_ct_sql = CONCAT('CREATE TEMPORARY TABLE partman_tail_todo (partman_seq BIGINT UNSIGNED NOT NULL AUTO_INCREMENT ',
+                               'PRIMARY KEY) ENGINE=InnoDB AS SELECT ', p_pk, ' FROM ', v_src, ' LIMIT 0');
+  PREPARE partman_ct FROM @partman_ct_sql;
+  EXECUTE partman_ct;
+  DEALLOCATE PREPARE partman_ct;
+  SET @partman_ct_sql = CONCAT('INSERT INTO partman_tail_todo (', p_pk, ') SELECT ', p_opk, ' FROM ', v_src, ' o WHERE ', p_from,
+                               ' AND NOT EXISTS (SELECT 1 FROM partman_tail_keys k WHERE ', p_kjoin, ') ORDER BY ', p_opk);
+  PREPARE partman_ct FROM @partman_ct_sql;
+  EXECUTE partman_ct;
+  DEALLOCATE PREPARE partman_ct;
+  SELECT COALESCE(MAX(partman_seq), 0) INTO v_max FROM partman_tail_todo;
+  WHILE v_lo <= v_max DO
+    SET @partman_ct_sql = CONCAT('INSERT INTO ', v_dst, ' (', v_cols, ') SELECT ', v_cols, ' FROM partman_tail_todo JOIN ', v_src,
+                                 ' o USING (', p_pk, ') WHERE partman_seq >= ', v_lo, ' AND partman_seq < ', v_lo + p_batch,
                                  ' AND NOT EXISTS (SELECT 1 FROM ', v_dst, ' n WHERE ', p_join, ')');
     PREPARE partman_ct FROM @partman_ct_sql;
     EXECUTE partman_ct;
     SET v_rows = ROW_COUNT();
     DEALLOCATE PREPARE partman_ct;
-    SET p_rows = p_rows + v_rows, v_cur = v_hi, v_first = FALSE;
-  END LOOP;
-  SET @partman_ct_sql = NULL, @partman_ct_hi = NULL;
+    SET p_rows = p_rows + v_rows, v_lo = v_lo + p_batch;
+  END WHILE;
+  DROP TEMPORARY TABLE partman_tail_todo;
+  SET @partman_ct_sql = NULL;
 END$$
 
 DELIMITER ;
@@ -1682,7 +1799,8 @@ DELIMITER $$
 
 -- Behind convert_verify and convert_cutover: count rows and checksum the rows of schema.table (source) and of the
 -- other table (new), the same WHERE on both, and log one convert_verify row (ok or error) for p_cfg.
--- p_expr: the comma list of column expressions to checksum, NULL = the first 16 columns of the source.
+-- p_expr: the comma list of column expressions to checksum, NULL = the first 16 columns of the source (binary types as
+-- HEX: CAST AS CHAR of bytes that are not text is NULL, the same for any value).
 -- p_where: a condition on both tables or NULL. p_checksum 0 = only count. It raises nothing about the comparison:
 -- p_ok is 1 when equal, p_msg says what was compared or the first check that differs ("row_count: ..." or "checksum: ...").
 -- It reads only: no lock beyond the consistent read of each statement.
@@ -1700,7 +1818,9 @@ BEGIN
 
   IF p_checksum AND v_expr IS NULL THEN
     SET SESSION group_concat_max_len = 65536;
-    SELECT GROUP_CONCAT(CONCAT('IFNULL(CAST(', _qi(COLUMN_NAME), ' AS CHAR), ''<null>'')') ORDER BY ORDINAL_POSITION SEPARATOR ',')
+    SELECT GROUP_CONCAT(CONCAT('IFNULL(', IF(DATA_TYPE IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'),
+                                             CONCAT('HEX(', _qi(COLUMN_NAME), ')'), CONCAT('CAST(', _qi(COLUMN_NAME), ' AS CHAR)')),
+                               ', ''<null>'')') ORDER BY ORDINAL_POSITION SEPARATOR ',')
       INTO v_expr
       FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = p_ss AND TABLE_NAME = p_st AND ORDINAL_POSITION <= 16;
@@ -1752,7 +1872,8 @@ DELIMITER $$
 CREATE PROCEDURE _create_partition(IN p_table VARCHAR(261), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                    IN p_interval VARCHAR(32), IN p_options JSON, IN p_min_premake INT)
 main: BEGIN
-  DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
+  DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema, v_engine VARCHAR(64);
+  DECLARE v_badkey VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_coltype, v_tz VARCHAR(64);
   DECLARE v_pm VARCHAR(32) DEFAULT 'range_columns';
@@ -1816,6 +1937,11 @@ main: BEGIN
   IF p_type IS NOT NULL AND p_type NOT IN ('time', 'id') THEN
     CALL _fail('type must be ''time'' or ''id''');
   END IF;
+  -- MariaDB does not validate a JSON parameter, and JSON_CONTAINS_PATH gives NULL for text it cannot parse: every
+  -- option, dry_run included, would be skipped
+  IF p_options IS NOT NULL AND COALESCE(JSON_VALID(p_options), 0) = 0 THEN
+    CALL _fail('options must be a JSON object');
+  END IF;
 
   IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')) THEN
@@ -1823,6 +1949,11 @@ main: BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
     CALL _fail(CONCAT('already managed: ', p_table));
+  END IF;
+  -- MariaDB also partitions MyISAM and Aria, which copy and move rows without transactions
+  SELECT MAX(ENGINE) INTO v_engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table;
+  IF v_engine <> 'InnoDB' THEN
+    CALL _fail(CONCAT('table must be InnoDB, engine is ', v_engine));
   END IF;
   SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE), MAX(IS_NULLABLE) INTO v_col, v_ctype, v_coltype, v_nullable
     FROM information_schema.COLUMNS
@@ -2321,8 +2452,49 @@ main: BEGIN
         -- through the procedure: a custom decoder is a user function, which only dynamic SQL can call
         CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_min AS CHAR), v_min_t);
         CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_max AS CHAR), v_max_t);
+        -- a routine installed without strict mode gets NULL, not an error, for text that is not a time
+        IF v_start_t IS NULL AND @partman_min IS NOT NULL AND v_min_t IS NULL THEN
+          CALL _fail('the smallest value of the control column is not a valid time; fix it or pass start_partition');
+        END IF;
+        IF @partman_max IS NOT NULL AND v_max_t IS NULL THEN
+          CALL _fail('the largest value of the control column is not a valid time; fix it');
+        END IF;
       ELSE
         SET v_min_i = CAST(@partman_min AS SIGNED), v_max_i = CAST(@partman_max AS SIGNED);
+      END IF;
+    END IF;
+
+    -- Every PRIMARY and UNIQUE key must hold the control column, or the ALTER fails (error 1503): checked here so
+    -- that dry_run does not approve it. The text is the server's.
+    SET v_badkey = (SELECT INDEX_NAME FROM information_schema.STATISTICS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND NON_UNIQUE = 0
+                     GROUP BY INDEX_NAME
+                    HAVING SUM(COALESCE(COLUMN_NAME = v_col, 0)) = 0
+                     ORDER BY INDEX_NAME <> 'PRIMARY'
+                     LIMIT 1);
+    IF v_badkey = 'PRIMARY' THEN
+      CALL _fail('A PRIMARY KEY must include all columns in the table''s partitioning function');
+    ELSEIF v_badkey IS NOT NULL THEN
+      CALL _fail('A UNIQUE INDEX must include all columns in the table''s partitioning function');
+    END IF;
+    -- The same rule covers the subpartitioning columns: each KEY column, or a HASH expression that is one column.
+    -- The columns of a longer HASH expression are not read here: the ALTER checks them.
+    IF v_sn IS NOT NULL THEN
+      SET v_badkey = (SELECT s.INDEX_NAME
+                        FROM information_schema.STATISTICS AS s
+                        JOIN information_schema.COLUMNS AS c
+                          ON c.TABLE_SCHEMA = v_schema AND c.TABLE_NAME = v_table
+                         AND IF(v_sm = 'key', LOCATE(_qi(c.COLUMN_NAME), v_sx) > 0,
+                                c.COLUMN_NAME = TRIM(BOTH '`' FROM v_sx))
+                       WHERE s.TABLE_SCHEMA = v_schema AND s.TABLE_NAME = v_table AND s.NON_UNIQUE = 0
+                       GROUP BY s.INDEX_NAME, c.COLUMN_NAME
+                      HAVING SUM(COALESCE(s.COLUMN_NAME = c.COLUMN_NAME, 0)) = 0
+                       ORDER BY s.INDEX_NAME <> 'PRIMARY'
+                       LIMIT 1);
+      IF v_badkey = 'PRIMARY' THEN
+        CALL _fail('A PRIMARY KEY must include all columns in the table''s partitioning function');
+      ELSEIF v_badkey IS NOT NULL THEN
+        CALL _fail('A UNIQUE INDEX must include all columns in the table''s partitioning function');
       END IF;
     END IF;
 
@@ -2656,8 +2828,13 @@ DELIMITER $$
 --   p_kind  'time' (value in p_t) or 'id' (value in p_i); must match the table
 -- Does nothing when the value is below the last bound (the partition exists). Raises an error, creating
 -- nothing, when more than max_partitions_per_run partitions are needed, when the table would pass 8192
--- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), when the
--- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
+-- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), or when the
+-- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)".
+-- Partitions are added in statements of at most 400. Each statement is atomic, the call is not: when one fails,
+-- the partitions of the earlier statements stay (DDL cannot be rolled back), the error says how many, and calling
+-- again continues from the new last bound.
+-- Unless p_bulk, no statement is run while a transaction open longer than long_trx_threshold holds a metadata
+-- lock on the table, as in maintenance.
 --   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
 --           pmax_repair_max_rows check do not apply; the 8192 limit still does
 -- Unless p_bulk, it holds GET_LOCK('partman.maintenance') and GET_LOCK('partman_data_<id>', 0) and raises an error when
@@ -2689,6 +2866,9 @@ proc: BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_locked, v_dlocked BOOL DEFAULT FALSE;
   DECLARE v_pd, v_undo TINYINT;
+  DECLARE v_trx INT UNSIGNED;
+  DECLARE v_blk VARCHAR(80);
+  DECLARE v_made, v_batch BIGINT DEFAULT 0;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     IF v_dlocked THEN
@@ -2705,9 +2885,9 @@ proc: BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch, has_pmax,
-         sub_partitions, partition_data_directory, datetime_string
+         sub_partitions, partition_data_directory, datetime_string, long_trx_threshold
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
-         v_sn, v_dd, v_dts
+         v_sn, v_dd, v_dts, v_trx
     FROM part_config WHERE id = p_id;
   SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   IF v_ptype <> p_kind THEN
@@ -2803,7 +2983,7 @@ proc: BEGIN
   -- At most 400 partitions per statement (keeps the statement text small); each one leaves pmax in place.
   SET v_done = 0;
   chunk: WHILE v_done < v_k DO
-    SET v_j = v_done, v_list = '';
+    SET v_j = v_done, v_list = '', v_batch = 0;
     WHILE v_j < v_k AND v_j < v_done + 400 DO
       IF p_kind = 'time' THEN
         SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
@@ -2828,6 +3008,7 @@ proc: BEGIN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                               v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+          SET v_batch = v_batch + 1;
         END IF;
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
@@ -2835,6 +3016,7 @@ proc: BEGIN
                             IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
                                CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
                             _part_place(CONCAT('p', v_i_lo), v_sn, v_dd), ', ');
+        SET v_batch = v_batch + 1;
       END IF;
       SET v_j = v_j + 1;
     END WHILE;
@@ -2850,12 +3032,38 @@ proc: BEGIN
     ELSE
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
     END IF;
+    -- the check of _maintain_core: behind such a transaction the ALTER would queue, and every new query behind it
+    IF v_trx > 0 AND NOT p_bulk THEN
+      SET v_blk = NULL;
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
+        -- SYSDATE() is the real clock; NOW() follows SET timestamp. trx_started is in the server's time zone,
+        -- the session may be in another one (the table's)
+        SET v_blk = (SELECT th.PROCESSLIST_ID
+                       FROM performance_schema.metadata_locks AS ml
+                       JOIN performance_schema.threads AS th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+                       JOIN information_schema.INNODB_TRX AS trx ON trx.trx_mysql_thread_id = th.PROCESSLIST_ID
+                      WHERE ml.OBJECT_TYPE = 'TABLE' AND ml.LOCK_STATUS = 'GRANTED'
+                        AND ml.OBJECT_SCHEMA = v_schema
+                        AND ml.OBJECT_NAME = v_table
+                        AND th.PROCESSLIST_ID <> CONNECTION_ID()
+                        AND TIMESTAMPDIFF(SECOND, trx.trx_started, CONVERT_TZ(SYSDATE(), @@SESSION.time_zone, 'SYSTEM')) > v_trx
+                      ORDER BY trx.trx_started
+                      LIMIT 1);
+      END;
+      IF v_blk IS NOT NULL THEN
+        SET v_ok = FALSE,
+            v_msg = CONCAT('session ', v_blk, ' holds a metadata lock on the table in a long transaction');
+        LEAVE chunk;
+      END IF;
+    END IF;
     SET SESSION lock_wait_timeout = v_lwt;
     CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF NOT v_ok THEN
       LEAVE chunk;
     END IF;
+    SET v_made = v_made + v_batch;
   END WHILE;
   CALL _tz_leave(v_old_tz);
   IF v_dlocked THEN
@@ -2867,7 +3075,7 @@ proc: BEGIN
     SET v_locked = FALSE;
   END IF;
   IF NOT v_ok THEN
-    CALL _fail(v_msg);
+    CALL _fail(IF(v_made = 0, v_msg, CONCAT(v_made, ' partitions kept, call again to resume: ', v_msg)));
   END IF;
 END$$
 
@@ -3040,6 +3248,14 @@ BEGIN
     IF p_val IS NULL THEN
       SET p_t = NULL;
     ELSE
+      -- checked again before every call: the function can be replaced after create_partition, and an INVOKER body
+      -- would run with the rights of the partman definer. A check and a call are not atomic.
+      IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                      WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(p_decoder, '.', 1)
+                        AND ROUTINE_NAME = SUBSTRING_INDEX(p_decoder, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+                        AND SECURITY_TYPE = 'DEFINER') THEN
+        CALL _fail('time_decoder must be SQL SECURITY DEFINER');
+      END IF;
       SET @partman_cd = NULL;
       SET @partman_q = CONCAT('SELECT ', _qi(SUBSTRING_INDEX(p_decoder, '.', 1)), '.', _qi(SUBSTRING_INDEX(p_decoder, '.', -1)),
                               '(', QUOTE(p_val), ') INTO @partman_cd');
@@ -3079,6 +3295,9 @@ DELIMITER $$
 -- GET_LOCK('partman_data_<id>', 0) and, like a dry run, refuses a table where partition_data_proc or
 -- undo_partition_proc is unfinished. The session lock_wait_timeout,
 -- group_concat_max_len and time zone are restored also when a statement fails.
+-- Refused before any statement, as maintenance does: an id table whose MAX(control column) is more than
+-- max_partitions_per_run partitions ahead (also on a dry run), and, on a real run, a transaction open longer than
+-- long_trx_threshold that holds a metadata lock on the table. A retention alert (INSTANT columns) is an error too.
 -- Result set and partman.partman_result, one row per statement:
 --   action, statement, message   (message is NULL; a dry run only logs and returns the statements)
 CREATE PROCEDURE _drop_partition(IN p_table VARCHAR(261), IN p_kind VARCHAR(8), IN p_retention VARCHAR(32),
@@ -3093,6 +3312,14 @@ BEGIN
   DECLARE v_lwt INT UNSIGNED;
   DECLARE v_n, v_i_max, v_base BIGINT;
   DECLARE v_sn BIGINT;
+  DECLARE v_pm VARCHAR(32);
+  DECLARE v_haspmax TINYINT;
+  DECLARE v_offset, v_interval_n, v_maxrun, v_premake, v_i_last, v_i_target BIGINT;
+  DECLARE v_interval VARCHAR(32);
+  DECLARE v_iunit VARCHAR(8);
+  DECLARE v_trx INT UNSIGNED;
+  DECLARE v_blk VARCHAR(80);
+  DECLARE v_alert BOOL DEFAULT FALSE;
   DECLARE v_failed BOOL DEFAULT FALSE;
   DECLARE v_msg TEXT;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -3119,8 +3346,11 @@ BEGIN
     CALL _fail(CONCAT('not managed: ', COALESCE(p_table, 'NULL')));
   END IF;
   SELECT table_schema, table_name, control_column, partition_type, retention, retention_keep_table,
-         retention_keep_index, retention_schema, lock_wait_timeout, sub_partitions
-    INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt, v_sn
+         retention_keep_index, retention_schema, lock_wait_timeout, sub_partitions,
+         partition_method, has_pmax, offset_id, partition_interval, max_partitions_per_run, premake,
+         long_trx_threshold
+    INTO v_schema, v_table, v_col, v_ptype, v_retention, v_keep, v_keepidx, v_cschema, v_lwt, v_sn,
+         v_pm, v_haspmax, v_offset, v_interval, v_maxrun, v_premake, v_trx
     FROM part_config WHERE id = v_id;
   SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   IF v_ptype <> p_kind THEN
@@ -3171,6 +3401,41 @@ BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     SET v_i_max = @partman_rows;
+    -- the bad-row test of _maintain_core: retention is measured from MAX(control column), so a value that
+    -- premake would refuse as too far ahead must not expire anything
+    CALL _parse_interval(v_ptype, v_interval, v_interval_n, v_iunit);
+    SET v_i_last = (SELECT MAX(CASE WHEN TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
+                                     AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+                                    THEN CAST(PARTITION_DESCRIPTION AS SIGNED) END)
+                      FROM information_schema.PARTITIONS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table) + IF(v_pm = 'list_columns', 1, 0);
+    SET v_i_target = v_offset + (FLOOR((v_i_max - v_offset) / v_interval_n) + 1 + v_premake) * v_interval_n;
+    IF v_i_target > v_i_last + v_maxrun * v_interval_n THEN
+      CALL _fail(CONCAT('retention failed: MAX(', LEFT(v_col, 20), ') is over max_partitions_per_run partitions ahead; ',
+                        'check for bad rows'));
+    END IF;
+  END IF;
+  -- the long transaction check of _maintain_core: our ALTER would queue behind it, and every new query behind
+  -- the ALTER. Without performance_schema or the privilege on these tables it finds nothing. trx_started is in the
+  -- time zone of the server, SYSDATE() in the session's.
+  IF NOT v_dry AND v_trx > 0 THEN
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
+      SET v_blk = (SELECT th.PROCESSLIST_ID
+                     FROM performance_schema.metadata_locks AS ml
+                     JOIN performance_schema.threads AS th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+                     JOIN information_schema.INNODB_TRX AS trx ON trx.trx_mysql_thread_id = th.PROCESSLIST_ID
+                    WHERE ml.OBJECT_TYPE = 'TABLE' AND ml.LOCK_STATUS = 'GRANTED'
+                      AND ml.OBJECT_SCHEMA = v_schema
+                      AND ml.OBJECT_NAME = v_table
+                      AND th.PROCESSLIST_ID <> CONNECTION_ID()
+                      AND TIMESTAMPDIFF(SECOND, trx.trx_started, CONVERT_TZ(SYSDATE(), @@SESSION.time_zone, 'SYSTEM')) > v_trx
+                    ORDER BY trx.trx_started
+                    LIMIT 1);
+    END;
+    IF v_blk IS NOT NULL THEN
+      CALL _fail(CONCAT('retention failed: session ', v_blk, ' holds a metadata lock on the table in a long transaction'));
+    END IF;
   END IF;
   SET v_base = COALESCE((SELECT MAX(id) FROM part_log), 0);
 
@@ -3191,19 +3456,31 @@ BEGIN
     SET v_locked = FALSE;
   END IF;
 
+  -- the invisible key is for sql_require_primary_key; the versioned comments keep servers without INVISIBLE
+  -- (MySQL before 8.0.23) able to create the routine
   DROP TEMPORARY TABLE IF EXISTS partman_result;
   CREATE TEMPORARY TABLE partman_result (
     action    VARCHAR(32) NOT NULL,
     statement LONGTEXT NULL,
-    message   TEXT NULL
+    message   TEXT NULL,
+    rn        BIGINT NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */ /*M!100303 INVISIBLE */ PRIMARY KEY
   );
-  INSERT INTO partman_result
+  -- only the rows of this call: run_id is NULL outside a maintenance run, and a dry run takes no lock, so
+  -- others log under the same table while it runs
+  INSERT INTO partman_result (action, statement, message)
   SELECT action, statement, message FROM part_log
-   WHERE id > v_base AND config_id = v_id AND status IN ('ok', 'dry_run') ORDER BY id;
-  SET v_msg = (SELECT message FROM part_log WHERE id > v_base AND config_id = v_id
-                  AND status IN ('error', 'alert') ORDER BY id DESC LIMIT 1);
+   WHERE id > v_base AND config_id = v_id AND run_id IS NULL AND action = 'retention'
+     AND status = IF(v_dry, 'dry_run', 'ok') ORDER BY id;
+  SET v_alert = EXISTS (SELECT 1 FROM part_log WHERE id > v_base AND config_id = v_id AND run_id IS NULL
+                           AND action = 'retention' AND status = 'alert');
+  SET v_msg = (SELECT message FROM part_log WHERE id > v_base AND config_id = v_id AND run_id IS NULL
+                  AND action = 'retention' AND status = 'error' ORDER BY id LIMIT 1);
   IF v_failed THEN
     CALL _fail(CONCAT('retention failed: ', COALESCE(v_msg, 'see part_log')));
+  END IF;
+  -- the only retention alert: INSTANT columns block EXCHANGE, nothing was done
+  IF v_alert THEN
+    CALL _fail('retention failed: INSTANT columns block EXCHANGE; rebuild the table or keep_table 0 (see part_log)');
   END IF;
   IF v_dry THEN
     CALL _emit_result(NULL);
@@ -3274,6 +3551,14 @@ BEGIN
     IF p_t IS NULL THEN
       SET p_txt = NULL;
     ELSE
+      -- checked again before every call: the function can be replaced after create_partition, and an INVOKER body
+      -- would run with the rights of the partman definer. A check and a call are not atomic.
+      IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                      WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(p_encoder, '.', 1)
+                        AND ROUTINE_NAME = SUBSTRING_INDEX(p_encoder, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+                        AND SECURITY_TYPE = 'DEFINER') THEN
+        CALL _fail('time_encoder must be SQL SECURITY DEFINER');
+      END IF;
       SET @partman_cv = NULL;
       SET @partman_q = CONCAT('SELECT ', _qi(SUBSTRING_INDEX(p_encoder, '.', 1)), '.', _qi(SUBSTRING_INDEX(p_encoder, '.', -1)),
                               '(', QUOTE(DATE_FORMAT(p_t, '%Y-%m-%d %H:%i:%s')), ') INTO @partman_cv');
@@ -3364,6 +3649,11 @@ DELIMITER $$
 --   p_dry_run  log and return the statement, write nothing and leave the manifest alone
 --   p_overwrite  1 = replace an existing manifest row (S3: OVERWRITE ON); 0 = an existing row is an error
 --   p_status   dry_run, verified or failed (a failed export is not an error of this call: it is in part_export and part_log)
+-- An archive table that restore_partition created ('[partman:restored]' in its comment) is refused: it may still be
+-- waiting for its load, and its export would replace the manifest of the good file.
+-- A source with INVISIBLE columns is refused: SELECT * leaves them out, so the file would lose their values.
+-- A file:/// export of an archive table that follows an export of the live partition is written to
+-- <prefix>_<partition>.archive.<ext>: the server never overwrites the older file.
 -- The rows of the source are counted first; the export counts as verified only when ROW_COUNT() of the
 -- SELECT ... INTO OUTFILE equals the count.
 CREATE PROCEDURE _export_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
@@ -3373,6 +3663,8 @@ BEGIN
   DECLARE v_schema, v_table, v_aschema, v_archive, v_safe VARCHAR(64);
   DECLARE v_src, v_stmt TEXT;
   DECLARE v_uri VARCHAR(1024);
+  DECLARE v_sschema, v_stable VARCHAR(64);
+  DECLARE v_ext VARCHAR(16);
   DECLARE v_isarch BOOL;
   DECLARE v_lwt INT UNSIGNED;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -3388,6 +3680,17 @@ BEGIN
 
   SELECT table_schema, table_name, lock_wait_timeout INTO v_schema, v_table, v_lwt FROM part_config WHERE id = p_id;
   CALL _export_source(p_id, p_partition, v_aschema, v_archive, v_src, v_isarch);
+  SET v_sschema = IF(v_isarch, v_aschema, v_schema), v_stable = IF(v_isarch, v_archive, v_table);
+  IF v_isarch AND EXISTS (SELECT 1 FROM information_schema.TABLES
+                           WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                             AND TABLE_COMMENT LIKE '%[partman:restored]%') THEN
+    CALL _fail('cannot export a restored table: remove [partman:restored] from its comment first');
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = v_sschema AND TABLE_NAME = v_stable
+                AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN
+    CALL _fail('cannot export a table with INVISIBLE columns, SELECT * leaves them out: make them VISIBLE');
+  END IF;
   -- a partition name goes into a file or object name: no path separators
   SET v_safe = REPLACE(REPLACE(p_partition, '/', '_'), '\\', '_');
   IF LEFT(p_target, 3) = 's3-' THEN
@@ -3396,7 +3699,15 @@ BEGIN
                         IF(p_format = 'csv', ' FORMAT CSV HEADER', ' FORMAT TEXT'),
                         IF(p_overwrite, ' OVERWRITE ON', ''));
   ELSE
-    SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, IF(p_format = 'csv', '.csv', '.txt'));
+    SET v_ext = IF(p_format = 'csv', '.csv', '.txt');
+    IF v_isarch AND EXISTS (SELECT 1 FROM part_export
+                             WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = p_partition
+                               AND format = p_format
+                               AND (archive_table IS NULL
+                                    OR RIGHT(target_uri, CHAR_LENGTH(v_ext) + 8) = CONCAT('.archive', v_ext))) THEN
+      SET v_ext = CONCAT('.archive', v_ext);
+    END IF;
+    SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, v_ext);
     SET v_stmt = CONCAT('SELECT * FROM ', v_src, ' INTO OUTFILE ', QUOTE(v_uri),
                         IF(p_format = 'csv',
                            ' FIELDS TERMINATED BY '','' OPTIONALLY ENCLOSED BY ''"'' LINES TERMINATED BY ''\\n''', ''));
@@ -3517,14 +3828,17 @@ DROP PROCEDURE IF EXISTS _export_pending_core;
 
 DELIMITER $$
 
--- Export every archive table of one managed table that has no verified manifest row (any format), with the
+-- Export every archive table of one managed table that has no verified manifest row of an archive table (any format;
+-- an export of the live partition does not count), with the
 -- table's export_target and export_format. Behind export_pending and the maintenance step. An archive table is a base table
 -- in the archive schema whose name _archive_name gives for a partition name and whose columns equal those
--- of the managed table. A manifest row that is not verified is replaced (overwrite). A failed export sets p_failed and
--- does not stop the next partitions. The caller holds partman.maintenance when it needs it.
+-- of the managed table. A table that restore_partition created ('[partman:restored]' in its comment, loaded or still
+-- waiting for its load) is skipped: its export would replace the manifest of the good file. So is a saved original
+-- (<name>_mpmold). A manifest row that is not verified is replaced (overwrite). A failed or refused export sets p_failed
+-- and does not stop the next partitions. The caller holds partman.maintenance when it needs it.
 CREATE PROCEDURE _export_pending_core(IN p_id INT UNSIGNED, IN p_dry_run BOOL, OUT p_failed BOOL)
 BEGIN
-  DECLARE v_schema, v_table, v_aschema, v_part VARCHAR(64);
+  DECLARE v_schema, v_table, v_aschema, v_part, v_aname VARCHAR(64);
   DECLARE v_target VARCHAR(512);
   DECLARE v_format VARCHAR(8);
   DECLARE v_pat VARCHAR(12);
@@ -3532,6 +3846,7 @@ BEGIN
   DECLARE v_status VARCHAR(16);
   DECLARE v_msg TEXT;
   DECLARE v_old_gcml BIGINT DEFAULT @@SESSION.group_concat_max_len;
+  DECLARE v_errno INT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     SET SESSION group_concat_max_len = v_old_gcml;
@@ -3561,12 +3876,8 @@ BEGIN
               FROM information_schema.TABLES AS t
              WHERE t.TABLE_SCHEMA = v_aschema AND t.TABLE_TYPE = 'BASE TABLE'
                AND LOCATE(v_pat, CONVERT(t.TABLE_NAME USING utf8mb4)) > 1) AS c
-     WHERE c.cand <> '' AND CHAR_LENGTH(c.cand) <= 64
-       AND _archive_name(v_schema, v_table, c.cand) = c.tn
-       AND (SELECT GROUP_CONCAT(CONCAT(k.COLUMN_NAME, ' ', k.COLUMN_TYPE) ORDER BY k.ORDINAL_POSITION SEPARATOR ',')
-              FROM information_schema.COLUMNS AS k
-             WHERE k.TABLE_SCHEMA = v_aschema AND CONVERT(k.TABLE_NAME USING utf8mb4) = c.tn) <=> v_sig;
-    SET SESSION group_concat_max_len = v_old_gcml;
+     WHERE c.cand <> '' AND CHAR_LENGTH(c.cand) <= 64 AND RIGHT(c.cand, 7) <> '_mpmold'
+       AND _archive_name(v_schema, v_table, c.cand) = c.tn;
     next_part: LOOP
       SET v_part = (SELECT MIN(part) FROM _export_arch);
       IF v_part IS NULL THEN
@@ -3575,16 +3886,34 @@ BEGIN
       DELETE FROM _export_arch WHERE part = v_part;
       IF NOT EXISTS (SELECT 1 FROM part_export
                       WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = v_part
-                        AND status = 'verified') THEN
-        CALL _export_one(p_id, v_part, v_target, v_format, p_dry_run,
-                         EXISTS (SELECT 1 FROM part_export
-                                  WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = v_part
-                                    AND format = v_format), v_status, v_msg);
-        IF v_status = 'failed' THEN
-          SET p_failed = TRUE;
+                        AND status = 'verified' AND archive_table IS NOT NULL) THEN
+        -- One table at a time and no function on TABLE_NAME: the server reads the columns of that table only.
+        SET v_aname = _archive_name(v_schema, v_table, v_part);
+        IF (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
+              FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_aname) <=> v_sig
+           AND NOT EXISTS (SELECT 1 FROM information_schema.TABLES
+                            WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_aname
+                              AND TABLE_COMMENT LIKE '%[partman:restored]%') THEN
+          BEGIN
+            DECLARE EXIT HANDLER FOR SQLEXCEPTION
+            BEGIN
+              GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_msg = MESSAGE_TEXT;
+              SET p_failed = TRUE;
+              CALL _log(p_id, 'export', 'error', NULL, CONCAT(v_part, ' not exported: errno ', v_errno, ': ', v_msg));
+            END;
+            CALL _export_one(p_id, v_part, v_target, v_format, p_dry_run,
+                             EXISTS (SELECT 1 FROM part_export
+                                      WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = v_part
+                                        AND format = v_format), v_status, v_msg);
+            IF v_status = 'failed' THEN
+              SET p_failed = TRUE;
+            END IF;
+          END;
         END IF;
       END IF;
     END LOOP;
+    SET SESSION group_concat_max_len = v_old_gcml;
     DROP TEMPORARY TABLE IF EXISTS _export_arch;
   END IF;
 END$$
@@ -3668,7 +3997,9 @@ DELIMITER $$
 -- Drop the archive tables whose export is verified and older than export_warm_retention ('<n> <unit>', n >= 1;
 -- NULL = never). A table is dropped only when its manifest row is 'verified' with rows_table = rows_exported, finished_at
 -- is older than the retention, the table still exists and COUNT(*) of it still equals the manifest. Otherwise it stays
--- and an alert is logged. The caller sets lock_wait_timeout. A failure sets p_failed and does not stop the next tables.
+-- and an alert is logged. A table that restore_partition created ('[partman:restored]' in its comment) is never dropped.
+-- A table with INVISIBLE columns is never dropped either: the export does not hold their values, so its manifest row
+-- becomes 'failed' and an alert is logged. The caller sets lock_wait_timeout. A failure sets p_failed and does not stop the next tables.
 CREATE PROCEDURE _export_warm_drop(IN p_id INT UNSIGNED, IN p_dry_run BOOL, OUT p_failed BOOL)
 BEGIN
   DECLARE v_schema, v_table, v_as, v_at, v_part VARCHAR(64);
@@ -3710,7 +4041,8 @@ BEGIN
             FROM part_export WHERE id = v_eid;
           IF NOT (v_as = v_schema AND v_at = v_table)
              AND EXISTS (SELECT 1 FROM information_schema.TABLES
-                          WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at AND TABLE_TYPE = 'BASE TABLE') THEN
+                          WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at AND TABLE_TYPE = 'BASE TABLE'
+                            AND TABLE_COMMENT NOT LIKE '%[partman:restored]%') THEN
             SET v_cnt = NULL, v_errno = 0, v_msg = NULL;
             BEGIN
               DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -3722,7 +4054,19 @@ BEGIN
               DEALLOCATE PREPARE partman_q;
               SET v_cnt = @partman_rows;
             END;
-            IF v_errno <> 0 THEN
+            IF EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at
+                          AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN
+              -- 'failed' so that making the columns VISIBLE does not let the old export, without them, pass later
+              IF NOT p_dry_run THEN
+                UPDATE part_export SET status = 'failed', error = 'export lacks the INVISIBLE columns of the archive table'
+                 WHERE id = v_eid;
+              END IF;
+              CALL _log(p_id, 'export_drop', 'alert', NULL,
+                        CONCAT('archive table ', v_at, ' not dropped: the export lacks its INVISIBLE columns. Make them VISIBLE',
+                               ', remove the old export file and export again'));
+              SET p_failed = TRUE;
+            ELSEIF v_errno <> 0 THEN
               CALL _log(p_id, 'export_drop', 'error', NULL,
                         CONCAT('archive table ', v_at, ' not dropped, count failed: errno ', v_errno, ': ', v_msg));
               SET p_failed = TRUE;
@@ -3947,6 +4291,7 @@ proc: BEGIN
   DECLARE v_pmax_max VARCHAR(64);  -- MAX(control column) of the rows in pmax, as text
   DECLARE v_aschema, v_aname VARCHAR(64);
   DECLARE v_blk VARCHAR(80);
+  DECLARE v_sess_tz VARCHAR(64);
   DECLARE v_idx TEXT;
   DECLARE v_pmax_limit BIGINT UNSIGNED;
   DECLARE v_trx INT UNSIGNED;
@@ -4061,6 +4406,10 @@ proc: BEGIN
   -- metadata instrument or without privilege on these tables the check finds nothing and is silent.
   IF v_trx > 0 THEN
     SET v_blk = NULL;
+    -- INNODB_TRX.trx_started is in the system time zone of the server, SYSDATE() in the session's: compare both
+    -- in the system zone (the session zone is the caller's or the table's)
+    SET v_sess_tz = @@SESSION.time_zone;
+    SET SESSION time_zone = 'SYSTEM';
     BEGIN
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
       -- SYSDATE() is the real clock; NOW() follows SET timestamp
@@ -4076,6 +4425,7 @@ proc: BEGIN
                     ORDER BY trx.trx_started
                     LIMIT 1);
     END;
+    SET SESSION time_zone = v_sess_tz;
     IF v_blk IS NOT NULL THEN
       CALL _log(p_id, 'maintenance', 'skipped', NULL,
                 CONCAT('table skipped: session ', SUBSTRING_INDEX(v_blk, '|', 1), ' holds a metadata lock on ', v_fq,
@@ -4131,7 +4481,16 @@ proc: BEGIN
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
-      CALL _decode_value(p_id, CAST(@partman_max AS CHAR), v_t_ref);
+      -- A text value that does not parse raises 1411 in strict mode and is NULL otherwise: the clock decides then
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1411 SET v_t_ref = NULL;
+        CALL _decode_value(p_id, CAST(@partman_max AS CHAR), v_t_ref);
+      END;
+      IF v_t_ref IS NULL AND @partman_max IS NOT NULL THEN
+        CALL _log(p_id, 'premake', 'alert', NULL,
+                  CONCAT('MAX(', v_col, ') = ', LEFT(CAST(@partman_max AS CHAR), 64), ' does not parse; premake follows the clock'));
+        SET v_t_ref = _time_now(v_pm);
+      END IF;
     END IF;
     IF v_t_ref IS NULL THEN
       SET v_t_target = v_t_last;
@@ -4143,11 +4502,14 @@ proc: BEGIN
       END IF;
     END IF;
     IF v_pmax_max IS NOT NULL THEN
-      CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1411 SET v_t_pmax = NULL;
+        CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+      END;
     END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
-      IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
+      IF NOT (v_t_lo < v_t_target OR (v_t_pmax IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
         LEAVE grow;
       END IF;
       IF v_k >= v_maxrun THEN
@@ -4214,7 +4576,7 @@ proc: BEGIN
   ELSEIF (v_nparts + v_k) * COALESCE(v_sn, 1) > 8192 THEN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, IF(v_sn IS NULL, '', CONCAT(', ', v_sn, ' subpartitions each')),
-                     '); nothing created'));
+                     '); nothing created: set retention or drop old partitions'));
   ELSEIF v_k > 0 AND v_list <> '' THEN
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
@@ -4243,6 +4605,11 @@ proc: BEGIN
         END IF;
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
+    ELSEIF v_i_max IS NOT NULL AND v_pm = 'list_columns' THEN
+      -- a LIST bound is the value stored, not an upper bound: the previous partition is the highest value below
+      -- MAX(control), whatever its position
+      SET v_aname = (SELECT name FROM _partition_layout WHERE CAST(descr AS SIGNED) < v_i_max
+                      ORDER BY CAST(descr AS SIGNED) DESC LIMIT 1);
     ELSEIF v_i_max IS NOT NULL THEN
       -- from the layout read above (before premake); the table holds only this table's rows, so no CASE guard
       SET v_cur = (SELECT MIN(pos) FROM _partition_layout
@@ -4493,6 +4860,10 @@ BEGIN
   DECLARE v_i, v_n INT DEFAULT 0;
 
   IF p_options IS NOT NULL THEN
+    -- MariaDB: JSON is LONGTEXT and a parameter is not validated; JSON functions on invalid text give NULL
+    IF NOT COALESCE(JSON_VALID(p_options), 0) THEN
+      CALL _fail('options must be a JSON object');
+    END IF;
     IF JSON_TYPE(p_options) <> 'OBJECT' THEN
       CALL _fail('options must be a JSON object');
     END IF;
@@ -4606,6 +4977,11 @@ DELIMITER $$
 -- The archive table is created like the managed table without partitioning, loaded, and counted: only when COUNT(*)
 -- equals rows_exported of the manifest does the restore stand. Any other outcome drops the new table (and puts a
 -- replaced table back) and raises an error.
+-- The replaced table is kept as <name>_mpmold (a shortened name with a hash when that is over 64 characters). While it
+-- exists, only verify is accepted: it may be the only copy of the original. A table with INVISIBLE columns is not
+-- replaced, the export does not hold their values. The new table gets '[partman:restored]' in its comment, so that
+-- the warm drop of the cold tier leaves it alone, and '[partman:pending]' until its rows are counted, so that
+-- retention does not exchange a partition into a table that a client is about to load.
 CREATE PROCEDURE _restore_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
                               IN p_schema VARCHAR(64), IN p_dry_run BOOL, IN p_replace BOOL, IN p_allow_live BOOL,
                               IN p_verify BOOL, OUT p_statement LONGTEXT, OUT p_rows BIGINT, OUT p_pending BOOL)
@@ -4657,11 +5033,15 @@ BEGIN
   END IF;
 
   IF p_target <> '' THEN
+    SET v_fields = IF(v_format = 'csv', '.csv', '.txt');
+    IF RIGHT(v_uri, CHAR_LENGTH(v_fields) + 8) = CONCAT('.archive', v_fields) THEN
+      SET v_fields = CONCAT('.archive', v_fields);
+    END IF;
     SET v_safe = REPLACE(REPLACE(p_partition, '/', '_'), '\\', '_');
     IF LEFT(p_target, 3) = 's3-' THEN
       SET v_uri = CONCAT(p_target, '_', v_safe);
     ELSE
-      SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, IF(v_format = 'csv', '.csv', '.txt'));
+      SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, v_fields);
     END IF;
   END IF;
 
@@ -4688,6 +5068,20 @@ BEGIN
     CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' already exists: pass replace'));
   END IF;
 
+  SET v_old = IF(CHAR_LENGTH(v_archive) <= 57, CONCAT(v_archive, '_mpmold'),
+                 CONCAT(LEFT(v_archive, 48), '_', LEFT(SHA2(v_archive, 256), 8), '_mpmold'));
+  IF NOT p_verify AND NOT p_dry_run THEN
+    IF v_old = v_archive OR EXISTS (SELECT 1 FROM information_schema.TABLES
+                                     WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_old) THEN
+      CALL _fail(CONCAT('table ', LEFT(v_old, 64), ' exists (restore pending?): run verify, or rename it'));
+    END IF;
+    IF v_exists AND EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                               AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN
+      CALL _fail('cannot replace a table with INVISIBLE columns, the export does not hold them');
+    END IF;
+  END IF;
+
   -- the statement
   SET v_fields = IF(v_format = 'csv',
                     ' FIELDS TERMINATED BY '','' OPTIONALLY ENCLOSED BY ''"'' LINES TERMINATED BY ''\\n''', '');
@@ -4703,7 +5097,6 @@ BEGIN
     CALL _log(p_id, 'restore', 'dry_run', v_stmt, NULL);
   ELSE
     SET SESSION lock_wait_timeout = LEAST(GREATEST(v_lwt, 1), 3600);
-    SET v_old = LEFT(CONCAT(v_archive, '_mpmold'), 64);
     IF p_verify THEN
       SET v_created = TRUE,
           v_hasold = EXISTS (SELECT 1 FROM information_schema.TABLES
@@ -4714,10 +5107,6 @@ BEGIN
       DECLARE EXIT HANDLER FOR SQLEXCEPTION
         GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_emsg = MESSAGE_TEXT;
       IF v_exists AND NOT p_verify THEN
-        SET @partman_q = CONCAT('DROP TABLE IF EXISTS ', _qi(v_aschema), '.', _qi(v_old));
-        PREPARE partman_q FROM @partman_q;
-        EXECUTE partman_q;
-        DEALLOCATE PREPARE partman_q;
         SET @partman_q = CONCAT('RENAME TABLE ', v_afq, ' TO ', _qi(v_aschema), '.', _qi(v_old));
         PREPARE partman_q FROM @partman_q;
         EXECUTE partman_q;
@@ -4737,6 +5126,12 @@ BEGIN
           EXECUTE partman_q;
           DEALLOCATE PREPARE partman_q;
         END IF;
+        SET @partman_q = CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
+              QUOTE(CONCAT((SELECT LEFT(TABLE_COMMENT, 1000) FROM information_schema.TABLES
+                             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), ' [partman:restored][partman:pending]')));
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
         SET v_step = 1;
         SET @partman_q = v_stmt;
         PREPARE partman_q FROM @partman_q;
@@ -4765,6 +5160,17 @@ BEGIN
       CALL _log(p_id, 'restore', 'skip', v_stmt,
                 CONCAT('table ', v_aschema, '.', v_archive, ' created empty: run the statement, then restore_partition with verify'));
     ELSEIF v_errno = 0 AND v_count = v_expected THEN
+      BEGIN
+        -- when this fails the mark stays: retention then refuses the table, nothing is lost
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        SET @partman_q = CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
+              QUOTE(REPLACE((SELECT TABLE_COMMENT FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), '[partman:pending]', '')));
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET @partman_q = NULL;
+      END;
       IF v_hasold THEN
         BEGIN
           DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
@@ -4842,13 +5248,17 @@ BEGIN
   DECLARE v_epoch VARCHAR(16);
   DECLARE v_retention VARCHAR(32);
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
-  DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
+  DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst, v_base BIGINT;
   DECLARE v_fq, v_afq, v_idx, v_msg TEXT;
   DECLARE v_sql, v_drop, v_dropq, v_cand, v_rest LONGTEXT;
   DECLARE v_srcsig TEXT;  -- column signature of the source table, built once before the archive loop
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows, v_resume BOOL DEFAULT FALSE;
+  DECLARE v_keepix VARCHAR(64);
+  DECLARE v_acomment VARCHAR(2048);
+  DECLARE v_try, v_retries, v_sleep INT UNSIGNED;
+  DECLARE v_errno INT;
 
   SELECT table_schema, table_name, partition_type, partition_method, epoch, has_pmax, sub_partitions
     INTO v_schema, v_table, v_ptype, v_pm, v_epoch, v_haspmax, v_sn
@@ -4976,6 +5386,7 @@ BEGIN
        WHERE TABLE_SCHEMA = v_aschema
          AND LOCATE(CONCAT(',', HEX(LOWER(CONVERT(TABLE_NAME USING utf8mb4))), ','), v_cand) > 0;
       SET v_srcsig = NULL;
+      SET v_base = COALESCE((SELECT MAX(id) FROM part_log), 0);
       IF EXISTS (SELECT 1 FROM _retention_arch) THEN
         SET v_srcsig = (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
                           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
@@ -5025,7 +5436,19 @@ BEGIN
           SET v_failed = TRUE;
           CALL _log(p_id, 'retention', 'error', NULL,
                     CONCAT('archive table ', v_afq, ' already exists and holds rows; partition ', v_part,
-                           ' not archived'));
+                           ' not archived; rename that table'));
+          ITERATE archive;
+        END IF;
+
+        -- restore_partition marks the table it creates (see _restore_one)
+        SET v_acomment = IF(v_aexists AND NOT v_arows,
+                            (SELECT TABLE_COMMENT FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), NULL);
+        IF v_acomment LIKE '%[partman:pending]%' THEN
+          SET v_failed = TRUE;
+          CALL _log(p_id, 'retention', 'error', NULL,
+                    CONCAT('archive table ', v_afq, ' waits for a restore; partition ', v_part,
+                           ' not archived; finish the restore with verify, or drop that table'));
           ITERATE archive;
         END IF;
 
@@ -5047,27 +5470,103 @@ BEGIN
         IF v_ok AND NOT v_arows THEN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' EXCHANGE PARTITION ', _qi(v_part),
                                                ' WITH TABLE ', v_afq), p_dry_run, v_ok, v_msg);
+          -- the table held a restored copy and now holds the partition: without the mark the cold tier treats it as
+          -- any archive table. After the EXCHANGE, so that an empty table is never up for export.
+          IF v_ok AND v_acomment LIKE '%[partman:restored]%' THEN
+            CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
+                       QUOTE(REPLACE(v_acomment, '[partman:restored]', ''))), p_dry_run, v_ok, v_msg);
+            IF NOT v_ok THEN
+              SET v_failed = TRUE, v_ok = TRUE;
+            END IF;
+          END IF;
         END IF;
-        IF v_ok THEN
+        IF v_ok AND p_dry_run THEN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part)),
                      p_dry_run, v_ok, v_msg);
+        ELSEIF v_ok THEN
+          -- Writers can fill the partition after the EXCHANGE, and DROP PARTITION would destroy those rows. So
+          -- it is read again before every attempt, which _exec cannot do: its retry loop, repeated here.
+          -- The locking read waits for an uncommitted insert. A short window before the DROP remains.
+          SET v_retries = LEAST(COALESCE((SELECT lock_retries FROM part_config WHERE id = p_id), 3), 100),
+              v_sleep = LEAST(COALESCE((SELECT lock_retry_sleep FROM part_config WHERE id = p_id), 2), 3600),
+              v_try = 0, v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part));
+          attempt: LOOP
+            SET v_try = v_try + 1, v_errno = 0, v_msg = NULL, @partman_flag = 0;
+            BEGIN
+              -- a partition that cannot be read counts as not empty
+              DECLARE EXIT HANDLER FOR SQLEXCEPTION SET @partman_flag = 1;
+              -- no row: the condition must not reach the NOT FOUND handler of a caller's cursor
+              DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;
+              SET @partman_q = CONCAT('SELECT 1 INTO @partman_flag FROM ', v_fq, ' PARTITION (', _qi(v_part),
+                                      ') LIMIT 1 LOCK IN SHARE MODE');
+              PREPARE partman_q FROM @partman_q;
+              EXECUTE partman_q;
+              DEALLOCATE PREPARE partman_q;
+            END;
+            IF @partman_flag = 1 THEN
+              SET v_ok = FALSE;
+              CALL _log(p_id, 'retention', 'error', NULL,
+                        CONCAT('partition ', v_part, ' not dropped: rows written after EXCHANGE (or unreadable); ',
+                               'move them into ', v_afq));
+              LEAVE attempt;
+            END IF;
+            BEGIN
+              DECLARE EXIT HANDLER FOR SQLEXCEPTION
+                GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_msg = MESSAGE_TEXT;
+              SET @partman_ddl = v_sql;
+              PREPARE partman_ddl FROM @partman_ddl;
+              EXECUTE partman_ddl;
+            END;
+            BEGIN
+              DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+              DEALLOCATE PREPARE partman_ddl;
+              SET @partman_ddl = NULL;
+            END;
+            IF v_errno = 0 THEN
+              CALL _log(p_id, 'retention', 'ok', v_sql, NULL);
+              LEAVE attempt;
+            ELSEIF v_errno IN (1205, 1213) AND v_try <= v_retries THEN
+              CALL _log(p_id, 'retention', 'retry', v_sql,
+                        CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
+              DO SLEEP(v_sleep);
+            ELSE
+              SET v_ok = FALSE;
+              CALL _log(p_id, 'retention', 'error', v_sql,
+                        CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
+              LEAVE attempt;
+            END IF;
+          END LOOP;
         END IF;
         IF NOT v_ok THEN
           -- one bad archive table does not block the later partitions, as the ITERATE above for a table with
           -- rows; a partition is dropped only after its own EXCHANGE, and dropping a later RANGE partition
           -- leaves the bounds of the earlier ones as they are
           SET v_failed = TRUE;
+          -- except a lock that outlasted its retries: each later partition would wait as long again, with the
+          -- application queries queued behind it. They are left for the next run.
+          IF (SELECT message FROM part_log WHERE id > v_base AND config_id = p_id AND action = 'retention'
+                 AND status = 'error' ORDER BY id DESC LIMIT 1) LIKE '%, errno 1205:%' THEN
+            LEAVE archive;
+          END IF;
           ITERATE archive;
         END IF;
 
-        -- retention_keep_index = 0: secondary indexes of the archive go, the primary key stays
+        -- retention_keep_index = 0: secondary indexes of the archive go, the primary key stays; so does one index
+        -- that starts with the AUTO_INCREMENT column when the primary key does not (error 1075 otherwise)
         IF NOT v_keepidx AND (NOT v_arows OR v_resume) THEN
+          SET v_keepix = (SELECT s.INDEX_NAME FROM information_schema.STATISTICS AS s
+                           WHERE s.TABLE_SCHEMA = IF(v_aexists, v_aschema, v_schema)
+                             AND s.TABLE_NAME = IF(v_aexists, v_archive, v_table) AND s.SEQ_IN_INDEX = 1
+                             AND s.COLUMN_NAME = (SELECT c.COLUMN_NAME FROM information_schema.COLUMNS AS c
+                                                   WHERE c.TABLE_SCHEMA = v_schema AND c.TABLE_NAME = v_table
+                                                     AND c.EXTRA LIKE '%auto_increment%')
+                           ORDER BY s.INDEX_NAME <> 'PRIMARY', s.INDEX_NAME LIMIT 1);
           SET v_idx = (SELECT GROUP_CONCAT(DISTINCT CONCAT('DROP INDEX ', _qi(INDEX_NAME))
                                            ORDER BY INDEX_NAME SEPARATOR ', ')
                          FROM information_schema.STATISTICS
                         WHERE TABLE_SCHEMA = IF(v_aexists, v_aschema, v_schema)
                           AND TABLE_NAME = IF(v_aexists, v_archive, v_table)
-                          AND INDEX_NAME <> 'PRIMARY');
+                          AND INDEX_NAME NOT IN ('PRIMARY', COALESCE(v_keepix, 'PRIMARY')));
           IF v_idx IS NOT NULL THEN
             CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' ', v_idx), p_dry_run, v_ok, v_msg);
             IF NOT v_ok THEN
@@ -5107,6 +5606,8 @@ DELIMITER $$
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
+-- With setting raise_on_error = 'on' (no row by default: off), a run (not a dry run) in which a table logged an
+-- error raises after all tables ran and the lock is released, so a cron or CI job sees a non-zero exit status.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3), IN p_schema VARCHAR(64))
 proc: BEGIN
@@ -5123,6 +5624,7 @@ proc: BEGIN
   DECLARE v_role VARCHAR(16) DEFAULT NULL;
   DECLARE v_skip VARCHAR(255) DEFAULT NULL;
   DECLARE v_lock_wait INT DEFAULT 0;
+  DECLARE v_nfail INT UNSIGNED DEFAULT 0;
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
@@ -5261,6 +5763,11 @@ proc: BEGIN
       FROM part_log
      WHERE v_run IS NOT NULL AND run_id = v_run AND status IN ('dry_run', 'error', 'alert', 'skipped')
      ORDER BY id;
+  ELSEIF v_run IS NOT NULL AND _setting('raise_on_error') = 'on' THEN
+    SET v_nfail = (SELECT COUNT(DISTINCT config_id) FROM part_log WHERE run_id = v_run AND status = 'error');
+    IF v_nfail > 0 THEN
+      CALL _fail(CONCAT('maintenance run ', v_run, ': ', v_nfail, ' table(s) failed'));
+    END IF;
   END IF;
 END$$
 
@@ -5272,7 +5779,9 @@ DELIMITER $$
 -- Splits a qualified table name into schema and table. The one parser used by every entry point.
 -- Each part is quoted (`...`, a backtick inside is doubled, any other character is literal) or unquoted
 -- (no dot, no backtick; the schema ends at the first dot, the table runs to the end). Parts may be mixed.
--- Never raises an error: when the text is not a valid name (NULL, empty, one part, an empty part, three parts,
+-- A valid name in the schema mysql, sys, partman, information_schema or performance_schema raises an error: the
+-- routines run as their definer, so no caller may point them at those tables.
+-- No other error: when the text is not a valid name (NULL, empty, one part, an empty part, three parts,
 -- text after a closing backtick, an unterminated quote, a part over 64 characters) both OUT values are NULL
 -- and the caller decides what to say. No trimming: spaces are part of an unquoted name.
 CREATE PROCEDURE _split_name(IN p_name VARCHAR(261), OUT p_schema VARCHAR(64), OUT p_table VARCHAR(64))
@@ -5342,6 +5851,9 @@ main: BEGIN
     END IF;
     SET v_part = v_part + 1;
   END WHILE;
+  IF LOWER(v_s) IN ('mysql', 'sys', 'partman', 'information_schema', 'performance_schema') THEN
+    CALL _fail(CONCAT('schema ', v_s, ' is reserved: partman does not work on its tables'));
+  END IF;
   SET p_schema = v_s, p_table = v_t;
 END$$
 
@@ -5391,7 +5903,8 @@ DELIMITER $$
 --   p_exact_count  0 or NULL = existence only: a LIMIT 1 probe, row_count is 1 (cheap on any size)
 --                  1 = exact COUNT(*) of pmax (reads all of its rows)
 -- A table configured without a pmax partition (has_pmax = 0, option "pmax": false, LIST layouts), or one
--- that no longer exists (errors 1146, 1049) or has lost its pmax partition (1735), is skipped silently.
+-- that no longer exists (errors 1146, 1049), has lost its pmax partition (1735) or is not partitioned any more (1747,
+-- after undo_partition with the configuration kept), is skipped silently.
 -- Any other error (lock wait timeout, deadlock, missing privilege) is raised to the caller, never hidden,
 -- so a table is not reported clean by accident; the temporary partman_result is left as it was.
 CREATE PROCEDURE check_default(IN p_exact_count TINYINT)
@@ -5434,11 +5947,12 @@ BEGIN
     SET @partman_flag = 0;
     SET v_failed = FALSE;
     BEGIN
-      -- table gone (1146), schema gone (1049), no pmax partition (1735): nothing to report.
+      -- table gone (1146), schema gone (1049), no pmax partition (1735), not partitioned (1747): nothing to report.
       -- Any other error (lock timeout, deadlock, privileges) is not caught and propagates.
       DECLARE CONTINUE HANDLER FOR 1146 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       DECLARE CONTINUE HANDLER FOR 1049 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       DECLARE CONTINUE HANDLER FOR 1735 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
+      DECLARE CONTINUE HANDLER FOR 1747 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       IF COALESCE(p_exact_count, 0) <> 0 THEN
         SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_flag FROM ', v_fq, ' PARTITION (pmax)');
       ELSE
@@ -5594,8 +6108,8 @@ DELIMITER $$
 -- Options, all optional:
 --   dry_run              true = validate, then return the plan and the statements without running them
 --   auto_increment_margin  default 1000: the counter of p_new goes to at least max(id of p_table) + margin, and at
---                        least the counter of p_table, before the RENAME (ids handed out to the old table between
---                        that read and the RENAME stay below it)
+--                        least the counter of p_table, before every attempt of the RENAME (ids handed out to the old
+--                        table during one attempt must stay below it, else the call fails with "id collision")
 --   lock_wait_timeout    seconds for the ALTER and the RENAME (default: the table's lock_wait_timeout in part_config).
 --                        A transaction that holds a metadata lock on p_table makes the RENAME wait; after that time
 --                        (and lock_retries tries, lock_retry_sleep apart, from part_config) the call stops with
@@ -5610,8 +6124,10 @@ DELIMITER $$
 --                        copy_back), and the part_config row is named p_new again. Call it as
 --                        convert_cutover(t, t_new, '{"rollback": true}'): the same two names as the forward call
 --   copy_back            rollback only, default true
--- After the RENAME a failure (the tail, the verification) leaves the names swapped and says so; the rollback call
--- restores them. Result set and partman.partman_result, one row per step: step, action, statement, message.
+-- The part_config row follows the live table: forward, once the RENAME and the tail are done, before the verification;
+-- rollback, together with the RENAME. After the RENAME a failure (the tail, the verification, an id collision) leaves
+-- the names swapped and says so; after a forward call the rollback call restores them. Rollback copies inserted rows
+-- only: updates and deletes made on the partitioned table are not copied back (deleted rows reappear). Result set and partman.partman_result, one row per step: step, action, statement, message.
 -- Takes GET_LOCK('partman.maintenance') like the scheduled run (so maintenance never works on the tables in
 -- between) and GET_LOCK('partman_data_<id>') so no partition_data_proc runs. A dry run takes neither.
 CREATE PROCEDURE convert_cutover(IN p_table VARCHAR(261), IN p_new VARCHAR(261), IN p_options JSON)
@@ -5632,6 +6148,8 @@ BEGIN
   DECLARE v_ok TINYINT;
   DECLARE v_msg TEXT;
   DECLARE v_where TEXT;
+  DECLARE v_collision TEXT;
+  DECLARE v_gen VARCHAR(64);
   DECLARE v_locked, v_dlocked, v_started BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -5644,9 +6162,13 @@ BEGIN
     END IF;
     IF v_started THEN
       CALL _log(v_id, 'convert_cutover', 'error', NULL,
-                CONCAT(IF(COALESCE(@partman_cv_swapped, 0) = 1,
-                          CONCAT('failed after the RENAME, the names are swapped (convert_cutover(', p_table, ', ', p_new, ', {"rollback": true}) restores them): '),
-                          'failed, no name changed: '), v_msg));
+                CONCAT(CASE
+                         WHEN COALESCE(@partman_cv_swapped, 0) = 0 THEN 'failed, no name changed: '
+                         WHEN v_rollback THEN CONCAT('rollback failed after the RENAME: ', p_table, ' is the plain table again and part_config names ',
+                                                     p_new, '. Updates and deletes made on the partitioned table are not copied back, and its new rows may be missing from ',
+                                                     p_table, ': compare them before dropping ', p_new, ': ')
+                         ELSE CONCAT('failed after the RENAME, the names are swapped (convert_cutover(', p_table, ', ', p_new, ', {"rollback": true}) restores them): ')
+                       END, v_msg));
     END IF;
     RESIGNAL;
   END;
@@ -5748,6 +6270,17 @@ BEGIN
       CALL _fail(CONCAT('no primary key: ', v_ts, '.', v_old));
     END IF;
   END IF;
+  -- a column generated on one side only would be recomputed by a copy, and its stored values lost
+  IF NOT v_rollback OR v_copyback THEN
+    SELECT MIN(a.COLUMN_NAME) INTO v_gen
+      FROM information_schema.COLUMNS a
+      JOIN information_schema.COLUMNS b ON b.TABLE_SCHEMA = a.TABLE_SCHEMA AND b.COLUMN_NAME = a.COLUMN_NAME
+     WHERE a.TABLE_SCHEMA = v_ts AND a.TABLE_NAME = v_tn AND b.TABLE_NAME = IF(v_rollback, v_old, v_nn)
+       AND COALESCE(a.GENERATION_EXPRESSION, '') <> COALESCE(b.GENERATION_EXPRESSION, '');
+    IF v_gen IS NOT NULL THEN
+      CALL _fail(CONCAT('the two tables differ in the generated column ', v_gen));
+    END IF;
+  END IF;
   SELECT partition_data_in_progress, undo_in_progress,
          LEAST(GREATEST(COALESCE(v_lwt_opt, lock_wait_timeout), 1), 3600)
     INTO v_pd, v_undo, v_lwt FROM part_config WHERE id = v_id;
@@ -5788,18 +6321,14 @@ BEGIN
     SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
      WHERE TABLE_SCHEMA = v_ts AND TABLE_NAME = v_tn AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1;
     IF v_pre THEN
-      SET @partman_cv_sql = CONCAT('SELECT CAST(MAX(', _qi(v_key), ') AS CHAR) INTO @partman_cv_wm FROM ', _qi(v_ns), '.', _qi(v_nn));
-      PREPARE partman_cv FROM @partman_cv_sql;
-      EXECUTE partman_cv;
-      DEALLOCATE PREPARE partman_cv;
-      SET v_wm0 = @partman_cv_wm;
+      CALL _convert_maxkey(v_ns, v_nn, v_key, NULL, v_wm0);
       IF v_wm0 IS NULL THEN
         INSERT INTO partman_result (action, message) VALUES ('pre_verify', 'skipped: the new table is empty');
       ELSEIF v_dry THEN
         INSERT INTO partman_result (action, message)
-        VALUES ('pre_verify', CONCAT('would compare ', p_table, ' and ', p_new, ' where ', _qi(v_key), ' < ', QUOTE(v_wm0)));
+        VALUES ('pre_verify', CONCAT('would compare ', p_table, ' and ', p_new, ' where ', _qi(v_key), ' < ', v_wm0));
       ELSE
-        SET v_where = CONCAT(_qi(v_key), ' < ', QUOTE(v_wm0));
+        SET v_where = CONCAT(_qi(v_key), ' < ', v_wm0);
         CALL _convert_verify_core(v_id, v_ts, v_tn, v_ns, v_nn, NULL, v_where, 1, v_rs, v_rn, v_cs, v_cn, v_ok, v_msg);
         IF NOT v_ok THEN
           CALL _fail(CONCAT('verification failed before the swap, nothing changed: ', v_msg));
@@ -5810,7 +6339,8 @@ BEGIN
       INSERT INTO partman_result (action, message) VALUES ('pre_verify', 'skipped (pre_verify is off)');
     END IF;
 
-    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, v_rows, v_wm);
+    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, NULL,
+                       v_rows, v_wm, v_collision);
 
     IF v_dry THEN
       INSERT INTO partman_result (action, message)
@@ -5819,39 +6349,50 @@ BEGIN
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_tn), ' WHERE id = ', v_id),
               CONCAT('would name the part_config row ', v_tn, ' instead of ', v_nn));
     ELSE
+      -- the RENAME and the tail are done: part_config follows the live table whatever the checks below say
+      UPDATE part_config SET table_name = v_tn WHERE id = v_id;
+      IF v_collision IS NOT NULL THEN
+        CALL _fail(v_collision);
+      END IF;
       -- the old table is frozen, the new one takes writes: compare up to the highest key of the old one
-      CALL _convert_maxkey(v_ts, v_old, v_key, v_wm0);
-      SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', QUOTE(v_wm0)));
+      CALL _convert_maxkey(v_ts, v_old, v_key, NULL, v_wm0);
+      SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', v_wm0));
       CALL _convert_verify_core(v_id, v_ts, v_old, v_ts, v_tn, NULL, v_where, 1, v_rs, v_rn, v_cs, v_cn, v_ok, v_msg);
       IF NOT v_ok THEN
+        CALL _log(v_id, 'convert_cutover', 'error', NULL,
+                  CONCAT('part_config names ', v_tn, '. Rows above the highest key of ', v_old, ' were not compared. An update or delete made on ',
+                         v_tn, ' since the swap also shows as a difference, and a rollback does not copy it back. So does an insert with a key below that highest one: ', v_msg));
         CALL _fail(CONCAT('verification failed after the swap (names are swapped, rollback restores them): ', v_msg));
       END IF;
       INSERT INTO partman_result (action, message) VALUES ('verify', v_msg);
-      UPDATE part_config SET table_name = v_tn WHERE id = v_id;
       CALL _log(v_id, 'convert_cutover', 'ok', NULL,
                 CONCAT('done: ', p_table, ' is the partitioned table, ', v_old, ' the old one; ', v_rows, ' tail rows; part_config row now ', v_tn));
       INSERT INTO partman_result (action, message) VALUES ('config', CONCAT('part_config row renamed from ', v_nn, ' to ', v_tn));
     END IF;
   ELSE
     -- ---- rollback: swap back, copy rows written to the partitioned table, verify, config ----
-    CALL _convert_swap(v_id, v_ts, v_tn, v_old, v_nn, v_old, v_margin, v_lwt, v_batch, v_dry, v_copyback, v_rows, v_wm);
+    CALL _convert_swap(v_id, v_ts, v_tn, v_old, v_nn, v_old, v_margin, v_lwt, v_batch, v_dry, v_copyback, v_nn,
+                       v_rows, v_wm, v_collision);
     IF v_dry THEN
       INSERT INTO partman_result (action, statement, message)
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_nn), ' WHERE id = ', v_id),
               CONCAT('would name the part_config row ', v_nn));
     ELSE
+      -- _convert_swap has named the part_config row p_new, together with the RENAME
+      IF v_collision IS NOT NULL THEN
+        CALL _fail(v_collision);
+      END IF;
       IF v_copyback THEN
         SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = v_ts AND TABLE_NAME = v_tn AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1;
-        CALL _convert_maxkey(v_ns, v_nn, v_key, v_wm0);
-        SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', QUOTE(v_wm0)));
+        CALL _convert_maxkey(v_ns, v_nn, v_key, NULL, v_wm0);
+        SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', v_wm0));
         CALL _convert_verify_core(v_id, v_ts, v_tn, v_ns, v_nn, NULL, v_where, 1, v_rs, v_rn, v_cs, v_cn, v_ok, v_msg);
         IF NOT v_ok THEN
           CALL _fail(CONCAT('rollback done but the tables differ: ', v_msg));
         END IF;
         INSERT INTO partman_result (action, message) VALUES ('verify', v_msg);
       END IF;
-      UPDATE part_config SET table_name = v_nn WHERE id = v_id;
       CALL _log(v_id, 'convert_cutover', 'ok', NULL,
                 CONCAT('rolled back: ', p_table, ' is the plain table, ', p_new, ' the partitioned one; ', v_rows,
                        ' rows copied back; part_config row now ', v_nn));
@@ -5952,7 +6493,11 @@ BEGIN
                       WHERE TABLE_SCHEMA = v_ss AND TABLE_NAME = v_st AND COLUMN_NAME = v_name) THEN
         CALL _fail(CONCAT('checksum column not found: ', v_name));
       END IF;
-      SET v_expr = CONCAT(v_expr, IF(v_i = 0, '', ','), 'IFNULL(CAST(', _qi(v_name), ' AS CHAR), ''<null>'')');
+      SET v_expr = CONCAT(v_expr, IF(v_i = 0, '', ','), 'IFNULL(',
+        (SELECT IF(DATA_TYPE IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'),
+                   CONCAT('HEX(', _qi(v_name), ')'), CONCAT('CAST(', _qi(v_name), ' AS CHAR)'))
+           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_ss AND TABLE_NAME = v_st AND COLUMN_NAME = v_name),
+        ', ''<null>'')');
       SET v_i = v_i + 1;
     END WHILE;
   END IF;
@@ -6057,6 +6602,8 @@ DELIMITER $$
 -- Same rules as maintenance: pmax must be empty or hold at most pmax_repair_max_rows rows, and no more than
 -- max_partitions_per_run partitions are created; beyond that it raises an error and creates nothing.
 -- Does nothing when the partition exists. Logged as create_partition.
+-- More than 400 partitions take several statements: when a later one fails, the earlier partitions stay and the
+-- error says how many; calling again continues. Refused while a long transaction holds the table (see _create_until).
 CREATE PROCEDURE create_partition_time(IN p_table VARCHAR(261), IN p_until DATETIME)
 BEGIN
   DECLARE v_id INT UNSIGNED DEFAULT _config_id(p_table);
@@ -6250,6 +6797,12 @@ BEGIN
   -- a TIMESTAMP table keeps the expression MySQL stores: UNIX_TIMESTAMP(`col`), FLOOR(...) around it for TIMESTAMP(n)
   SET v_expr = (SELECT MAX(PARTITION_EXPRESSION) FROM information_schema.PARTITIONS
                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+  -- MySQL stores the KEY column list of a table created under ANSI_QUOTES in double quotes, which a session
+  -- without that mode reads as strings: print backticks ("" is a quote inside a name, ` must be doubled)
+  IF v_sm = 'key' AND LEFT(v_sx, 1) = '"' THEN
+    SET v_sx = REPLACE(REPLACE(REPLACE(REPLACE(v_sx, '`', '``'), '""', CHAR(1 USING utf8mb4)), '"', '`'),
+                       CHAR(1 USING utf8mb4), '"');
+  END IF;
   SET v_clause = CONCAT('PARTITION BY ',
                         CASE WHEN v_pm = 'range_unix_timestamp'
                                THEN CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')')
@@ -6424,7 +6977,7 @@ BEGIN
       CALL _fail(CONCAT('export_target is not set for ', p_table));
     END IF;
   END IF;
-  IF v_setting REGEXP '^[0-9]{1,4}$' THEN
+  IF v_setting REGEXP '^[0-9]{1,18}$' THEN
     SET v_wait = LEAST(CAST(v_setting AS UNSIGNED), 3600);
   END IF;
   SET @partman_run_id = NULL;
@@ -6865,6 +7418,8 @@ pdp: BEGIN
   DECLARE v_dry, v_skip BOOL DEFAULT FALSE;
   DECLARE v_wh_run TEXT;
   DECLARE v_pmax_rows BIGINT;
+  -- information_schema_stats_expiry is MySQL only; NULL = not changed, nothing to restore
+  DECLARE v_old_exp BIGINT DEFAULT NULL;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_errmsg = MESSAGE_TEXT;
@@ -6875,19 +7430,39 @@ pdp: BEGIN
       ROLLBACK;
     END IF;
     CALL _tz_leave(v_old_tz);
-    SET SESSION lock_wait_timeout = v_old_lwt;
-    IF v_lock IS NOT NULL THEN
-      DO RELEASE_LOCK(v_lock);
+    IF v_old_exp IS NOT NULL THEN
+      SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
     END IF;
     IF v_started THEN
       -- A run that fails before it moved anything leaves no marker: scheduled maintenance would skip the table for
       -- a copy that never began. After progress the marker and the position stay, and the next call resumes.
-      UPDATE part_config SET partition_data_in_progress = 0, partition_data_position = NULL
-       WHERE id = v_id AND partition_data_position IS NOT NULL
-         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows') AS SIGNED), 0) = 0
-         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows_in') AS SIGNED), 0) = 0
-         AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.slices') AS SIGNED), 0) = 0;
+      -- The staging table this call created goes with the marker, if it is empty, or every rerun would be refused.
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+        UPDATE part_config SET partition_data_in_progress = 0, partition_data_position = NULL
+         WHERE id = v_id AND partition_data_position IS NOT NULL
+           AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows') AS SIGNED), 0) = 0
+           AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.rows_in') AS SIGNED), 0) = 0
+           AND COALESCE(CAST(JSON_EXTRACT(partition_data_position, '$.slices') AS SIGNED), 0) = 0;
+        IF ROW_COUNT() > 0 AND v_method = 'stage' AND NOT v_resume THEN
+          SET @partman_k = 1;
+          SET @partman_q = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_stage_fq, ') INTO @partman_k');
+          PREPARE partman_q FROM @partman_q;
+          EXECUTE partman_q;
+          DEALLOCATE PREPARE partman_q;
+          IF @partman_k = 0 THEN
+            CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE ', v_stage_fq), FALSE, v_ok, v_msg);
+          END IF;
+        END IF;
+      END;
       CALL _log(v_id, 'partition_data', 'error', NULL, v_errmsg);
+    END IF;
+    SET SESSION lock_wait_timeout = v_old_lwt;
+    IF v_lock IS NOT NULL THEN
+      DO RELEASE_LOCK(v_lock);
     END IF;
     IF v_errmsg LIKE 'partman: %' THEN
       RESIGNAL;
@@ -7018,6 +7593,14 @@ pdp: BEGIN
     END IF;
     SET v_srcname = CONCAT(v_src_schema, '.', v_src_table),
         v_src_fq = CONCAT(_qi(v_src_schema), '.', _qi(v_src_table));
+    -- MIN, MAX and the range of a batch follow the order of the source column: a string column sorts '10' before '5',
+    -- and rows would be left behind without an error
+    IF v_ivl AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                              WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table AND COLUMN_NAME = v_col
+                                AND FIND_IN_SET(DATA_TYPE, IF(v_ptype = 'id', 'tinyint,smallint,mediumint,int,bigint,decimal',
+                                                              'date,datetime,timestamp'))) THEN
+      CALL _fail('option batch_interval needs an integer or date control column in the source; copy by rows');
+    END IF;
     CALL _pk_columns(v_src_schema, v_src_table, v_pk, v_pkd, v_arr, v_isnum, v_npk);
     CALL _move_columns(v_src_schema, v_src_table, v_schema, v_table, v_ign, v_cols);
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
@@ -7033,6 +7616,18 @@ pdp: BEGIN
       statement LONGTEXT NULL,
       message   TEXT NULL
     );
+    -- MySQL caches TABLE_ROWS for a day by default: read it fresh, as _bounds does
+    IF _server_flavor() = 'mysql' THEN
+      SET @partman_q = 'SELECT @@SESSION.information_schema_stats_expiry INTO @partman_v';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_old_exp = @partman_v;
+      SET @partman_q = 'SET SESSION information_schema_stats_expiry = 0';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+    END IF;
     IF v_mode = 'source' THEN
       SET v_pmax_rows = COALESCE((SELECT TABLE_ROWS FROM information_schema.TABLES
                                    WHERE TABLE_SCHEMA = v_src_schema AND TABLE_NAME = v_src_table), 0);
@@ -7058,6 +7653,13 @@ pdp: BEGIN
       INSERT INTO partman_result VALUES ('partition_data',
         CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (<new partitions up to the newest value>, PARTITION pmax VALUES LESS THAN (MAXVALUE))'),
         'partitions are created upwards from the oldest value in pmax');
+    END IF;
+    IF v_old_exp IS NOT NULL THEN
+      SET @partman_q = CONCAT('SET SESSION information_schema_stats_expiry = ', v_old_exp);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_old_exp = NULL;
     END IF;
     CALL _log(v_id, 'partition_data', 'dry_run', NULL, v_msg);
     CALL _emit_result(NULL);
@@ -7120,10 +7722,13 @@ pdp: BEGIN
         SET v_lower = JSON_EXTRACT(v_pos, '$.key');
       END IF;
       SET v_total = COALESCE(CAST(JSON_EXTRACT(v_pos, '$.rows') AS SIGNED), 0);
+      -- a run over a finished copy keeps skipping the keys the target holds; never with delete_source, whose
+      -- DELETE must cover exactly the rows copied
+      SET v_skip = NOT v_delete AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.skip')), '0') = '1';
     ELSEIF v_method = 'stage' THEN
       SET v_phase = COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v_pos, '$.phase')), ''),
           v_sval = JSON_EXTRACT(v_pos, '$.stage');
-      IF v_phase NOT IN ('out', 'in') OR v_sval IS NULL OR JSON_TYPE(v_sval) <> 'STRING'
+      IF v_phase NOT IN ('out', 'in', 'done') OR v_sval IS NULL OR JSON_TYPE(v_sval) <> 'STRING'
          OR LEFT(JSON_UNQUOTE(v_sval), CHAR_LENGTH(v_schema) + 1) <> CONCAT(v_schema, '.') THEN
         CALL _fail('the stored position does not fit this table; clear partition_data_position and restart');
       END IF;
@@ -7156,9 +7761,21 @@ pdp: BEGIN
         v_pmax_from = CONCAT(v_fq, ' PARTITION (pmax)');
     SET v_exists = EXISTS (SELECT 1 FROM information_schema.TABLES
                             WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_stage_name);
-    IF v_resume THEN
+    IF v_resume AND v_phase = 'done' THEN
+      -- the drain had finished: only the empty staging table, if it is still there, and the marker are left
+      IF v_exists THEN
+        SET @partman_q = CONCAT('SELECT EXISTS (SELECT 1 FROM ', v_stage_fq, ') INTO @partman_k');
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        IF @partman_k THEN
+          CALL _fail(CONCAT('staging table has rows: ', LEFT(v_stage_full, 66), '; check them, then drop it'));
+        END IF;
+      END IF;
+    ELSEIF v_resume THEN
       IF NOT v_exists THEN
-        CALL _fail(CONCAT('staging table not found: ', v_stage_full, '; the drain cannot resume'));
+        CALL _fail(CONCAT('staging table not found: ', LEFT(v_stage_full, 46),
+                          '; check rows, then clear partition_data_position'));
       END IF;
     ELSE
       IF v_exists THEN
@@ -7174,7 +7791,9 @@ pdp: BEGIN
         CALL _fail(v_msg);
       END IF;
     END IF;
-    CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, NULL, v_cols);
+    IF v_phase <> 'done' THEN
+      CALL _move_columns(v_schema, v_table, v_schema, v_stage_name, NULL, v_cols);
+    END IF;
     SET v_ctrl_expr = IF(v_pm IN ('range_columns_uuid7', 'range_columns_uuid1'), CONCAT('HEX(MAX(', v_qcol, '))'), CONCAT('MAX(', v_qcol, ')'));
   END IF;
 
@@ -7209,6 +7828,9 @@ pdp: BEGIN
     EXECUTE partman_q;
     DEALLOCATE PREPARE partman_q;
     SET v_skip = COALESCE(@partman_k, 0) > 0;
+    IF v_skip THEN
+      UPDATE part_config SET partition_data_position = JSON_SET(partition_data_position, '$.skip', 1) WHERE id = v_id;
+    END IF;
   END IF;
 
   -- partitions are computed in the time zone of the table
@@ -7236,6 +7858,10 @@ pdp: BEGIN
       IF v_icur IS NULL THEN
         SET v_finished = TRUE;
         LEAVE interval_batches;
+      END IF;
+      -- the value goes unquoted into the batch predicate: only an integer may (the source column can be DECIMAL)
+      IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
+        CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
       END IF;
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
@@ -7288,7 +7914,8 @@ pdp: BEGIN
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_inext = v_newnext;
       UPDATE part_config
          SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'interval', 1,
-                                                   'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED))
+                                                   'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED),
+                                                   'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -7327,7 +7954,8 @@ pdp: BEGIN
       CALL _batch_copy(v_src_fq, v_fq, v_cols, v_pk, v_wh_run, v_delete, v_rows);
       SET v_total = v_total + v_rows, v_batches = v_batches + 1, v_lower = v_upper;
       UPDATE part_config
-         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED))
+         SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED),
+                                                   'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
       COMMIT;
       SET v_in_txn = FALSE;
@@ -7345,6 +7973,10 @@ pdp: BEGIN
     -- Phase in: the staging table is the source of a copy with delete, as in source mode, after creating the
     -- partitions each batch needs (pmax holds almost nothing now, so splitting it is cheap).
     staging: LOOP
+      IF v_phase = 'done' THEN
+        SET v_finished = TRUE;
+        LEAVE staging;
+      END IF;
       IF v_phase = 'out' THEN
         IF v_out_done THEN
           SET v_upper = NULL, v_lower = NULL;
@@ -7484,8 +8116,13 @@ pdp: BEGIN
 
   IF v_finished THEN
     IF v_method = 'stage' THEN
-      -- the staging table is empty: a failure here leaves the marker set, and a rerun drops it
-      CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE ', v_stage_fq), FALSE, v_ok, v_msg);
+      -- the staging table is empty: record that before it is dropped, so that a failure from here on leaves a
+      -- position a rerun can finish from
+      UPDATE part_config
+         SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'done', 'stage', v_stage_full,
+                                                   'key', NULL, 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
+       WHERE id = v_id;
+      CALL _exec(v_id, 'partition_data', CONCAT('DROP TABLE IF EXISTS ', v_stage_fq), FALSE, v_ok, v_msg);
       IF NOT v_ok THEN
         CALL _fail(v_msg);
       END IF;
@@ -7520,7 +8157,8 @@ DELIMITER $$
 -- partition (no lower bound) and pmax are never split. A partition with more than pmax_repair_max_rows
 -- rows is refused with an alert in part_log and the message in the result, and left as it is, as are
 -- partitions whose pieces would pass max_partitions_per_run, 8192 partitions in the table, or reuse the
--- name of another partition. Pieces start at the lower bound and step by the interval; the last
+-- name of another partition, and in a real run while a transaction open longer than long_trx_threshold holds a
+-- metadata lock on the table. Pieces start at the lower bound and step by the interval; the last
 -- one ends at the old upper bound. Logged as gap_fill. Result set and partman.partman_result, one row
 -- per statement or refusal: action, statement, message (statement is NULL on a refusal).
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
@@ -7556,6 +8194,8 @@ BEGIN
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE v_dlocked BOOL DEFAULT FALSE;
   DECLARE v_pd, v_undo TINYINT;
+  DECLARE v_trx INT UNSIGNED;
+  DECLARE v_blk VARCHAR(80);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     IF v_dlocked THEN
@@ -7578,9 +8218,9 @@ BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch,
-         sub_partitions, partition_data_directory, datetime_string
+         sub_partitions, partition_data_directory, datetime_string, long_trx_threshold
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
-         v_sn, v_dd, v_dts
+         v_sn, v_dd, v_dts, v_trx
     FROM part_config WHERE id = v_id;
   SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
@@ -7702,6 +8342,31 @@ BEGIN
       IF EXISTS (SELECT 1 FROM _partition_bounds WHERE name <> v_name
                   AND LOCATE(CONCAT('PARTITION ', _qi(name), ' VALUES'), v_list) > 0) THEN
         SET v_msg = CONCAT('partition ', v_name, ' not split: a piece would take the name of another partition');
+      END IF;
+    END IF;
+
+    -- the check of _maintain_core: behind such a transaction the ALTER would queue, and every new query behind it
+    IF v_msg IS NULL AND NOT v_dry AND v_trx > 0 THEN
+      SET v_blk = NULL;
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
+        -- SYSDATE() is the real clock; NOW() follows SET timestamp. trx_started is in the server's time zone,
+        -- the session may be in another one (the table's)
+        SET v_blk = (SELECT th.PROCESSLIST_ID
+                       FROM performance_schema.metadata_locks AS ml
+                       JOIN performance_schema.threads AS th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+                       JOIN information_schema.INNODB_TRX AS trx ON trx.trx_mysql_thread_id = th.PROCESSLIST_ID
+                      WHERE ml.OBJECT_TYPE = 'TABLE' AND ml.LOCK_STATUS = 'GRANTED'
+                        AND ml.OBJECT_SCHEMA = v_schema
+                        AND ml.OBJECT_NAME = v_table
+                        AND th.PROCESSLIST_ID <> CONNECTION_ID()
+                        AND TIMESTAMPDIFF(SECOND, trx.trx_started, CONVERT_TZ(SYSDATE(), @@SESSION.time_zone, 'SYSTEM')) > v_trx
+                      ORDER BY trx.trx_started
+                      LIMIT 1);
+      END;
+      IF v_blk IS NOT NULL THEN
+        SET v_msg = CONCAT('partition ', v_name, ' not split: session ', v_blk,
+                           ' holds a metadata lock in a long transaction');
       END IF;
     END IF;
 
@@ -7964,6 +8629,9 @@ DELIMITER $$
 -- ANALYZE returns its own result set (Table, Op, Msg_type, Msg_text), one per table, to the caller.
 -- One table: raises an error when the statement fails or the table does not exist. All tables: a
 -- failure is logged (status error) and the next table runs.
+-- While setting skip_read_only is on and the server is read only or a Group Replication member that is not PRIMARY
+-- (_skip_reason, as maintenance), nothing is analyzed (ANALYZE TABLE is written to the binary log) and nothing is
+-- logged: one table raises the reason, all tables return one row (Op analyze, Msg_type note) with it.
 CREATE PROCEDURE run_analyze(IN p_table VARCHAR(261))
 BEGIN
   DECLARE v_done BOOL DEFAULT FALSE;
@@ -7972,6 +8640,8 @@ BEGIN
   DECLARE v_lwt INT UNSIGNED;
   DECLARE v_ok BOOL;
   DECLARE v_msg TEXT;
+  DECLARE v_role VARCHAR(16) DEFAULT NULL;
+  DECLARE v_skip VARCHAR(255) DEFAULT NULL;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE cur CURSOR FOR
     SELECT id, table_schema, table_name, lock_wait_timeout FROM part_config
@@ -7991,28 +8661,59 @@ BEGIN
   END IF;
   SET @partman_run_id = NULL;
 
-  OPEN cur;
-  tables: LOOP
-    FETCH cur INTO v_id, v_schema, v_table, v_lwt;
-    IF v_done THEN
-      LEAVE tables;
+  IF COALESCE(_setting('skip_read_only'), 'on') = 'on' THEN
+    -- the same reads as _run_maintenance
+    IF _server_flavor() = 'mysql' THEN
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_role = NULL;
+        SET @partman_role = NULL;
+        SET @partman_q = CONCAT('SET @partman_role = (SELECT MEMBER_ROLE FROM performance_schema.replication_group_members ',
+                                'WHERE MEMBER_ID = @@GLOBAL.server_uuid LIMIT 1)');
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
+        SET v_role = @partman_role;
+      END;
     END IF;
-    -- ANALYZE TABLE reports a missing table in its own result set, not as an error: look first
-    IF EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table) THEN
-      SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
-      SET SESSION lock_wait_timeout = v_lwt;
-      CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', _qi(v_schema), '.', _qi(v_table)), FALSE, v_ok, v_msg);
-      SET SESSION lock_wait_timeout = v_old_lwt;
-    ELSE
-      SET v_ok = FALSE, v_msg = CONCAT('table does not exist: ', v_schema, '.', v_table);
-      CALL _log(v_id, 'analyze', 'error', NULL, v_msg);
+    SET @partman_sro = 0, @partman_iro = 0;
+    IF _server_flavor() = 'mysql' THEN
+      SET @partman_q = 'SELECT @@GLOBAL.super_read_only, @@GLOBAL.innodb_read_only INTO @partman_sro, @partman_iro';
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
     END IF;
-    IF NOT v_ok AND p_table IS NOT NULL THEN
-      CLOSE cur;
-      CALL _fail(v_msg);
+    SET v_skip = _skip_reason(@@GLOBAL.read_only, @partman_sro, @partman_iro, v_role);
+  END IF;
+  IF v_skip IS NOT NULL THEN
+    IF p_table IS NOT NULL THEN
+      CALL _fail(REPLACE(v_skip, 'nothing done', 'not analyzed'));
     END IF;
-  END LOOP;
-  CLOSE cur;
+    SELECT '' AS `Table`, 'analyze' AS Op, 'note' AS Msg_type, v_skip AS Msg_text;
+  ELSE
+
+    OPEN cur;
+    tables: LOOP
+      FETCH cur INTO v_id, v_schema, v_table, v_lwt;
+      IF v_done THEN
+        LEAVE tables;
+      END IF;
+      -- ANALYZE TABLE reports a missing table in its own result set, not as an error: look first
+      IF EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table) THEN
+        SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
+        SET SESSION lock_wait_timeout = v_lwt;
+        CALL _exec(v_id, 'analyze', CONCAT('ANALYZE TABLE ', _qi(v_schema), '.', _qi(v_table)), FALSE, v_ok, v_msg);
+        SET SESSION lock_wait_timeout = v_old_lwt;
+      ELSE
+        SET v_ok = FALSE, v_msg = CONCAT('table does not exist: ', v_schema, '.', v_table);
+        CALL _log(v_id, 'analyze', 'error', NULL, v_msg);
+      END IF;
+      IF NOT v_ok AND p_table IS NOT NULL THEN
+        CLOSE cur;
+        CALL _fail(v_msg);
+      END IF;
+    END LOOP;
+    CLOSE cur;
+  END IF;
 END$$
 
 DELIMITER ;
@@ -8439,8 +9140,9 @@ DROP PROCEDURE IF EXISTS undo_partition_proc;
 DELIMITER $$
 
 -- Take the partitioning off a managed table in batches: move the rows into an unpartitioned table with the same
--- columns, one transaction per batch, oldest partition first, and drop each partition once it is empty. At the
--- end the (empty) table gets REMOVE PARTITIONING, a metadata change, and the part_config row is deleted.
+-- columns, one transaction per batch, oldest partition first. At the end the (empty) table gets REMOVE
+-- PARTITIONING and the part_config row is deleted. No partition is dropped on the way (DROP PARTITION would
+-- silently delete a row that arrives late), so the space of the table is freed only at the end.
 --   p_table         the managed table (schema.table)
 --   p_target_table  the unpartitioned destination, same columns; the table needs a primary key. NULL is for a
 --                   table without rows: REMOVE PARTITIONING at once, nothing to move.
@@ -8458,7 +9160,9 @@ DELIMITER $$
 --                   dry_run (false: true = return the plan in partman_result, move nothing, mark nothing, log one dry_run row)
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
--- partition was emptied are found by the final check, which then stops with an error and keeps the table.
+-- partition was emptied are found by the checks before and after REMOVE PARTITIONING, which then stop with an
+-- error and keep the rows and the part_config row. A run that resumes after REMOVE PARTITIONING (that check, or
+-- an interruption) moves what is left in the unpartitioned table and finishes (keep_partitions must be false).
 CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(261), IN p_target_table VARCHAR(261), IN p_options JSON)
 undo_main: BEGIN
   DECLARE v_id INT UNSIGNED;
@@ -8478,7 +9182,7 @@ undo_main: BEGIN
   DECLARE v_ig_i INT;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE v_errno INT;
-  DECLARE v_dry BOOL DEFAULT FALSE;
+  DECLARE v_dry, v_gone BOOL DEFAULT FALSE;
   DECLARE v_est BIGINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -8550,18 +9254,22 @@ undo_main: BEGIN
   IF v_pd THEN
     CALL _fail('partition_data_proc has not finished on this table');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM information_schema.PARTITIONS
-                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL) THEN
-    CALL _fail(CONCAT('table is not partitioned: ', p_table));
-  END IF;
-
   IF NOT v_dry AND NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
-  -- read the flags again under the lock: another run may have changed them since the first read
+  -- read the flags again under the lock: another run may have changed them, or finished, since the first read
+  IF NOT EXISTS (SELECT 1 FROM part_config WHERE id = v_id) THEN
+    CALL _fail(CONCAT('not managed: ', p_table));
+  END IF;
   SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
   IF v_pd THEN
     CALL _fail('partition_data_proc has not finished on this table');
+  END IF;
+  -- an unfinished undo may be past its REMOVE PARTITIONING: it resumes on the unpartitioned table
+  SET v_gone = NOT EXISTS (SELECT 1 FROM information_schema.PARTITIONS
+                            WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+  IF v_gone AND (NOT v_undo OR v_keep) THEN
+    CALL _fail(CONCAT('table is not partitioned: ', p_table));
   END IF;
 
   SET @partman_rows = NULL;
@@ -8601,11 +9309,11 @@ undo_main: BEGIN
   IF v_dry THEN
     -- the plan only: no row moves, no partition goes, no flag is set
     SET v_est = COALESCE((SELECT SUM(TABLE_ROWS) FROM information_schema.PARTITIONS
-                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                             AND PARTITION_NAME IS NOT NULL AND (SUBPARTITION_NAME IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)), 0);
+                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table), 0);
     SET v_msg = IF(v_empty, 'the table is empty, nothing to move',
                    CONCAT(IF(v_undo, 'an unfinished run would resume; ', ''), 'move about ', v_est, ' rows into ', v_tgt_schema, '.', v_tgt_table,
-                          ', ', v_size, ' rows per batch, about ', CEILING(v_est / v_size), ' batches, oldest partition first'));
+                          ', ', v_size, ' rows per batch, about ', CEILING(v_est / v_size), ' batches',
+                          IF(v_gone, '', ', oldest partition first')));
     DROP TEMPORARY TABLE IF EXISTS partman_result;
     CREATE TEMPORARY TABLE partman_result (
       action    VARCHAR(32) NOT NULL,
@@ -8615,18 +9323,10 @@ undo_main: BEGIN
     INSERT INTO partman_result VALUES ('undo', NULL, v_msg);
     IF NOT v_empty THEN
       INSERT INTO partman_result VALUES ('undo',
-        CONCAT('INSERT INTO ', v_tgt_fq, ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_fq, ' PARTITION (<partition>) WHERE <batch> ORDER BY ', v_pk),
+        CONCAT('INSERT INTO ', v_tgt_fq, ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_fq, IF(v_gone, '', ' PARTITION (<partition>)'), ' WHERE <batch> ORDER BY ', v_pk),
         'one statement per batch, each followed by the delete of the same rows');
     END IF;
-    IF NOT v_keep THEN
-      INSERT INTO partman_result
-      SELECT 'undo', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(PARTITION_NAME)), 'when the partition is empty'
-        FROM information_schema.PARTITIONS
-       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-         AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-       ORDER BY PARTITION_ORDINAL_POSITION;
-    END IF;
-    IF NOT v_keep THEN
+    IF NOT v_keep AND NOT v_gone THEN
       INSERT INTO partman_result VALUES ('undo', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), 'at the end, when the table is empty');
     END IF;
     CALL _log(v_id, 'undo', 'dry_run', NULL, v_msg);
@@ -8651,10 +9351,10 @@ undo_main: BEGIN
       SET v_part = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = v_ord
                        AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
-      IF v_part IS NULL THEN
+      IF v_part IS NULL AND NOT (v_gone AND v_ord = 1) THEN
         LEAVE parts;
       END IF;
-      SET v_from = CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')');
+      SET v_from = IF(v_gone, v_fq, CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')'));
       moves: LOOP
         CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', NULL, v_size, NULL, v_where, v_upper, v_cmax);
         IF v_upper IS NULL THEN
@@ -8676,22 +9376,12 @@ undo_main: BEGIN
         SET v_in_txn = FALSE;
         SET v_total = v_total + v_rows, v_batches = v_batches + 1;
         CALL _log(v_id, 'undo', 'ok', NULL,
-                  CONCAT('batch ', v_batches, ': ', v_rows, ' rows from ', v_part, ', ', v_total, ' in total'));
+                  CONCAT('batch ', v_batches, ': ', v_rows, ' rows from ', COALESCE(v_part, 'the table'), ', ', v_total, ' in total'));
         IF v_sleep > 0 THEN
           DO SLEEP(v_sleep);
         END IF;
       END LOOP moves;
-      -- the partition is empty: drop it, except the last one (a table cannot have none) or when kept
-      IF NOT v_keep AND (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                          WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                            AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)) > 1 THEN
-        CALL _exec(v_id, 'undo', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part)), FALSE, v_ok, v_msg);
-        IF NOT v_ok THEN
-          CALL _fail(v_msg);
-        END IF;
-      ELSE
-        SET v_ord = v_ord + 1;
-      END IF;
+      SET v_ord = v_ord + 1;
     END LOOP parts;
   END IF;
 
@@ -8708,10 +9398,17 @@ undo_main: BEGIN
     IF NOT @partman_rows THEN
       CALL _fail('rows arrived while moving; stop the writers and run again');
     END IF;
-    IF NOT v_keep THEN
+    IF NOT v_keep AND NOT v_gone THEN
       CALL _exec(v_id, 'undo', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
       IF NOT v_ok THEN
         CALL _fail(v_msg);
+      END IF;
+      -- the ALTER waited for the open writers and kept their rows: look again before the table is unmanaged
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      IF NOT @partman_rows THEN
+        CALL _fail('rows arrived while moving; stop the writers and run again');
       END IF;
     END IF;
     CALL _log(v_id, 'undo', 'ok', NULL,
@@ -8765,7 +9462,8 @@ SELECT x.table_schema, x.table_name, x.`position`, x.partition_name,
 -- estimates or counts of the moment you read; nothing is scanned.
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
---                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
+--                           after now (UTC for epoch and UUID tables; part_config.time_zone for DATE, DATETIME and text
+--                           tables that have one). Id: after the last partition that holds rows, pmax included (estimates).
 --                           A custom encoder table (range_columns_custom) shows NULL: a view cannot call time_decoder.
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --                           MySQL 8 computes the InnoDB statistics of every partition whose TABLE_ROWS it reads, so a time table
@@ -8807,20 +9505,24 @@ SELECT c.table_schema, c.table_name,
                     MAX(CASE WHEN y.pos = y.total - y.hp THEN y.name END) AS newest,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'time' AND y.lower_desc IS NOT NULL
                               AND CASE WHEN y.ptype = 'time' AND y.lower_desc <> 'MAXVALUE'
-                                       THEN _bound_to_time(y.lower_desc, y.pm, y.ep, NULL) END > _time_now(y.pm)
+                                       THEN _bound_to_time(y.lower_desc, y.pm, y.ep, NULL) END
+                                  -- bounds that are wall clock literals of the table's zone need "now" in that zone
+                                  > COALESCE(CASE WHEN y.pm IN ('range_columns', 'range_columns_text', 'range_to_days',
+                                                               'range_to_seconds', 'range_year')
+                                                  THEN CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', y.tz) END,
+                                             _time_now(y.pm))
                              THEN 1 ELSE 0 END) AS n_future_time,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'id' AND y.pos > y.last_rows_pos THEN 1 ELSE 0 END)
                       AS n_after_rows
-               FROM (SELECT z.cid, z.ptype, z.pm, z.ep, z.hp, z.pos, z.name,
+               FROM (SELECT z.cid, z.ptype, z.pm, z.ep, z.tz, z.hp, z.pos, z.name,
                             (z.descr = 'MAXVALUE') AS is_pmax,
                             z.table_rows,
                             LAG(z.descr) OVER w AS lower_desc,
                             COUNT(*) OVER (PARTITION BY z.cid) AS total,
-                            COALESCE(MAX(CASE WHEN z.table_rows > 0 AND z.descr <> 'MAXVALUE'
-                                              THEN z.pos END) OVER (PARTITION BY z.cid), 0)
+                            COALESCE(MAX(CASE WHEN z.table_rows > 0 THEN z.pos END) OVER (PARTITION BY z.cid), 0)
                               AS last_rows_pos
                        FROM (SELECT c2.id AS cid, c2.partition_type AS ptype,
-                                    c2.partition_method AS pm, c2.epoch AS ep, c2.has_pmax AS hp,
+                                    c2.partition_method AS pm, c2.epoch AS ep, c2.time_zone AS tz, c2.has_pmax AS hp,
                                     p.PARTITION_ORDINAL_POSITION AS pos,
                                     p.PARTITION_NAME AS name,
                                     MAX(p.PARTITION_DESCRIPTION) AS descr,
@@ -8830,7 +9532,7 @@ SELECT c.table_schema, c.table_name,
                                JOIN information_schema.PARTITIONS AS p
                                  ON p.TABLE_SCHEMA = c2.table_schema AND p.TABLE_NAME = c2.table_name
                               WHERE p.PARTITION_NAME IS NOT NULL
-                              GROUP BY c2.id, c2.partition_type, c2.partition_method, c2.epoch, c2.has_pmax,
+                              GROUP BY c2.id, c2.partition_type, c2.partition_method, c2.epoch, c2.time_zone, c2.has_pmax,
                                        p.PARTITION_ORDINAL_POSITION, p.PARTITION_NAME) AS z
                      WINDOW w AS (PARTITION BY z.cid ORDER BY z.pos)) AS y
               GROUP BY y.cid) AS a ON a.cid = c.id;

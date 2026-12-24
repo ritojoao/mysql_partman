@@ -219,9 +219,12 @@ CALL partman.convert_cutover('app.events', 'app.events_new', NULL);
 CALL partman.convert_cutover('app.events', 'app.events_new', '{"rollback": true}');
 ```
 
+Rollback copies the rows inserted into the partitioned table. Updates and deletes made on it are not copied back:
+deleted rows reappear, and the call reports the difference as an error. `<t>_new` keeps the partitioned data.
+
 `convert_cutover` validates (foreign keys, columns, primary key, the old name), raises the `AUTO_INCREMENT` of the new
 table, swaps the names with one atomic `RENAME TABLE` (no `LOCK TABLES`, so it also works on MariaDB), copies the rows
-the old table gained since the last batch, verifies count and checksum, and renames the `part_config` row. The old
+of the old table that the new table did not hold, verifies count and checksum, and renames the `part_config` row. The old
 table stays as `events_old`; dropping it is yours. If a transaction holds a metadata lock on the table the `RENAME`
 waits `lock_wait_timeout` seconds and then stops with both names as they were. Options and refusals:
 [mysql_partman.md](mysql_partman.md#convert_cutover), [log_and_errors.md](log_and_errors.md#convert_cutover).
@@ -514,11 +517,11 @@ CALL partman.undo_partition_proc('app.events', 'app.events_plain', '{"batch_size
 ```
 
 `undo_partition_proc` moves the rows partition by partition, oldest first, in primary
-key order, deleting each batch from the partition in the same transaction, and drops
-each partition when it is empty. At the end the empty table gets `REMOVE PARTITIONING`
-and its `part_config` row is deleted. Stop the writers first: a row that arrives in a
-partition that is already empty makes the final check stop (`partman: rows arrived while
-moving`) and keeps the table. A run that is stopped (`"batches"`) or fails keeps
+key order, deleting each batch from the partition in the same transaction. No
+partition is dropped on the way. At the end the empty table gets `REMOVE PARTITIONING`
+and its `part_config` row is deleted, so the disk space is freed at the end. Stop the writers first: the table is
+checked before and after `REMOVE PARTITIONING`, and a late row stops the run (`partman: rows arrived while
+moving`). The row and `part_config` are kept, and the table may already be unpartitioned. A run that is stopped (`"batches"`) or fails keeps
 `undo_in_progress` and is resumed by calling it again; maintenance skips the table
 meanwhile. `"keep_partitions": true` leaves the empty table partitioned and only
 unmanages it. With a NULL target, `undo_partition_proc` accepts only an empty table.

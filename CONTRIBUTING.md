@@ -40,6 +40,7 @@ The full list is in [docs/development.md](docs/development.md). The ones that ma
   `CHANGELOG.md` gets a line.
 - A table change needs an update script, a guard against the old layout and a case in
   `tests/shell/test-upgrade.sh`.
+- A new file in `sql/tables` must be added to `TABLES` in `build.sh`; the build fails otherwise.
 
 ## Running the tests
 
@@ -51,7 +52,9 @@ tests/run.sh                         # MySQL 8.0.39, 8.4 and latest
 MPM_IMAGES="mysql:8.4" tests/run.sh  # one image
 tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]
                                      # an existing server; needs the mysql client. It drops the schemas
-                                     # t, t_archive and tap and truncates the partman tables
+                                     # t, t_archive and tap and truncates the partman tables.
+                                     # The shell tests also drop partman, u, tup and others, create and drop
+                                     # users and use SET GLOBAL. Use a disposable server only.
 ```
 
 On Windows run them inside WSL. How the tests are written is in [docs/testing.md](docs/testing.md).

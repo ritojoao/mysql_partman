@@ -58,7 +58,7 @@ or file path actually written), `format`, `rows_table` (COUNT(*) before), `rows_
 `; text: the
   server defaults). `overwrite` replaces the manifest row on every target, and adds `OVERWRITE ON` only on S3: on
   `file:///` the server itself refuses to write over an existing file, which becomes a `failed` row.
-- `export_pending(IN p_table VARCHAR(261))` Exports every archive table of the parent that has no `verified` row.
+- `export_pending(IN p_table VARCHAR(261))` Exports every archive table of the parent that has no `verified` row for an archive table (a row of a live-partition export does not count). It skips restored tables and `_mpmold` tables.
   NULL = all managed tables with `export_target`.
 - `record_export(IN p_table, IN p_partition, IN p_options JSON)` Registers an export made outside the server
   (the Parquet script). Options: `target`, `format`, `rows`. It compares `rows` with `COUNT(*)` of the archive

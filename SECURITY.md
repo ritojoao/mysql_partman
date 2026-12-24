@@ -35,6 +35,9 @@ It reads `information_schema` and `performance_schema`, and writes `partman.part
   `retention_schema` naming one of these schemas is not refused, so do not use one.
 - A `part_config` row for a table in one of these schemas, written by an earlier version, is refused by every
   procedure that takes the table name, `config_cleanup` included. Remove it with `DELETE FROM partman.part_config`.
+- A `time_encoder` and a `time_decoder` function must be `SQL SECURITY DEFINER`. An `INVOKER` function would run
+  with the rights of the routine owner. The routines check this at registration and before every call. The check is
+  not atomic with the call, so trust the owners of these functions.
 - The owner account of `bin/create_definer.sql` holds `TRIGGER`, needed to see the triggers of a table. That
   privilege also allows creating and dropping triggers. An owner created by an earlier version does not have it:
   run `bin/create_definer.sql` again (with the per-schema variant, add `TRIGGER` to each grant).

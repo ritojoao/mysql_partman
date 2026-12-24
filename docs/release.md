@@ -33,7 +33,7 @@ them to the release:
 
 | file | content |
 |---|---|
-| `mysql_partman-V.tar.gz` | under `mysql_partman-V/`: `dist/mysql_partman--V.sql`, `updates/`, `bin/` (installer and upgrade scripts), `README.md`, `CHANGELOG.md` and `docs/`: what a user needs to install and to upgrade |
+| `mysql_partman-V.tar.gz` | under `mysql_partman-V/`: `dist/mysql_partman--V.sql`, `updates/`, `bin/` (installer and upgrade scripts), `README.md`, `CHANGELOG.md`, `LICENSE`, `NOTICE` and `docs/`: what a user needs to install and to upgrade |
 | `mysql_partman--V.sql` | the dist file on its own |
 | `SHA256SUMS` | SHA-256 of the two files above |
 

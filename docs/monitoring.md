@@ -31,7 +31,8 @@ SELECT table_schema, table_name, maintenance_last_run, seconds_since_last_run
 
 `maintenance_last_run` is `NULL` for a table that never ran and for one whose last run failed.
 
-Tables with fewer partitions ahead than configured:
+Tables with fewer partitions ahead than configured (`premade` compares the bounds with now in the `time_zone` of
+`part_config`; on an id table with rows in `pmax` it is 0):
 
 ```sql
 SELECT table_schema, table_name, premade, premake

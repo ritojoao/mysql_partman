@@ -100,7 +100,14 @@ CALL partman.export_pending('app.events');
 `export_partition` counts the rows first, runs the `SELECT ... INTO OUTFILE`, compares the rows written with the
 count and writes the manifest and `part_log`. A mismatch sets `status = 'failed'` and changes nothing else. An
 existing manifest row is not overwritten unless the option `overwrite` is set. Exporting a live partition is an
-explicit call: `export_pending` only looks at archive tables.
+explicit call: `export_pending` only looks at archive tables, and a live-partition export does not stop the later
+export of the archive table. When that happens on a `file:///` target with the same format, the second file name ends
+in `.archive.<ext>`.
+
+`export_pending` skips restored tables and the `_mpmold` tables of `restore_partition`. A table with `INVISIBLE`
+columns cannot be exported, because `SELECT *` leaves them out: make the columns `VISIBLE` first. Warm drop keeps such
+a table (manifest row `failed`, `export_drop` alert); make the columns `VISIBLE`, remove the old export file and export
+again. `bin/export_parquet.sh` also reads the table with `SELECT *`, so make the columns `VISIBLE` before you run it.
 
 ## Aurora MySQL: S3 and CSV
 
@@ -146,7 +153,8 @@ bin/export_parquet.sh \
 
 What it does:
 
-1. `COPY (SELECT * FROM <archive table>) TO '<target>/events_p20260101.parquet' (FORMAT parquet, COMPRESSION zstd)`;
+1. `COPY (SELECT * FROM <archive table>) TO '<target>/<schema>.<table>_<partition>.parquet' (FORMAT parquet, COMPRESSION zstd)` (for example
+   `app.events_p20260101.parquet`; files written by an earlier version keep their old name);
 2. counts the rows of the file it wrote, reading the file back;
 3. `CALL partman.record_export('app.events', 'p20260101', '{"target": ..., "format": "parquet", "rows": N}')`.
 
@@ -248,12 +256,21 @@ All optional; an unknown key is refused.
 | --- | --- | --- |
 | `target` | `target_uri` of the manifest row | where the files are: `s3-<region>://bucket/prefix` or `file:///dir/prefix`, same layout as `export_partition` |
 | `restore_schema` | `retention_schema`, else the schema of the managed table | schema of the new table; it must exist |
-| `replace` | false | replace an existing archive table. The old one is renamed `<name>_mpmold`, dropped when the load is verified and put back when it fails. Without it an existing table is refused |
+| `replace` | false | replace an existing archive table. The old one is renamed `<name>_mpmold` (cut and hashed when longer than 57 characters), dropped when the load is verified and put back when it fails. Without it an existing table is refused |
 | `allow_live` | false | restore although the partition still exists in the managed table; refused without it |
 | `dry_run` | false | return the `LOAD DATA` statement, create nothing, take no lock |
 | `verify` | false | the second step after a `pending` result; cannot be combined with `dry_run` |
 
 The call takes `GET_LOCK('partman.maintenance')` like the exports (not on a dry run).
+
+### Restored tables
+
+The new table carries `[partman:restored][partman:pending]` in its comment. `[partman:pending]` is removed when the row
+count matches the manifest. `[partman:restored]` stays. Warm drop and `export_pending` skip a restored table, and
+`export_partition` refuses it until you remove the mark. Drop it by hand when you no longer need it. Retention does
+not reuse a table that is still pending.
+
+While `<name>_mpmold` exists, only a call with `verify` is accepted. A table with `INVISIBLE` columns is not replaced.
 
 ### When the count differs
 

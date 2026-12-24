@@ -321,7 +321,7 @@ the grants below; it also has a per-schema variant, commented out. Install with
 - On `partman.*`: `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE ROUTINE,
   ALTER ROUTINE, EXECUTE, EVENT, CREATE VIEW, CREATE TEMPORARY TABLES`.
 - On `*.*`, so that it can maintain any managed schema and any archive schema:
-  `SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX`.
+  `SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER`.
 - `PROCESS` (for `INNODB_TRX` and `INNODB_TABLES`), and `SELECT` on
   `performance_schema.metadata_locks` and `performance_schema.threads`, for the lock
   pre-check. Without them the check is silent and the table is maintained.
@@ -329,7 +329,8 @@ the grants below; it also has a per-schema variant, commented out. Install with
 With the binary log on and no SUPER the install fails with error 1419 unless
 `log_bin_trust_function_creators = 1`.
 
-Callers need only `EXECUTE` on the routines they use. The views `partitions` and `status`
+`EXECUTE` on the routines is administrator access, because they run with the rights of the definer. Do not grant it
+to application accounts. The views `partitions` and `status`
 read `information_schema` as the caller, and MySQL shows the
 partitions of a table only to an account with a privilege on it. A caller without one
 sees no `partitions` rows, and `status` shows `partitions` and `premade` as 0.
