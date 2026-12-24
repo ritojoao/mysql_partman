@@ -494,6 +494,27 @@ pdp: BEGIN
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL, CONCAT('resumed after ', v_total, ' rows'));
   ELSE
+    -- a value the interval copy cannot take is refused before the run is marked as started: an unfinished interval run
+    -- cannot go on by rows. MIN and MAX of a DECIMAL column with decimals print them, so both checks see every column.
+    IF v_mode = 'source' AND v_ivl AND v_ptype = 'id' THEN
+      SET @partman_cmax = NULL, @partman_k = NULL;
+      SET @partman_q = CONCAT('SELECT CAST(MIN(', v_qcol, ') AS CHAR), CAST(MAX(', v_qcol, ') AS CHAR) INTO @partman_k, @partman_cmax FROM ', v_src_fq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_icur = @partman_k;
+      IF v_icur REGEXP '^-?[0-9]+$' AND CAST(v_icur AS DECIMAL(65,0)) >= CAST('-9223372036854775808' AS DECIMAL(65,0)) THEN
+        SET v_icur = @partman_cmax;
+      END IF;
+      IF v_icur NOT REGEXP '^-?[0-9]+$' THEN
+        CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
+      END IF;
+      IF CAST(v_icur AS DECIMAL(65,0)) NOT BETWEEN CAST('-9223372036854775808' AS DECIMAL(65,0))
+                                               AND CAST('9223372036854775807' AS DECIMAL(65,0)) THEN
+        CALL _fail(CONCAT('batch_interval: control value past the signed BIGINT range, copy by rows: ', LEFT(v_icur, 20)));
+      END IF;
+      SET v_icur = NULL;
+    END IF;
     UPDATE part_config
        SET partition_data_in_progress = 1,
            partition_data_position = IF(v_mode = 'source',
@@ -552,6 +573,7 @@ pdp: BEGIN
         SET v_finished = TRUE;
         LEAVE interval_batches;
       END IF;
+      -- checked before the start too, but the source may take writes during the copy.
       -- the value goes unquoted into the batch predicate: only an integer may (the source column can be DECIMAL)
       IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
         CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));

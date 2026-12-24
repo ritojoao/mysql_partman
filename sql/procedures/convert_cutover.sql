@@ -248,7 +248,7 @@ BEGIN
       INSERT INTO partman_result (action, message) VALUES ('pre_verify', 'skipped (pre_verify is off)');
     END IF;
 
-    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, NULL,
+    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, v_tn,
                        v_pre, v_rows, v_wm, v_collision, v_gone);
 
     IF v_dry THEN
@@ -258,13 +258,13 @@ BEGIN
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_tn), ' WHERE id = ', v_id),
               CONCAT('would name the part_config row ', v_tn, ' instead of ', v_nn));
     ELSE
-      -- the RENAME and the tail are done: part_config follows the live table whatever the checks below say
-      UPDATE part_config SET table_name = v_tn WHERE id = v_id;
+      -- _convert_swap has named the part_config row v_tn, together with the RENAME: it follows the live table whatever
+      -- the tail and the checks below say
       IF v_collision IS NOT NULL THEN
         CALL _fail(v_collision);
       END IF;
       IF v_gone > 0 THEN
-        CALL _fail(CONCAT('names are swapped, but ', LEFT(v_gone, 20), ' rows deleted from the old table are in the new one, see part_log'));
+        CALL _fail(CONCAT('names are swapped, but ', LEFT(v_gone, 20), ' rows of the new table are not in the old one, see part_log'));
       END IF;
       -- the old table is frozen, the new one takes writes: compare up to the highest key of the old one
       CALL _convert_maxkey(v_ts, v_old, v_key, NULL, v_wm0);

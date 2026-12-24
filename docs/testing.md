@@ -476,11 +476,11 @@ File names mirror pg_partman where the case is the same.
 | `test-fix-create-timestamp-range.sql` (7) | a `TIMESTAMP` bound past the range of `UNIX_TIMESTAMP` is refused, not left out | Unreleased |
 | `test-fix-cutover-columns.sql` (9) | `convert_cutover` copies by column name: generated and `INVISIBLE` columns | Unreleased |
 | `test-fix-cutover-composite-tail.sql` (5) | the tail carries a low key written after the copy when the first key column does not increase | Unreleased |
-| `test-fix-cutover-deleted-after-copy.sql` (16) | a row deleted from the old table after its copy stops the cutover, or is reported after the swap | Unreleased |
+| `test-fix-cutover-deleted-after-copy.sql` (25) | a row deleted from the old table after its copy stops the cutover, or is reported after the swap | Unreleased |
 | `test-fix-cutover-config.sql` (14) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback | Unreleased |
 | `test-fix-data-dryrun-stats.sql` (3) | `dry_run` estimates rows from current statistics | Unreleased |
 | `test-fix-data-dump-key-quotes.sql` (4) | dump of a `KEY` subpartitioned table created under `ANSI_QUOTES` | Unreleased |
-| `test-fix-data-interval-integer.sql` (10) | `batch_interval` refuses a source control column of the wrong type, and a value past `BIGINT` | Unreleased |
+| `test-fix-data-interval-integer.sql` (14) | `batch_interval` refuses a source control column of the wrong type, and a value past `BIGINT` | Unreleased |
 | `test-fix-data-rerun-stop.sql` (12) | a rerun over a finished copy that stops early keeps skipping existing keys | Unreleased |
 | `test-fix-data-stage-recovery.sql` (15) | a stage drain that fails at either end can be run again | Unreleased |
 | `test-fix-definer-reserved-schema.sql` (14) | tables of the system schemas and of `partman` are refused | Unreleased |

@@ -1526,18 +1526,38 @@ DROP PROCEDURE IF EXISTS _convert_gone;
 
 DELIMITER $$
 
--- Behind _convert_swap, going forward: how many keys of the temporary table partman_tail_keys (what the new table held
--- before the RENAME) have no row in p_old, the plain table. Such a row was deleted from p_old after it was copied.
--- p_kjoin is the primary key match, 'k.a = o.a AND ...'. When there are such keys, the first 10 go to part_log (binary
--- columns in hexadecimal, the columns of one key joined with '/'); nothing is changed.
+-- Behind _convert_swap, going forward: how many rows of p_new, the partitioned table, have no row in p_old, the plain
+-- one. Such a row was deleted from p_old after it was copied (or was written to p_new by something else).
+-- The keys come from two places: the temporary table partman_tail_keys (what p_new held before the RENAME, from the
+-- watermark up), of which a key that p_new no longer holds does not count; and, when p_low is not NULL, the rows of
+-- p_new for which p_low holds (a condition on the alias n: the keys below the watermark).
+-- p_kjoin and p_join are the primary key matches 'k.a = o.a AND ...' and 'n.a = o.a AND ...'. When there are such rows,
+-- the first 10 keys go to part_log (binary and BIT columns in hexadecimal, the columns of one key joined with '/');
+-- nothing is changed.
 CREATE PROCEDURE _convert_gone(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_old VARCHAR(64),
-                               IN p_kjoin TEXT, OUT p_n BIGINT)
+                               IN p_new VARCHAR(64), IN p_kjoin TEXT, IN p_join TEXT, IN p_low TEXT, OUT p_n BIGINT)
 BEGIN
-  DECLARE v_kpk, v_show TEXT;
-  DECLARE v_from TEXT;
+  DECLARE v_kpk, v_npk, v_dpk, v_show TEXT;
+  DECLARE v_from, v_miss TEXT;
 
-  SET v_from = CONCAT(' FROM partman_tail_keys k WHERE NOT EXISTS (SELECT 1 FROM ', _qi(p_schema), '.', _qi(p_old),
-                      ' o WHERE ', p_kjoin, ')');
+  SELECT GROUP_CONCAT(CONCAT('k.', _qi(s.COLUMN_NAME)) ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT('n.', _qi(s.COLUMN_NAME)) ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT('g.', _qi(s.COLUMN_NAME)) ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT(IF(c.DATA_TYPE IN ('bit', 'binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'),
+                                'HEX(', 'CONCAT('),
+                             'g.', _qi(s.COLUMN_NAME), ')') ORDER BY s.SEQ_IN_INDEX SEPARATOR ', ')
+    INTO v_kpk, v_npk, v_dpk, v_show
+    FROM information_schema.STATISTICS AS s
+    JOIN information_schema.COLUMNS AS c
+      ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME
+   WHERE s.TABLE_SCHEMA = p_schema AND s.TABLE_NAME = p_old AND s.INDEX_NAME = 'PRIMARY';
+  SET v_miss = CONCAT(' AND NOT EXISTS (SELECT 1 FROM ', _qi(p_schema), '.', _qi(p_old), ' o WHERE ');
+  SET v_from = CONCAT(' FROM (SELECT ', v_kpk, ' FROM partman_tail_keys k WHERE EXISTS (SELECT 1 FROM ',
+                      _qi(p_schema), '.', _qi(p_new), ' o WHERE ', p_kjoin, ')', v_miss, p_kjoin, ')',
+                      IF(p_low IS NULL, '',
+                         CONCAT(' UNION ALL SELECT ', v_npk, ' FROM ', _qi(p_schema), '.', _qi(p_new), ' n WHERE ', p_low,
+                                v_miss, p_join, ')')),
+                      ') AS g');
   SET @partman_cv_n = NULL;
   SET @partman_cv_sql = CONCAT('SELECT COUNT(*) INTO @partman_cv_n', v_from);
   PREPARE partman_cv FROM @partman_cv_sql;
@@ -1545,23 +1565,16 @@ BEGIN
   DEALLOCATE PREPARE partman_cv;
   SET p_n = @partman_cv_n;
   IF p_n > 0 THEN
-    SELECT GROUP_CONCAT(CONCAT('k.', _qi(s.COLUMN_NAME)) ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '),
-           GROUP_CONCAT(CONCAT(IF(c.DATA_TYPE IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'), 'HEX(', 'CONCAT('),
-                               'k.', _qi(s.COLUMN_NAME), ')') ORDER BY s.SEQ_IN_INDEX SEPARATOR ', ')
-      INTO v_kpk, v_show
-      FROM information_schema.STATISTICS AS s
-      JOIN information_schema.COLUMNS AS c
-        ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME
-     WHERE s.TABLE_SCHEMA = p_schema AND s.TABLE_NAME = p_old AND s.INDEX_NAME = 'PRIMARY';
     SET @partman_cv_keys = NULL;
     SET @partman_cv_sql = CONCAT('SELECT GROUP_CONCAT(ky SEPARATOR '', '') INTO @partman_cv_keys FROM (SELECT CONCAT_WS(''/'', ',
-                                 v_show, ') AS ky', v_from, ' ORDER BY ', v_kpk, ' LIMIT 10) AS d');
+                                 v_show, ') AS ky', v_from, ' ORDER BY ', v_dpk, ' LIMIT 10) AS d');
     PREPARE partman_cv FROM @partman_cv_sql;
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
     CALL _log(p_cfg, 'convert_cutover', 'error', NULL,
-              CONCAT(p_n, ' rows copied to the new table are not in ', p_old, ' any more: they were deleted there after the copy. ',
-                     'Delete them from the new table too; first keys: ', LEFT(COALESCE(@partman_cv_keys, '?'), 1000)));
+              CONCAT(p_n, ' rows of ', p_new, ' are not in ', p_old, ': deleted there after the copy, or written to ', p_new,
+                     ' by something else. Delete them from ', p_new, ' unless they belong there; first keys: ',
+                     LEFT(COALESCE(@partman_cv_keys, '?'), 1000)));
   END IF;
   SET @partman_cv_sql = NULL, @partman_cv_keys = NULL, @partman_cv_n = NULL;
 END$$
@@ -1629,10 +1642,11 @@ DELIMITER $$
 -- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
 -- given to p_next: ids may be in both tables, and the caller must fail.
 -- Forward only (p_plain = p_live), the kept keys are also looked up in the old table: one that is missing there was
--- deleted after its row was copied, and the new table would bring the row back. With p_pre the lookup also runs before
--- the RENAME and a missing key fails there, with nothing changed. After the RENAME the old table is frozen, so
--- the second lookup is final: p_gone is then the number of such rows (0 = none), nothing is deleted, the first keys
--- are in part_log, and the caller must fail.
+-- deleted after its row was copied, and the new table would bring the row back (_convert_gone). With p_pre the lookup
+-- also runs before the RENAME and a missing key fails there, with nothing changed; the caller has compared the rows
+-- below the watermark by then. After the RENAME the old table is frozen, so the second lookup is final and covers the
+-- rows below the watermark too: p_gone is then the number of such rows (0 = none), nothing is deleted, the first
+-- keys are in part_log, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
 -- runs nothing and only logs and lists the statements.
 CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_live VARCHAR(64),
@@ -1701,7 +1715,7 @@ BEGIN
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
     IF p_pre AND p_plain = p_live THEN
-      CALL _convert_gone(p_cfg, p_schema, p_live, v_kjoin, p_gone);
+      CALL _convert_gone(p_cfg, p_schema, p_live, p_next, v_kjoin, v_join, NULL, p_gone);
       IF p_gone > 0 THEN
         DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
         CALL _fail(CONCAT('nothing changed: ', LEFT(p_gone, 20), ' rows of the new table are not in the old one, see part_log'));
@@ -1800,7 +1814,8 @@ BEGIN
   ELSE
     CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_pk, v_opk, v_from_wm, v_kjoin, v_join, p_batch, p_rows);
     IF p_plain = p_live THEN
-      CALL _convert_gone(p_cfg, p_schema, p_park, v_kjoin, p_gone);
+      CALL _convert_gone(p_cfg, p_schema, p_park, p_live, v_kjoin, v_join,
+                         IF(p_wm IS NULL, NULL, CONCAT('n.', _qi(v_key), ' < ', p_wm)), p_gone);
     END IF;
     DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
     CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, CONCAT('tail: ', p_rows, ' rows copied from ', p_park, ' to ', p_live));
@@ -6458,7 +6473,7 @@ BEGIN
       INSERT INTO partman_result (action, message) VALUES ('pre_verify', 'skipped (pre_verify is off)');
     END IF;
 
-    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, NULL,
+    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, v_tn,
                        v_pre, v_rows, v_wm, v_collision, v_gone);
 
     IF v_dry THEN
@@ -6468,13 +6483,13 @@ BEGIN
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_tn), ' WHERE id = ', v_id),
               CONCAT('would name the part_config row ', v_tn, ' instead of ', v_nn));
     ELSE
-      -- the RENAME and the tail are done: part_config follows the live table whatever the checks below say
-      UPDATE part_config SET table_name = v_tn WHERE id = v_id;
+      -- _convert_swap has named the part_config row v_tn, together with the RENAME: it follows the live table whatever
+      -- the tail and the checks below say
       IF v_collision IS NOT NULL THEN
         CALL _fail(v_collision);
       END IF;
       IF v_gone > 0 THEN
-        CALL _fail(CONCAT('names are swapped, but ', LEFT(v_gone, 20), ' rows deleted from the old table are in the new one, see part_log'));
+        CALL _fail(CONCAT('names are swapped, but ', LEFT(v_gone, 20), ' rows of the new table are not in the old one, see part_log'));
       END IF;
       -- the old table is frozen, the new one takes writes: compare up to the highest key of the old one
       CALL _convert_maxkey(v_ts, v_old, v_key, NULL, v_wm0);
@@ -7923,6 +7938,27 @@ pdp: BEGIN
     SET v_started = TRUE;
     CALL _log(v_id, 'partition_data', 'ok', NULL, CONCAT('resumed after ', v_total, ' rows'));
   ELSE
+    -- a value the interval copy cannot take is refused before the run is marked as started: an unfinished interval run
+    -- cannot go on by rows. MIN and MAX of a DECIMAL column with decimals print them, so both checks see every column.
+    IF v_mode = 'source' AND v_ivl AND v_ptype = 'id' THEN
+      SET @partman_cmax = NULL, @partman_k = NULL;
+      SET @partman_q = CONCAT('SELECT CAST(MIN(', v_qcol, ') AS CHAR), CAST(MAX(', v_qcol, ') AS CHAR) INTO @partman_k, @partman_cmax FROM ', v_src_fq);
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      SET v_icur = @partman_k;
+      IF v_icur REGEXP '^-?[0-9]+$' AND CAST(v_icur AS DECIMAL(65,0)) >= CAST('-9223372036854775808' AS DECIMAL(65,0)) THEN
+        SET v_icur = @partman_cmax;
+      END IF;
+      IF v_icur NOT REGEXP '^-?[0-9]+$' THEN
+        CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
+      END IF;
+      IF CAST(v_icur AS DECIMAL(65,0)) NOT BETWEEN CAST('-9223372036854775808' AS DECIMAL(65,0))
+                                               AND CAST('9223372036854775807' AS DECIMAL(65,0)) THEN
+        CALL _fail(CONCAT('batch_interval: control value past the signed BIGINT range, copy by rows: ', LEFT(v_icur, 20)));
+      END IF;
+      SET v_icur = NULL;
+    END IF;
     UPDATE part_config
        SET partition_data_in_progress = 1,
            partition_data_position = IF(v_mode = 'source',
@@ -7981,6 +8017,7 @@ pdp: BEGIN
         SET v_finished = TRUE;
         LEAVE interval_batches;
       END IF;
+      -- checked before the start too, but the source may take writes during the copy.
       -- the value goes unquoted into the batch predicate: only an integer may (the source column can be DECIMAL)
       IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
         CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));

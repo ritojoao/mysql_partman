@@ -21,10 +21,11 @@ DELIMITER $$
 -- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
 -- given to p_next: ids may be in both tables, and the caller must fail.
 -- Forward only (p_plain = p_live), the kept keys are also looked up in the old table: one that is missing there was
--- deleted after its row was copied, and the new table would bring the row back. With p_pre the lookup also runs before
--- the RENAME and a missing key fails there, with nothing changed. After the RENAME the old table is frozen, so
--- the second lookup is final: p_gone is then the number of such rows (0 = none), nothing is deleted, the first keys
--- are in part_log, and the caller must fail.
+-- deleted after its row was copied, and the new table would bring the row back (_convert_gone). With p_pre the lookup
+-- also runs before the RENAME and a missing key fails there, with nothing changed; the caller has compared the rows
+-- below the watermark by then. After the RENAME the old table is frozen, so the second lookup is final and covers the
+-- rows below the watermark too: p_gone is then the number of such rows (0 = none), nothing is deleted, the first
+-- keys are in part_log, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
 -- runs nothing and only logs and lists the statements.
 CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_live VARCHAR(64),
@@ -93,7 +94,7 @@ BEGIN
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
     IF p_pre AND p_plain = p_live THEN
-      CALL _convert_gone(p_cfg, p_schema, p_live, v_kjoin, p_gone);
+      CALL _convert_gone(p_cfg, p_schema, p_live, p_next, v_kjoin, v_join, NULL, p_gone);
       IF p_gone > 0 THEN
         DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
         CALL _fail(CONCAT('nothing changed: ', LEFT(p_gone, 20), ' rows of the new table are not in the old one, see part_log'));
@@ -192,7 +193,8 @@ BEGIN
   ELSE
     CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_pk, v_opk, v_from_wm, v_kjoin, v_join, p_batch, p_rows);
     IF p_plain = p_live THEN
-      CALL _convert_gone(p_cfg, p_schema, p_park, v_kjoin, p_gone);
+      CALL _convert_gone(p_cfg, p_schema, p_park, p_live, v_kjoin, v_join,
+                         IF(p_wm IS NULL, NULL, CONCAT('n.', _qi(v_key), ' < ', p_wm)), p_gone);
     END IF;
     DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
     CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, CONCAT('tail: ', p_rows, ' rows copied from ', p_park, ' to ', p_live));
