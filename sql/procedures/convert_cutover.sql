@@ -269,7 +269,7 @@ BEGIN
       IF NOT v_ok THEN
         CALL _log(v_id, 'convert_cutover', 'error', NULL,
                   CONCAT('part_config names ', v_tn, '. Rows above the highest key of ', v_old, ' were not compared. An update or delete made on ',
-                         v_tn, ' since the swap also shows as a difference, and a rollback does not copy it back: ', v_msg));
+                         v_tn, ' since the swap also shows as a difference, and a rollback does not copy it back. So does an insert with a key below that highest one: ', v_msg));
         CALL _fail(CONCAT('verification failed after the swap (names are swapped, rollback restores them): ', v_msg));
       END IF;
       INSERT INTO partman_result (action, message) VALUES ('verify', v_msg);
