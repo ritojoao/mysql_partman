@@ -56,6 +56,12 @@ BEGIN
   -- a TIMESTAMP table keeps the expression MySQL stores: UNIX_TIMESTAMP(`col`), FLOOR(...) around it for TIMESTAMP(n)
   SET v_expr = (SELECT MAX(PARTITION_EXPRESSION) FROM information_schema.PARTITIONS
                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+  -- MySQL stores the KEY column list of a table created under ANSI_QUOTES in double quotes, which a session
+  -- without that mode reads as strings: print backticks ("" is a quote inside a name, ` must be doubled)
+  IF v_sm = 'key' AND LEFT(v_sx, 1) = '"' THEN
+    SET v_sx = REPLACE(REPLACE(REPLACE(REPLACE(v_sx, '`', '``'), '""', CHAR(1 USING utf8mb4)), '"', '`'),
+                       CHAR(1 USING utf8mb4), '"');
+  END IF;
   SET v_clause = CONCAT('PARTITION BY ',
                         CASE WHEN v_pm = 'range_unix_timestamp'
                                THEN CONCAT('RANGE (', COALESCE(v_expr, CONCAT('UNIX_TIMESTAMP(', _qi(v_col), ')')), ')')
