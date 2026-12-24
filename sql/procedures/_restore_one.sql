@@ -17,6 +17,10 @@ DELIMITER $$
 -- The archive table is created like the managed table without partitioning, loaded, and counted: only when COUNT(*)
 -- equals rows_exported of the manifest does the restore stand. Any other outcome drops the new table (and puts a
 -- replaced table back) and raises an error.
+-- The replaced table is kept as <name>_mpmold (a shortened name with a hash when that is over 64 characters). While it
+-- exists, only verify is accepted: it may be the only copy of the original. A table with INVISIBLE columns is not
+-- replaced, the export does not hold their values. The new table gets '[partman:restored]' in its comment, so that
+-- the warm drop of the cold tier leaves it alone.
 CREATE PROCEDURE _restore_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
                               IN p_schema VARCHAR(64), IN p_dry_run BOOL, IN p_replace BOOL, IN p_allow_live BOOL,
                               IN p_verify BOOL, OUT p_statement LONGTEXT, OUT p_rows BIGINT, OUT p_pending BOOL)
@@ -68,11 +72,15 @@ BEGIN
   END IF;
 
   IF p_target <> '' THEN
+    SET v_fields = IF(v_format = 'csv', '.csv', '.txt');
+    IF RIGHT(v_uri, CHAR_LENGTH(v_fields) + 8) = CONCAT('.archive', v_fields) THEN
+      SET v_fields = CONCAT('.archive', v_fields);
+    END IF;
     SET v_safe = REPLACE(REPLACE(p_partition, '/', '_'), '\\', '_');
     IF LEFT(p_target, 3) = 's3-' THEN
       SET v_uri = CONCAT(p_target, '_', v_safe);
     ELSE
-      SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, IF(v_format = 'csv', '.csv', '.txt'));
+      SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, v_fields);
     END IF;
   END IF;
 
@@ -99,6 +107,20 @@ BEGIN
     CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' already exists: pass replace'));
   END IF;
 
+  SET v_old = IF(CHAR_LENGTH(v_archive) <= 57, CONCAT(v_archive, '_mpmold'),
+                 CONCAT(LEFT(v_archive, 48), '_', LEFT(SHA2(v_archive, 256), 8), '_mpmold'));
+  IF NOT p_verify AND NOT p_dry_run THEN
+    IF v_old = v_archive OR EXISTS (SELECT 1 FROM information_schema.TABLES
+                                     WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_old) THEN
+      CALL _fail(CONCAT('table ', LEFT(v_old, 64), ' exists (restore pending?): run verify, or rename it'));
+    END IF;
+    IF v_exists AND EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                               AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN
+      CALL _fail('cannot replace a table with INVISIBLE columns, the export does not hold them');
+    END IF;
+  END IF;
+
   -- the statement
   SET v_fields = IF(v_format = 'csv',
                     ' FIELDS TERMINATED BY '','' OPTIONALLY ENCLOSED BY ''"'' LINES TERMINATED BY ''\\n''', '');
@@ -114,7 +136,6 @@ BEGIN
     CALL _log(p_id, 'restore', 'dry_run', v_stmt, NULL);
   ELSE
     SET SESSION lock_wait_timeout = LEAST(GREATEST(v_lwt, 1), 3600);
-    SET v_old = LEFT(CONCAT(v_archive, '_mpmold'), 64);
     IF p_verify THEN
       SET v_created = TRUE,
           v_hasold = EXISTS (SELECT 1 FROM information_schema.TABLES
@@ -125,10 +146,6 @@ BEGIN
       DECLARE EXIT HANDLER FOR SQLEXCEPTION
         GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_emsg = MESSAGE_TEXT;
       IF v_exists AND NOT p_verify THEN
-        SET @partman_q = CONCAT('DROP TABLE IF EXISTS ', _qi(v_aschema), '.', _qi(v_old));
-        PREPARE partman_q FROM @partman_q;
-        EXECUTE partman_q;
-        DEALLOCATE PREPARE partman_q;
         SET @partman_q = CONCAT('RENAME TABLE ', v_afq, ' TO ', _qi(v_aschema), '.', _qi(v_old));
         PREPARE partman_q FROM @partman_q;
         EXECUTE partman_q;
@@ -148,6 +165,12 @@ BEGIN
           EXECUTE partman_q;
           DEALLOCATE PREPARE partman_q;
         END IF;
+        SET @partman_q = CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ',
+              QUOTE(CONCAT((SELECT LEFT(TABLE_COMMENT, 1000) FROM information_schema.TABLES
+                             WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive), ' [partman:restored]')));
+        PREPARE partman_q FROM @partman_q;
+        EXECUTE partman_q;
+        DEALLOCATE PREPARE partman_q;
         SET v_step = 1;
         SET @partman_q = v_stmt;
         PREPARE partman_q FROM @partman_q;

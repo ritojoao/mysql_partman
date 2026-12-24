@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# restore_partition safety: a second replace while a restore is pending keeps the saved original (MySQL); a leftover
+# <name>_mpmold is never dropped; an archive name of 64 characters survives replace and verify; the warm drop leaves a
+# restored table alone.
+# Usage: test-fix-export-restore.sh <container>   (PW in the environment)
+C="${1:?usage: test-fix-export-restore.sh <container>}"
+source "$(dirname "$0")/../lib.sh"
+
+DIR=$(q "SELECT COALESCE(NULLIF(@@secure_file_priv, ''), '/tmp/')")
+[[ "$DIR" == */ ]] || DIR="$DIR/"
+PFX="mpmfix_rst$$"
+cleanup() {
+  if [[ -z "${MPM_HOST:-}" ]]; then docker exec "$C" sh -c "rm -f '${DIR}${PFX}'*" >/dev/null 2>&1; fi
+  return 0
+}
+trap cleanup EXIT
+
+LONG="l$(printf 'o%.0s' $(seq 1 59))"
+count() { q "SELECT COUNT(*) FROM t.$1" 2>/dev/null || echo gone; }
+# finish TABLE PART: when the last restore is pending, run its statement with the client and verify
+finish() {
+  local stmt
+  [[ "$(q "SELECT status FROM partman.part_log WHERE action = 'restore' ORDER BY id DESC LIMIT 1")" == skip ]] || return 0
+  stmt=$(sql --raw -e "SELECT statement FROM partman.part_log WHERE action = 'restore' ORDER BY id DESC LIMIT 1")
+  mysql_client -e "$stmt" && q "CALL partman.restore_partition('t.$1', '$2', '{\"verify\": true}')" >/dev/null
+}
+# setup TABLE: a managed table with one verified export of p20261110 (two rows)
+setup() {
+  sql <<SQL
+SET timestamp = UNIX_TIMESTAMP('2026-11-10 12:00:00');
+CREATE TABLE t.$1 (id BIGINT NOT NULL, created_at DATETIME NOT NULL, v INT NOT NULL, PRIMARY KEY (id, created_at));
+CALL partman.create_parent('t.$1', 'created_at', 'time', '1 day', 3);
+INSERT INTO t.$1 VALUES (1, '2026-11-10 08:00:00', 1), (2, '2026-11-10 09:00:00', 2);
+UPDATE partman.part_config SET export_target = 'file://${DIR}${PFX}_$1' WHERE table_name = '$1';
+CALL partman.export_partition('t.$1', 'p20261110', NULL);
+ALTER TABLE t.$1 DROP PARTITION p20261110;
+SQL
+}
+
+tap_plan 13
+q "TRUNCATE partman.part_export"
+
+# ---- replace twice -----------------------------------------------------------------------------------------------
+setup rs >/dev/null
+ARCH=rs_p20261110
+q "CREATE TABLE t.$ARCH (id BIGINT NOT NULL, created_at DATETIME NOT NULL, v INT NOT NULL, PRIMARY KEY (id, created_at)); INSERT INTO t.$ARCH VALUES (777, '2026-11-10 08:00:00', 777)"
+q "CALL partman.restore_partition('t.rs', 'p20261110', '{\"replace\": true}')" >/dev/null 2>&1
+if is_mariadb; then
+  skip "second replace of a pending restore is refused" "mariadb: the load runs inside the call"
+  skip "the saved original keeps its row" "mariadb: the load runs inside the call"
+  q "DROP TABLE t.$ARCH; CREATE TABLE t.$ARCH (id INT); CREATE TABLE t.${ARCH}_mpmold (id INT); INSERT INTO t.${ARCH}_mpmold VALUES (777)"
+else
+  out=$(q "CALL partman.restore_partition('t.rs', 'p20261110', '{\"replace\": true}')" 2>&1)
+  eq "second replace of a pending restore is refused" "$(grep -c "${ARCH}_mpmold exists" <<< "$out" | tr -d ' ')" "1"
+  eq "the saved original keeps its row" "$(q "SELECT id FROM t.${ARCH}_mpmold")" "777"
+fi
+# the state after a crash between RENAME and CREATE: only the saved original is there
+q "DROP TABLE t.$ARCH"
+out=$(q "CALL partman.restore_partition('t.rs', 'p20261110', NULL)" 2>&1)
+eq "a leftover _mpmold without the archive table is refused too" "$(grep -c "${ARCH}_mpmold exists" <<< "$out" | tr -d ' ')" "1"
+eq "and kept" "$(count ${ARCH}_mpmold)" "1"
+q "DROP TABLE t.${ARCH}_mpmold"
+
+# ---- the warm drop -------------------------------------------------------------------------------------------------
+q "CALL partman.restore_partition('t.rs', 'p20261110', NULL)" >/dev/null 2>&1
+finish rs p20261110
+eq "restored" "$(count $ARCH)" "2"
+q "UPDATE t.$ARCH SET v = 999"
+q "UPDATE partman.part_export SET finished_at = '2000-01-01'"
+q "UPDATE partman.part_config SET export_warm_retention = '1 day' WHERE table_name = 'rs'"
+do_sql "warm drop runs" "CALL partman._export_warm_drop((SELECT id FROM partman.part_config WHERE table_name = 'rs'), FALSE, @f)"
+eq "the restored table and its edits stay" "$(q "SELECT SUM(v) FROM t.$ARCH" 2>/dev/null)" "1998"
+
+# ---- archive name of 64 characters --------------------------------------------------------------------------------
+setup "$LONG" >/dev/null
+q "CALL partman.restore_partition('t.$LONG', 'p20261110', NULL)" >/dev/null 2>&1
+finish "$LONG" p20261110
+LA=$(q "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_NAME LIKE 'looo%\\_p20261110'")
+eq "the archive name has 64 characters" "${#LA}" "64"
+eq "first restore: the table is there with its rows" "$(count "$LA")" "2"
+q "DELETE FROM t.$LA WHERE id = 1"
+out=$(q "CALL partman.restore_partition('t.$LONG', 'p20261110', '{\"replace\": true}')" 2>&1)
+eq "replace runs without an error" "$(grep -c '^ERROR' <<< "$out" | tr -d ' ')" "0"
+finish "$LONG" p20261110
+eq "replace: the table holds the exported rows" "$(count "$LA")" "2"
+eq "replace: no side table is left" "$(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_NAME LIKE '%mpmold'")" "0"
+eq "the restored table is marked in its comment" "$(q "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = '$LA'")" " [partman:restored]"
+
+tap_finish
