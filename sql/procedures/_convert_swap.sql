@@ -8,13 +8,16 @@ DELIMITER $$
 --   p_plain  the one of the two that is the plain table (p_live going forward, p_next on rollback): its primary key
 --            says which rows the other lacks
 -- Steps: (1) read the watermark, the highest key of p_next, when the first primary key column is the AUTO_INCREMENT
--- one; any other key may get new rows below it, so then there is none and the tail looks at every row; (2) before
+-- one; any other key may get new rows below it, so then there is none and the tail looks at every row; when p_tail,
+-- keep the primary keys p_next holds from the watermark up (all of them without one) in the temporary table
+-- partman_tail_keys, read before p_next takes traffic; (2) before
 -- every attempt of the RENAME, raise the AUTO_INCREMENT of p_next to at least the counter of p_live and
 -- max(id of p_live) + p_margin, so p_next never hands out an id p_live handed out (p_live takes inserts while the
 -- RENAME waits); (3) one RENAME TABLE p_live TO p_park, p_next TO p_live under lock_wait_timeout = p_lwt (retried as
 -- the part_config row says); no LOCK TABLES, so the same sequence runs on MySQL and MariaDB; then, when p_cfg_name is
 -- not NULL, the part_config row is renamed to it at once; (4) when p_tail, the rows of p_park from the watermark up
--- that p_live lacks (_convert_tail). A failure before the RENAME leaves the names as they were. @partman_cv_swapped is
+-- whose key p_next did not hold at (1) (_convert_tail): a row deleted from p_live after the RENAME is in that list and
+-- so is not inserted again. A failure before the RENAME leaves the names as they were. @partman_cv_swapped is
 -- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
 -- given to p_next: ids may be in both tables, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
@@ -26,7 +29,7 @@ CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), I
                                OUT p_collision TEXT)
 BEGIN
   DECLARE v_auto, v_key VARCHAR(64);
-  DECLARE v_join TEXT;
+  DECLARE v_join, v_kjoin, v_pk, v_opk, v_idx, v_from_wm TEXT;
   DECLARE v_c_live, v_c_next, v_target BIGINT UNSIGNED;
   DECLARE v_max, v_new BIGINT UNSIGNED;
   DECLARE v_try, v_retries, v_sleep INT UNSIGNED DEFAULT 0;
@@ -52,8 +55,13 @@ BEGIN
   IF v_key IS NULL THEN
     CALL _fail(CONCAT('no primary key: ', p_schema, '.', p_plain));
   END IF;
-  SELECT GROUP_CONCAT(CONCAT('n.', _qi(COLUMN_NAME), ' = o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ' AND ')
-    INTO v_join FROM information_schema.STATISTICS
+  SELECT GROUP_CONCAT(CONCAT('n.', _qi(COLUMN_NAME), ' = o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ' AND '),
+         GROUP_CONCAT(CONCAT('k.', _qi(COLUMN_NAME), ' = o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ' AND '),
+         GROUP_CONCAT(_qi(COLUMN_NAME) ORDER BY SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT('o.', _qi(COLUMN_NAME)) ORDER BY SEQ_IN_INDEX SEPARATOR ', '),
+         GROUP_CONCAT(CONCAT(_qi(COLUMN_NAME), IF(SUB_PART IS NULL, '', CONCAT('(', SUB_PART, ')')))
+                      ORDER BY SEQ_IN_INDEX SEPARATOR ', ')
+    INTO v_join, v_kjoin, v_pk, v_opk, v_idx FROM information_schema.STATISTICS
    WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_plain AND INDEX_NAME = 'PRIMARY';
 
   SET SESSION lock_wait_timeout = p_lwt;
@@ -64,6 +72,21 @@ BEGIN
    WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_plain AND COLUMN_NAME = v_key AND EXTRA LIKE '%auto_increment%';
   IF v_wm_key THEN
     CALL _convert_maxkey(p_schema, p_next, v_key, NULL, p_wm);
+  END IF;
+  SET v_from_wm = IF(p_wm IS NULL, '1 = 1', CONCAT('o.', _qi(v_key), ' >= ', p_wm));
+  -- the keys p_next holds before it takes traffic: after the RENAME a key missing from it may just have been deleted
+  IF p_tail AND NOT p_dry THEN
+    DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
+    SET @partman_cv_sql = CONCAT('CREATE TEMPORARY TABLE partman_tail_keys (PRIMARY KEY (', v_idx, ')) ENGINE=InnoDB AS SELECT ',
+                                 v_pk, ' FROM ', v_qs, _qi(p_next), ' LIMIT 0');
+    PREPARE partman_cv FROM @partman_cv_sql;
+    EXECUTE partman_cv;
+    DEALLOCATE PREPARE partman_cv;
+    SET @partman_cv_sql = CONCAT('INSERT INTO partman_tail_keys (', v_pk, ') SELECT ', v_opk, ' FROM ', v_qs, _qi(p_next),
+                                 ' o WHERE ', v_from_wm);
+    PREPARE partman_cv FROM @partman_cv_sql;
+    EXECUTE partman_cv;
+    DEALLOCATE PREPARE partman_cv;
   END IF;
 
   -- 2. and 3. the counter, then the RENAME; both again on every retry
@@ -147,7 +170,7 @@ BEGIN
 
   -- 4. the tail
   SET v_sql = CONCAT('INSERT INTO ', v_qs, _qi(p_live), ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_qs, _qi(p_park),
-                     ' o WHERE o.', _qi(v_key), IF(p_wm IS NULL, ' IS NOT NULL', CONCAT(' >= ', p_wm)),
+                     ' o WHERE ', v_from_wm, ' AND NOT EXISTS (SELECT 1 FROM partman_tail_keys k WHERE ', v_kjoin, ')',
                      ' AND NOT EXISTS (SELECT 1 FROM ', v_qs, _qi(p_live), ' n WHERE ', v_join, ')');
   IF NOT p_tail THEN
     INSERT INTO partman_result (action, statement, message) VALUES ('tail', NULL, 'skipped (copy_back is off)');
@@ -155,7 +178,8 @@ BEGIN
     INSERT INTO partman_result (action, statement, message)
     VALUES ('tail', v_sql, CONCAT('would copy in batches of ', p_batch, ' the rows of ', p_park, ' that ', p_live, ' lacks'));
   ELSE
-    CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_key, v_join, p_wm, p_batch, p_rows);
+    CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_pk, v_opk, v_from_wm, v_kjoin, v_join, p_batch, p_rows);
+    DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
     CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, CONCAT('tail: ', p_rows, ' rows copied from ', p_park, ' to ', p_live));
     INSERT INTO partman_result (action, statement, message)
     VALUES ('tail', v_sql, CONCAT(p_rows, ' rows copied from ', p_park, ' to ', p_live));
