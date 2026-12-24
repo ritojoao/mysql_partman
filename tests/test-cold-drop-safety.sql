@@ -68,8 +68,8 @@ CALL tap.lives_ok('CALL partman.run_maintenance()', 'run with export_warm_retent
 CALL tap.query_is(@tabs, @all, 'NULL: no archive table dropped, even the verified old one');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE action = ''export_drop''', '0', 'NULL: nothing logged for export_drop');
 CALL tap.query_is('SELECT GROUP_CONCAT(CONCAT(partition_name, '':'', status) ORDER BY id) FROM partman.part_export',
-                  'p1:failed,p2:failed,p3:verified,p4:verified,p6:verified,p7:verified,p8:verified,p9:verified,p10:verified,p11:verified,p5:failed',
-                  'the export attempts failed (failed rows replace failed and exported ones, p5 gets a row); verified rows untouched');
+                  'p1:failed,p2:failed,p3:verified,p4:verified,p6:verified,p7:verified,p8:verified,p9:verified,p10:failed,p11:verified,p5:failed',
+                  'the export attempts failed (failed rows replace failed and exported ones, p5 gets a row, and p10, verified for the live partition only, is tried too); other verified rows untouched');
 CALL tap.query_is('SELECT COUNT(*) FROM t.safe', '2', 'the managed table is intact');
 
 -- ---- invalid export_warm_retention: an alert, nothing dropped -------------------------------------------

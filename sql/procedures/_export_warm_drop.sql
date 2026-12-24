@@ -5,7 +5,9 @@ DELIMITER $$
 -- Drop the archive tables whose export is verified and older than export_warm_retention ('<n> <unit>', n >= 1;
 -- NULL = never). A table is dropped only when its manifest row is 'verified' with rows_table = rows_exported, finished_at
 -- is older than the retention, the table still exists and COUNT(*) of it still equals the manifest. Otherwise it stays
--- and an alert is logged. The caller sets lock_wait_timeout. A failure sets p_failed and does not stop the next tables.
+-- and an alert is logged. A table that restore_partition created ('[partman:restored]' in its comment) is never dropped.
+-- A table with INVISIBLE columns is never dropped either: the export does not hold their values, so its manifest row
+-- becomes 'failed' and an alert is logged. The caller sets lock_wait_timeout. A failure sets p_failed and does not stop the next tables.
 CREATE PROCEDURE _export_warm_drop(IN p_id INT UNSIGNED, IN p_dry_run BOOL, OUT p_failed BOOL)
 BEGIN
   DECLARE v_schema, v_table, v_as, v_at, v_part VARCHAR(64);
@@ -47,7 +49,8 @@ BEGIN
             FROM part_export WHERE id = v_eid;
           IF NOT (v_as = v_schema AND v_at = v_table)
              AND EXISTS (SELECT 1 FROM information_schema.TABLES
-                          WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at AND TABLE_TYPE = 'BASE TABLE') THEN
+                          WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at AND TABLE_TYPE = 'BASE TABLE'
+                            AND TABLE_COMMENT NOT LIKE '%[partman:restored]%') THEN
             SET v_cnt = NULL, v_errno = 0, v_msg = NULL;
             BEGIN
               DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -59,7 +62,19 @@ BEGIN
               DEALLOCATE PREPARE partman_q;
               SET v_cnt = @partman_rows;
             END;
-            IF v_errno <> 0 THEN
+            IF EXISTS (SELECT 1 FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at
+                          AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN
+              -- 'failed' so that making the columns VISIBLE does not let the old export, without them, pass later
+              IF NOT p_dry_run THEN
+                UPDATE part_export SET status = 'failed', error = 'export lacks the INVISIBLE columns of the archive table'
+                 WHERE id = v_eid;
+              END IF;
+              CALL _log(p_id, 'export_drop', 'alert', NULL,
+                        CONCAT('archive table ', v_at, ' not dropped: the export lacks its INVISIBLE columns. Make them VISIBLE',
+                               ', remove the old export file and export again'));
+              SET p_failed = TRUE;
+            ELSEIF v_errno <> 0 THEN
               CALL _log(p_id, 'export_drop', 'error', NULL,
                         CONCAT('archive table ', v_at, ' not dropped, count failed: errno ', v_errno, ': ', v_msg));
               SET p_failed = TRUE;

@@ -9,6 +9,9 @@ DELIMITER $$
 --   p_dry_run  log and return the statement, write nothing and leave the manifest alone
 --   p_overwrite  1 = replace an existing manifest row (S3: OVERWRITE ON); 0 = an existing row is an error
 --   p_status   dry_run, verified or failed (a failed export is not an error of this call: it is in part_export and part_log)
+-- A source with INVISIBLE columns is refused: SELECT * leaves them out, so the file would lose their values.
+-- A file:/// export of an archive table that follows an export of the live partition is written to
+-- <prefix>_<partition>.archive.<ext>: the server never overwrites the older file.
 -- The rows of the source are counted first; the export counts as verified only when ROW_COUNT() of the
 -- SELECT ... INTO OUTFILE equals the count.
 CREATE PROCEDURE _export_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
@@ -18,6 +21,8 @@ BEGIN
   DECLARE v_schema, v_table, v_aschema, v_archive, v_safe VARCHAR(64);
   DECLARE v_src, v_stmt TEXT;
   DECLARE v_uri VARCHAR(1024);
+  DECLARE v_sschema, v_stable VARCHAR(64);
+  DECLARE v_ext VARCHAR(16);
   DECLARE v_isarch BOOL;
   DECLARE v_lwt INT UNSIGNED;
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
@@ -33,6 +38,12 @@ BEGIN
 
   SELECT table_schema, table_name, lock_wait_timeout INTO v_schema, v_table, v_lwt FROM part_config WHERE id = p_id;
   CALL _export_source(p_id, p_partition, v_aschema, v_archive, v_src, v_isarch);
+  SET v_sschema = IF(v_isarch, v_aschema, v_schema), v_stable = IF(v_isarch, v_archive, v_table);
+  IF EXISTS (SELECT 1 FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = v_sschema AND TABLE_NAME = v_stable
+                AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN
+    CALL _fail('cannot export a table with INVISIBLE columns, SELECT * leaves them out: make them VISIBLE');
+  END IF;
   -- a partition name goes into a file or object name: no path separators
   SET v_safe = REPLACE(REPLACE(p_partition, '/', '_'), '\\', '_');
   IF LEFT(p_target, 3) = 's3-' THEN
@@ -41,7 +52,15 @@ BEGIN
                         IF(p_format = 'csv', ' FORMAT CSV HEADER', ' FORMAT TEXT'),
                         IF(p_overwrite, ' OVERWRITE ON', ''));
   ELSE
-    SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, IF(p_format = 'csv', '.csv', '.txt'));
+    SET v_ext = IF(p_format = 'csv', '.csv', '.txt');
+    IF v_isarch AND EXISTS (SELECT 1 FROM part_export
+                             WHERE parent_schema = v_schema AND parent_table = v_table AND partition_name = p_partition
+                               AND format = p_format
+                               AND (archive_table IS NULL
+                                    OR RIGHT(target_uri, CHAR_LENGTH(v_ext) + 8) = CONCAT('.archive', v_ext))) THEN
+      SET v_ext = CONCAT('.archive', v_ext);
+    END IF;
+    SET v_uri = CONCAT(SUBSTRING(p_target, 8), '_', v_safe, v_ext);
     SET v_stmt = CONCAT('SELECT * FROM ', v_src, ' INTO OUTFILE ', QUOTE(v_uri),
                         IF(p_format = 'csv',
                            ' FIELDS TERMINATED BY '','' OPTIONALLY ENCLOSED BY ''"'' LINES TERMINATED BY ''\\n''', ''));

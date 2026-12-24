@@ -35,7 +35,7 @@ BEGIN
       CALL _fail(CONCAT('export_target is not set for ', p_table));
     END IF;
   END IF;
-  IF v_setting REGEXP '^[0-9]{1,4}$' THEN
+  IF v_setting REGEXP '^[0-9]{1,18}$' THEN
     SET v_wait = LEAST(CAST(v_setting AS UNSIGNED), 3600);
   END IF;
   SET @partman_run_id = NULL;
