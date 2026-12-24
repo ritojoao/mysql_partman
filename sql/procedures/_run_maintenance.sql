@@ -21,6 +21,8 @@ DELIMITER $$
 -- The lock and the session values are released and restored also when a statement fails.
 -- A run over every table (not a dry run) ends by purging part_log rows older than setting log_retention_days,
 -- at most 10000 rows per call.
+-- With setting raise_on_error = 'on' (no row by default: off), a run (not a dry run) in which a table logged an
+-- error raises after all tables ran and the lock is released, so a cron or CI job sees a non-zero exit status.
 CREATE PROCEDURE _run_maintenance(IN p_table VARCHAR(261), IN p_analyze TINYINT, IN p_dry_run BOOL,
                                   IN p_wait DECIMAL(10,3), IN p_schema VARCHAR(64))
 proc: BEGIN
@@ -37,6 +39,7 @@ proc: BEGIN
   DECLARE v_role VARCHAR(16) DEFAULT NULL;
   DECLARE v_skip VARCHAR(255) DEFAULT NULL;
   DECLARE v_lock_wait INT DEFAULT 0;
+  DECLARE v_nfail INT UNSIGNED DEFAULT 0;
   DECLARE v_one INT UNSIGNED DEFAULT _config_id(p_table);
   DECLARE cur CURSOR FOR
     SELECT id FROM part_config
@@ -175,6 +178,11 @@ proc: BEGIN
       FROM part_log
      WHERE v_run IS NOT NULL AND run_id = v_run AND status IN ('dry_run', 'error', 'alert', 'skipped')
      ORDER BY id;
+  ELSEIF v_run IS NOT NULL AND _setting('raise_on_error') = 'on' THEN
+    SET v_nfail = (SELECT COUNT(DISTINCT config_id) FROM part_log WHERE run_id = v_run AND status = 'error');
+    IF v_nfail > 0 THEN
+      CALL _fail(CONCAT('maintenance run ', v_run, ': ', v_nfail, ' table(s) failed'));
+    END IF;
   END IF;
 END$$
 
