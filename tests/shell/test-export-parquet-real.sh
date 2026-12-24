@@ -24,7 +24,7 @@ eq() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "have: $2" "want: $
 
 # 1. the dry run for an S3 target needs no tool: the plan names the s3 URI and the script says where the credentials come from
 plan="$(PATH="$PATH" bash "$SCRIPT" --table t.ev --partition p20261110 --target s3://bkt/pre --dry-run 2>&1)"
-eq "s3 dry run: COPY goes to the s3:// file" "$(grep -c "TO 's3://bkt/pre/ev_p20261110.parquet' (FORMAT parquet" <<< "$plan")" 1
+eq "s3 dry run: COPY goes to the s3:// file" "$(grep -c "TO 's3://bkt/pre/t.ev_p20261110.parquet' (FORMAT parquet" <<< "$plan")" 1
 eq "s3 target: httpfs and the AWS credential chain" \
   "$(grep -c 'INSTALL httpfs; LOAD httpfs; CREATE SECRET (TYPE s3, PROVIDER credential_chain)' "$SCRIPT")" 1
 eq "s3 target: the header documents the AWS_* variables" "$(grep -c 'AWS_ACCESS_KEY_ID' "$SCRIPT")" 1
@@ -68,9 +68,9 @@ exp() { MYSQL_PWD="$PW" MYSQL="$TW/mysql-wrap" DUCKDB="$DUCK" bash "$SCRIPT" --h
 out="$(exp --table t.ev --partition p20261110 --target "$OUTD")"; rc=$?
 eq "export exits 0" "$rc" 0
 [[ $rc -eq 0 ]] || echo "# $out" | head -n 8
-eq "the Parquet file exists" "$([[ -s "$OUTD/ev_p20261110.parquet" ]] && echo yes || echo no)" yes
+eq "the Parquet file exists" "$([[ -s "$OUTD/t.ev_p20261110.parquet" ]] && echo yes || echo no)" yes
 dq() { "$DUCK" -list -noheader -c "$1" 2>&1; }
-F="$OUTD/ev_p20261110.parquet"
+F="$OUTD/t.ev_p20261110.parquet"
 eq "read back: 1000 rows" "$(dq "SELECT count(*) FROM read_parquet('$F')")" 1000
 eq "read back: NULL counts survive (qty, amount, name, note)" \
   "$(dq "SELECT count(qty)||','||count(amount)||','||count(name)||','||count(note) FROM read_parquet('$F')")" "900,858,800,750"

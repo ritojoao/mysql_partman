@@ -10,7 +10,8 @@
 # What it does, in order:
 #   1. checks the arguments and that duckdb and the mysql client are on the PATH;
 #   2. DuckDB: ATTACH the server (TYPE mysql) and COPY (SELECT * FROM <archive table>) TO
-#      '<target>/<table>_<partition>.parquet' (FORMAT parquet, COMPRESSION zstd);
+#      '<target>/<schema>.<table>_<partition>.parquet' (FORMAT parquet, COMPRESSION zstd), where <schema> is the
+#      schema of --table, so same-named tables of two schemas do not replace each other's file;
 #   3. DuckDB again: counts the rows of the file it just wrote;
 #   4. mysql: CALL partman.record_export(table, partition, '{"target": ..., "format": "parquet", "rows": N}'),
 #      which compares N with COUNT(*) of the archive table and sets the manifest row to verified or failed.
@@ -43,7 +44,7 @@ usage: export_parquet.sh [options] --table SCHEMA.TABLE --partition NAME --targe
   --partition NAME       partition name; the archive table is <table>_<partition>
   --archive-schema NAME  schema of the archive table (default: the schema of --table; set it when
                          retention_schema is used)
-  --target TARGET        s3://bucket/prefix or a local directory; the file is <table>_<partition>.parquet
+  --target TARGET        s3://bucket/prefix or a local directory; the file is <schema>.<table>_<partition>.parquet
   --defaults-file FILE   mysql option file with the credentials ([client]); read first
   --host HOST, --port N, --user USER
                          connection (the password comes from the option file or MYSQL_PWD)
@@ -114,7 +115,7 @@ case "$TARGET" in
   s3://*) IS_S3=1 ;;
   s3-*://*|file://*) usage_error "--target is s3://bucket/prefix or a local directory" ;;
 esac
-OUT_URI="${TARGET%/}/${ARCHIVE_TABLE}.parquet"
+OUT_URI="${TARGET%/}/${SCHEMA}.${ARCHIVE_TABLE}.parquet"
 
 if (( DRYRUN )); then
   echo "dry run: nothing is executed"
@@ -151,8 +152,34 @@ D_PORT="${PORT:-$(cnf_get port)}"; D_PORT="${D_PORT:-3306}"
 D_USER="${USER_NAME:-$(cnf_get user)}"; D_USER="${D_USER:-root}"
 D_PASS="${MYSQL_PWD:-$(cnf_get password)}"
 
-# DuckDB string literal.
-sqlq() { local s="${1//\'/\'\'}"; printf "'%s'" "$s"; }
+# Value of the DuckDB connection string, a space-separated key=value list: one that is empty or has a blank, a double
+# quote or a backslash goes in double quotes, with \ before each double quote and backslash.
+dsnq() {
+  local s="$1" bs='\' dq='"' out="" c i
+  if [[ -n "$s" && "$s" != *[[:space:]\"\\]* ]]; then printf '%s' "$s"; return 0; fi
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    if [[ "$c" == "$bs" || "$c" == "$dq" ]]; then out+="$bs"; fi
+    out+="$c"
+  done
+  printf '"%s"' "$out"
+}
+# DuckDB output without the password: DuckDB may quote the statement or the connection string in an error.
+redact() { # file
+  local text secret
+  text="$(cat "$1")"
+  if [[ -n "$D_PASS" ]]; then
+    secret="$(dsnq "$D_PASS")"
+    # as in the statement (quotes doubled), as in the connection string, and as it is
+    for secret in "$(sqlesc "$secret")" "$secret" "$D_PASS"; do
+      text="${text//"$secret"/***}"
+    done
+  fi
+  sed -e 's/passwd=.*/passwd=***/' <<< "$text"
+}
+# DuckDB string literal. The quote is in a variable: Bash 3.2 keeps the backslashes of \' in a replacement.
+sqlesc() { local q="'"; printf '%s' "${1//$q/$q$q}"; }
+sqlq() { printf "'%s'" "$(sqlesc "$1")"; }
 
 umask 077
 WORK="$(mktemp -d)"
@@ -164,19 +191,19 @@ if (( IS_S3 )); then S3_SETUP="INSTALL httpfs; LOAD httpfs; CREATE SECRET (TYPE 
 {
   echo "INSTALL mysql; LOAD mysql;"
   [[ -z "$S3_SETUP" ]] || echo "$S3_SETUP"
-  printf 'ATTACH %s AS src (TYPE mysql, READ_ONLY);\n' "$(sqlq "host=$D_HOST port=$D_PORT user=$D_USER passwd=$D_PASS database=$ARCHIVE_SCHEMA")"
+  printf 'ATTACH %s AS src (TYPE mysql, READ_ONLY);\n' "$(sqlq "host=$(dsnq "$D_HOST") port=$(dsnq "$D_PORT") user=$(dsnq "$D_USER") passwd=$(dsnq "$D_PASS") database=$(dsnq "$ARCHIVE_SCHEMA")")"
   printf 'COPY (SELECT * FROM src.%s.%s) TO %s (FORMAT parquet, COMPRESSION zstd);\n' \
     "\"$ARCHIVE_SCHEMA\"" "\"$ARCHIVE_TABLE\"" "$(sqlq "$OUT_URI")"
 } > "$WORK/copy.sql"
 
 (( IS_S3 )) || mkdir -p "$TARGET"
-"$DUCKDB_BIN" < "$WORK/copy.sql" > "$WORK/copy.out" 2>&1 || { cat "$WORK/copy.out" >&2; die "duckdb could not write $OUT_URI"; }
+"$DUCKDB_BIN" < "$WORK/copy.sql" > "$WORK/copy.out" 2>&1 || { redact "$WORK/copy.out" >&2; die "duckdb could not write $OUT_URI"; }
 
 {
   [[ -z "$S3_SETUP" ]] || echo "$S3_SETUP"
   printf 'SELECT count(*) FROM read_parquet(%s);\n' "$(sqlq "$OUT_URI")"
 } > "$WORK/count.sql"
-"$DUCKDB_BIN" -csv -noheader < "$WORK/count.sql" > "$WORK/count.out" 2> "$WORK/count.err" || { cat "$WORK/count.err" >&2; die "duckdb could not read back $OUT_URI"; }
+"$DUCKDB_BIN" -csv -noheader < "$WORK/count.sql" > "$WORK/count.out" 2> "$WORK/count.err" || { redact "$WORK/count.err" >&2; die "duckdb could not read back $OUT_URI"; }
 ROWS="$(tail -n 1 "$WORK/count.out" | tr -d '[:space:]')"
 [[ "$ROWS" =~ ^[0-9]+$ ]] || die "could not read the row count of $OUT_URI (got: $ROWS)"
 echo "$PROG: wrote $OUT_URI ($ROWS rows)"

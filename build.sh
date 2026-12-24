@@ -27,6 +27,17 @@ mkdir -p "$ROOT/dist"
 
 emit() { cat "$1"; }
 
+# The tables are listed here because their order matters: refuse a file of sql/tables that the list does not have,
+# instead of leaving it out of the dist file.
+TABLES="part_log part_settings part_async_queue part_throttle part_export"
+for f in "$ROOT"/sql/tables/*.sql; do
+  t="$(basename "$f" .sql)"
+  case " part_config $TABLES " in
+    *" $t "*) ;;
+    *) echo "build.sh: sql/tables/$t.sql is not in TABLES: add it to build.sh" >&2; exit 1 ;;
+  esac
+done
+
 # Files of one directory in byte order, by glob: no dependency on ls, which some shells wrap or alias.
 emit_dir() {
   local dir="$1" pattern="$2" f
@@ -41,7 +52,7 @@ emit_dir() {
   emit "$ROOT/sql/header.sql"
   emit "$ROOT/sql/guards.sql"
   emit "$ROOT/sql/tables/part_config.sql"
-  for t in part_log part_settings part_async_queue part_throttle part_export; do emit "$ROOT/sql/tables/$t.sql"; done
+  for t in $TABLES; do emit "$ROOT/sql/tables/$t.sql"; done
   emit_dir "$ROOT/sql/functions" '*.sql'
   emit_dir "$ROOT/sql/procedures" '_*.sql'
   emit_dir "$ROOT/sql/procedures" '[!_]*.sql'

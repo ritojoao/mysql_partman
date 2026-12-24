@@ -2,7 +2,8 @@
 # Builds the files a release attaches, from a built dist file. Needs GNU tar and gzip.
 #   bin/make-release-bundle.sh <version> <outdir>
 # Writes to <outdir> (created if missing):
-#   mysql_partman-<version>.tar.gz   dist/mysql_partman--<version>.sql, updates/, bin/, README.md, CHANGELOG.md, docs/,
+#   mysql_partman-<version>.tar.gz   dist/mysql_partman--<version>.sql, updates/, bin/, README.md, CHANGELOG.md, LICENSE, NOTICE,
+#                                    docs/,
 #                                    all under mysql_partman-<version>/: what a user needs to install and to upgrade
 #   mysql_partman--<version>.sql     the dist file on its own
 #   SHA256SUMS                       checksums of the two files above (sha256sum -c SHA256SUMS)
@@ -23,7 +24,7 @@ if [[ -f VERSION && "$(tr -d '[:space:]' < VERSION)" != "$VER" ]]; then
 fi
 DIST="dist/mysql_partman--$VER.sql"
 [[ -f "$DIST" ]] || { echo "make-release-bundle: $DIST is missing; run ./build.sh first" >&2; exit 1; }
-for f in README.md CHANGELOG.md; do
+for f in README.md CHANGELOG.md LICENSE NOTICE; do
   [[ -f "$f" ]] || { echo "make-release-bundle: $f is missing" >&2; exit 1; }
 done
 for d in updates bin docs; do
@@ -46,6 +47,8 @@ trap 'rm -f "$LIST"' EXIT
   echo "$DIST"
   echo README.md
   echo CHANGELOG.md
+  echo LICENSE
+  echo NOTICE
   find updates bin docs -type f
 } | LC_ALL=C sort > "$LIST"
 
