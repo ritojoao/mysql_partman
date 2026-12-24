@@ -4,7 +4,7 @@ From install to the first managed table in about five minutes. Every command her
 
 ## 1. Requirements
 
-- MySQL 8.0 or 8.4, or MariaDB 10.11 or 11.4 (experimental until 1.0.0; CI runs the suite on both, see [mariadb.md](mariadb.md) for the known differences).
+- MySQL 8.0 or 8.4, or MariaDB 10.11 or 11.4 (CI runs the suite on both, see [mariadb.md](mariadb.md) for the known differences).
 - An account that can create the `partman` schema (the install file creates it) and can create tables in your schema.
 - The event scheduler ON. Check it:
 

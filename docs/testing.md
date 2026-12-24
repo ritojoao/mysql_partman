@@ -303,6 +303,8 @@ File names mirror pg_partman where the case is the same.
 | `test-instant-column.sql` | EXCHANGE refused, alert logged | done |
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | done |
 | `shell/test-examples.sh` | every script under `examples/` runs without error and cleans up | 0.9.0 |
+| `shell/test-fix-docs-queries.sh` (10) | the SQL printed in `tiered_storage.md`, `monitoring.md` and example 05 runs and finds what the text says | 1.2.0 |
+| `shell/test-fix-docs-cutover-recovery.sh` (5) | the recovery in `troubleshooting.md` for a crashed cutover with writes before the rollback ends with every row | 1.2.0 |
 | `shell/test-lint-set-rules.sh` (15) | static: `tests/lint.sh` fails with `file:line` on `SET sql_log_bin` (any case, with SESSION, `@@SESSION.`, backticks or inside a multi-assignment), `SET PERSIST`, `SET PERSIST_ONLY` and `@@PERSIST.`, and ignores the same text in comments and string literals; runs on a copy of `sql/` | done |
 | `shell/test-docs-log-reference.sh` (4) | static: every action passed to `_log` or `_exec` in `sql/procedures/` is in `docs/log_and_errors.md`, and no action listed there is gone | 0.9.0 |
 | `shell/test-docs-error-reference.sh` (3) | static: the leading text of every `CALL _fail('...')` in `sql/procedures/` and every `SIGNAL ... 'partman: ...'` in `sql/` is in `docs/log_and_errors.md`; an `ALLOWLIST` variable holds messages built dynamically | 0.9.0 |

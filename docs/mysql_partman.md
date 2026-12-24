@@ -608,7 +608,7 @@ reader), or is a Group Replication member whose role in `performance_schema.repl
 `skipped` row naming the session id and its age, while a transaction older than `long_trx_threshold`
 seconds holds a metadata lock on it (needs `performance_schema`; any failure of the check is silent
 and the table is maintained). At the end it deletes `part_log` rows older than `log_retention_days`
-(at most 10000 per run; `0` keeps everything), but not in a dry run, and not for `run_maintenance_table`.
+(at most 10000 per run; `0` keeps everything), but not in a dry run, and not for `run_maintenance_table` of one table (with `p_table` NULL it purges like `run_maintenance()`).
 
 *Since 1.1.0.* When the name of a `time` partition differs from the name its lower bound gives (a hand made `REORGANIZE PARTITION`, for example), the run logs one `maintenance` row with status `alert` and the message `partition name does not match its bound: <names>` (at most 400 characters of names). Nothing is renamed. The first partition has no known lower bound and is not checked, and a dry run does not report it.
 
@@ -708,7 +708,7 @@ per-schema events. Overlapping runs are harmless: a run that finds the lock `par
 ### What a run does
 
 For each table: verify the layout, check for blocking long transactions, check
-`pmax`, premake, retention, the cold tier (only with `export_target`, see [Cold tier](#cold-tier)), analyze. See [architecture.md](architecture.md#maintenance-algorithm).
+`pmax`, premake, analyze, retention, the cold tier (only with `export_target`, see [Cold tier](#cold-tier)). See [architecture.md](architecture.md#maintenance-algorithm).
 
 ### Retention
 
@@ -1008,9 +1008,10 @@ in the temporary table `partman.partman_result`.
 
 `p_options` takes the options of [partition_data_proc](#partition_data_proc) that apply to a drain of `pmax`: `batch_size`,
 `batches`, `sleep`, `lock_wait_timeout`, `method`, `stage_table`, `allow_triggers`, `analyze`, `max_threads_running`,
-`max_history_length`, `max_applier_queue` and `max_wait`. They are checked when the job is queued, except the ones that
-depend on the table (`stage_table`, `allow_triggers`, and whether `method` `stage` can be used), which fail the job
-when it runs. Options that need a source table (`delete_source`, `order`, `batch_interval`) are refused as unknown.
+`max_history_length`, `max_applier_queue` and `max_wait`. The call refuses, when the job is queued, a bad option value, a bad
+combination of options, a table with `has_pmax = 0`, and `method` `stage` on a table with a custom encoder. A
+condition found only by the run, such as an existing staging table or triggers without `allow_triggers`, fails the
+job. Options that need a source table (`delete_source`, `order`, `batch_interval`) are refused as unknown.
 
 Who works the queue:
 
@@ -1118,7 +1119,9 @@ Result set and `partman.partman_result`, one row: `rows_source`, `rows_new`, `ch
 CALL partman.convert_cutover(p_table, p_new, p_options);
 ```
 
-Day D of converting a large plain table into a partitioned one. `p_table` is the plain table that takes the traffic; `p_new` (`<t>_new`, managed, partitioned, filled up to D-1 by `partition_data_proc`) replaces it. In one call: validate, raise the `AUTO_INCREMENT` of `p_new`, swap the names with one atomic `RENAME TABLE` (`p_table TO <t>_old, p_new TO p_table`; no `LOCK TABLES`, so it runs on MySQL and MariaDB alike), copy the tail (the rows of `<t>_old` that `p_new` lacks; idempotent), verify with the checks of `convert_verify` (strict, over the rows up to the highest key of `<t>_old`) and move the `part_config` row of `p_new` to the final name. Every step is in `part_log`, action `convert_cutover`.
+Day D of converting a large plain table into a partitioned one. `p_table` is the plain table that takes the traffic; `p_new` (`<t>_new`, managed, partitioned, filled up to D-1 by `partition_data_proc`) replaces it. In one call: validate, raise the `AUTO_INCREMENT` of `p_new`, swap the names with one atomic `RENAME TABLE` (`p_table TO <t>_old, p_new TO p_table`; no `LOCK TABLES`, so it runs on MySQL and MariaDB alike), copy the tail (the rows of `<t>_old`, from the highest first primary key column of `p_new` up, that `p_new` lacks; idempotent), verify with the checks of `convert_verify` (strict, over the rows up to the highest key of `<t>_old`) and move the `part_config` row of `p_new` to the final name. Every step is in `part_log`, action `convert_cutover`.
+
+The tail copies only rows whose first primary key column is greater than or equal to the highest one in `p_new`. A row written after the last copy with a lower key is not copied. With `pre_verify` on, the call refuses before the swap when such a row is already there. With `pre_verify` false, or when the row arrives between the check and the `RENAME`, the verification fails after the swap. So the first primary key column must grow with inserts (an `AUTO_INCREMENT` id, a time). When it does not (a UUID, `(tenant_id, id)`), stop the writers, finish the copy with `partition_data_proc`, check it with `convert_verify`, and only then call `convert_cutover`.
 
 Refused before anything changes (`partman: ...`): `p_new` not managed or not partitioned; a `partition_data_proc` or undo not finished; `p_table` already partitioned; a foreign key on or to `p_table`; different columns; no primary key; an `<t>_old` that exists or whose name is longer than 64 characters; tables in two schemas. A call after the conversion is done says `already converted`.
 

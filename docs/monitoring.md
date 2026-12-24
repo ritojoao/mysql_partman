@@ -50,12 +50,15 @@ SELECT table_schema, table_name, pmax_rows_estimate
 Errors and alerts of the last day, with the message:
 
 ```sql
-SELECT l.logged_at, c.table_schema, c.table_name, l.action, l.status, l.message
+SELECT l.logged_at, l.table_schema, l.table_name, l.action, l.status, l.message
   FROM partman.part_log AS l
-  JOIN partman.part_config AS c ON c.id = l.config_id
  WHERE l.status IN ('error', 'alert') AND l.logged_at > NOW() - INTERVAL 1 DAY
  ORDER BY l.logged_at DESC;
 ```
+
+A row with `config_id` `NULL` belongs to no table, for example a failed or misconfigured `part_log` purge.
+`partman.status` does not count it, so read it from `part_log`, as the query above, the cron check and the
+`partman_global_alerts_24h` metric below do.
 
 Tables skipped, or runs skipped, in the last day (`skipped`: read-only server or a long transaction;
 `skip`: another run held the lock). A read-only skip is logged without a table, so `config_id` is `NULL`:
@@ -178,6 +181,12 @@ metrics:
     values: [alerts_24h]
     query_ref: partman_status
 
+  - metric_name: partman_global_alerts_24h
+    type: gauge
+    help: part_log errors and alerts of the last 24 hours that belong to no table.
+    values: [global_alerts_24h]
+    query_ref: partman_global
+
 queries:
   - query_name: partman_status
     query: |
@@ -186,6 +195,11 @@ queries:
              COALESCE(seconds_since_last_run, -1) AS seconds_since_last_run,
              errors_24h, alerts_24h
         FROM partman.status
+  - query_name: partman_global
+    query: |
+      SELECT COUNT(*) AS global_alerts_24h
+        FROM partman.part_log
+       WHERE config_id IS NULL AND status IN ('error', 'alert') AND logged_at > NOW() - INTERVAL 1 DAY
 ```
 
 ## mysqld_exporter
@@ -241,6 +255,19 @@ groups:
         annotations:
           summary: "partman errors on {{ $labels.table_schema }}.{{ $labels.table_name }}"
 
+      - alert: PartmanAlert
+        expr: partman_alerts_24h > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "partman alerts on {{ $labels.table_schema }}.{{ $labels.table_name }}"
+
+      - alert: PartmanGlobalAlert
+        expr: partman_global_alerts_24h > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "partman errors or alerts that belong to no table"
+          description: "Check partman.part_log rows with config_id NULL."
+
       - alert: PartmanRowsInPmax
         expr: partman_pmax_rows_estimate > 0
         for: 30m
@@ -283,15 +310,21 @@ A cron check that exits non-zero when something needs a look:
 #!/usr/bin/env bash
 set -euo pipefail
 n=$(mysql --batch --skip-column-names -e "
-  SELECT COUNT(*) FROM partman.status
-   WHERE maintenance_last_run IS NULL
-      OR seconds_since_last_run > 10800
-      OR errors_24h > 0
-      OR COALESCE(pmax_rows_estimate, 0) > 0
-      OR premade = 0")
+  SELECT (SELECT COUNT(*) FROM partman.status
+           WHERE maintenance_last_run IS NULL
+              OR seconds_since_last_run > 10800
+              OR errors_24h > 0
+              OR alerts_24h > 0
+              OR COALESCE(pmax_rows_estimate, 0) > 0
+              OR premade = 0)
+       + (SELECT COUNT(*) FROM partman.part_log
+           WHERE config_id IS NULL AND status IN ('error', 'alert')
+             AND logged_at > NOW() - INTERVAL 1 DAY)")
 if [ "$n" -gt 0 ]; then
-  echo "mysql_partman: $n table(s) need attention" >&2
+  echo "mysql_partman: $n table(s) or log row(s) need attention" >&2
   mysql --table -e "SELECT * FROM partman.status"
+  mysql --table -e "SELECT logged_at, action, status, message FROM partman.part_log
+    WHERE config_id IS NULL AND status IN ('error', 'alert') AND logged_at > NOW() - INTERVAL 1 DAY"
   exit 1
 fi
 ```
