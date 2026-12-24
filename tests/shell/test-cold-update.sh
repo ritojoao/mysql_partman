@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Update 1.0.0 -> 1.1.0 (the cold tier). The 1.0.0 install is the dist file of the tag v1.0.0 (git show), so it also loads on MariaDB.
+# Update 1.0.0 -> 1.1.0 (the cold tier). The 1.0.0 install is tests/fixtures (the dist file of the tag v1.0.0), so it also loads on MariaDB.
 # Checks: the guard of the new dist refuses an install over the 1.0.0 layout; the update adds export_target, export_format and
 # export_warm_retention as trailing columns of part_config and the table part_export; existing rows are kept; the old routines
 # still run on the new layout; a second run is refused ("already applied"); an update that stopped before its last step can be
@@ -27,20 +27,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# the 1.0.0 dist: MPM_DIST_100, else git show of the tag (git.exe when the tree is a Windows worktree seen from WSL)
-if [[ -n "${MPM_DIST_100:-}" && -f "${MPM_DIST_100}" ]]; then cp "$MPM_DIST_100" "$OLD"
-else
-  (cd "$ROOT" && git show v1.0.0:dist/mysql_partman--1.0.0.sql) > "$OLD" 2>/dev/null \
-    || (cd "$ROOT" && git.exe show v1.0.0:dist/mysql_partman--1.0.0.sql) > "$OLD" 2>/dev/null || : > "$OLD"
-fi
+# the 1.0.0 dist: MPM_DIST_100, else the fixture, which every checkout has (a shallow one has no tags)
+cp "${MPM_DIST_100:-$ROOT/tests/fixtures/mysql_partman--1.0.0.sql}" "$OLD"
 
 tap_plan 44
-if ! grep -q 'CREATE PROCEDURE _guard' "$OLD"; then
-  for ((i = 1; i <= 44; i++)); do skip "update 1.0.0--1.1.0 check $i" "the dist file of tag v1.0.0 is not available (git show v1.0.0 failed; set MPM_DIST_100)"; done
-  tap_finish
-  exit 0
-fi
-
 COLS="SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config'"
 NEWCOLS="export_target,export_format,export_warm_retention"
 exists() { q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = '$1'"; }
