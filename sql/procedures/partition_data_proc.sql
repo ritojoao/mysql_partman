@@ -556,6 +556,11 @@ pdp: BEGIN
       IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
         CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
       END IF;
+      -- an integer past BIGINT would be cut by the CAST below, and its rows would stay in the source without a word
+      IF v_ptype = 'id' AND CAST(v_icur AS DECIMAL(65,0)) NOT BETWEEN CAST('-9223372036854775808' AS DECIMAL(65,0))
+                                                                  AND CAST('9223372036854775807' AS DECIMAL(65,0)) THEN
+        CALL _fail(CONCAT('batch_interval: control value past the signed BIGINT range, copy by rows: ', LEFT(v_icur, 20)));
+      END IF;
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
       END IF;

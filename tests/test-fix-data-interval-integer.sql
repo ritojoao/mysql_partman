@@ -1,6 +1,6 @@
 -- batch_interval follows the order of the source control column and, on an id table, puts its value unquoted into the
 -- batch predicate: a source control column that is not an integer (id) or a date (time) is refused.
-CALL tap.plan(7);
+CALL tap.plan(10);
 SET @partman_quiet = 1;
 
 CREATE TABLE t.s (k BIGINT NOT NULL PRIMARY KEY, id VARCHAR(30) NOT NULL);
@@ -23,5 +23,16 @@ TRUNCATE t.d;
 ALTER TABLE t.s MODIFY id BIGINT NOT NULL;
 CALL partman.partition_data_proc('t.d', 't.s', '{"batch_interval": true}');
 CALL tap.query_is('SELECT COUNT(*) FROM t.d', '3', 'an integer column copies by interval');
+
+-- DECIMAL(20,0) counts as an integer column and holds values that a BIGINT does not (before the fix
+-- the copy never ended, hence "batches")
+CREATE TABLE t.sc (k BIGINT NOT NULL PRIMARY KEY, id DECIMAL(20,0) NOT NULL);
+INSERT INTO t.sc VALUES (1, 5), (2, 9223372036854775808);
+TRUNCATE t.d;
+CALL tap.throws_ok('CALL partman.partition_data_proc(''t.d'', ''t.sc'', ''{"batch_interval": true, "batches": 5}'')',
+                   'past the signed BIGINT range', 'a value past BIGINT stops the copy');
+CALL tap.query_is('SELECT GROUP_CONCAT(id) FROM t.d', '5', 'the rows below it are copied');
+CALL tap.query_is('SELECT partition_data_in_progress FROM partman.part_config WHERE table_name = ''d''', '1',
+                  'and the copy counts as not finished');
 
 CALL tap.finish();

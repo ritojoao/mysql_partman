@@ -1157,7 +1157,7 @@ Day D of converting a large plain table into a partitioned one. `p_table` is the
 
 The tail starts at the highest first primary key column of `p_new` only when that column is the `AUTO_INCREMENT` column of the plain table. Otherwise (a UUID, `(tenant_id, id)`) it looks at every key, so a row written with a lower key is carried too. The keys that `p_new` held before the `RENAME` are saved in a temporary table, so a row deleted from the live table after the swap is not inserted again. The routine owner needs `CREATE TEMPORARY TABLES` on the schema, and the server needs temporary disk space for those keys. When the first column is not `AUTO_INCREMENT`, every key is read, and the time of that read is added before the `RENAME`.
 
-With `pre_verify` on, the call compares the rows below the highest key of `p_new` before the swap and stops when a row is missing from `p_new`. With `pre_verify` false, the tail carries it.
+With `pre_verify` on, the call compares the rows below the highest key of `p_new` before the swap and stops when a row is missing from `p_new`. With `pre_verify` false, the tail carries it. *Unreleased.* A row that is in `p_new` and no longer in `p_table` also stops the call before the swap. With `pre_verify` false, or when the row is deleted just before the swap, the call fails after the swap instead. The row stays, and `part_log` has the first 10 keys.
 
 The `part_config` row follows the live table: it is renamed once the `RENAME` and the tail are done, even when a later check fails. When the first primary key column does not grow with inserts, the application can insert a low key after the swap. That key falls inside the verified range, so the call reports a difference in the row count. `part_config` is already correct.
 

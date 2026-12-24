@@ -270,7 +270,20 @@ count matches the manifest. `[partman:restored]` stays. Warm drop and `export_pe
 `export_partition` refuses it until you remove the mark. Drop it by hand when you no longer need it. Retention does
 not reuse a table that is still pending.
 
+`verify` accepts only a table with `[partman:pending]`. A restore left pending by version 1.2.0 has no mark: drop its
+table and restore again.
+
 While `<name>_mpmold` exists, only a call with `verify` is accepted. A table with `INVISIBLE` columns is not replaced.
+
+### A partition that comes back
+
+*Unreleased.* Late rows can bring back a partition whose archive table was exported and dropped. Retention archives it
+again under the same name, but the verified export holds the first rows only. Retention adds `[partman:unexported]` to
+the comment of the new archive table and logs an `alert`. Warm drop, `export_pending` and `restore_partition` with
+`replace` leave the table alone. The old export stays.
+
+To resolve it, rename the archive table and keep it, or write its rows to another file yourself, then drop it. Tables
+archived before the upgrade have no mark: compare their rows with the export before you rely on the warm drop.
 
 ### When the count differs
 

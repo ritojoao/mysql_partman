@@ -46,11 +46,15 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND (@@lower_case_table_names <> 0
+                           OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' is not a function: ', v_raw));
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND (@@lower_case_table_names <> 0
+                           OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                       AND IS_DETERMINISTIC = 'YES') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be DETERMINISTIC'));
@@ -58,12 +62,16 @@ BEGIN
     -- before the first call: the sample below runs the function
     IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND (@@lower_case_table_names <> 0
+                           OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                       AND SECURITY_TYPE = 'DEFINER') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be SQL SECURITY DEFINER'));
     END IF;
     IF (SELECT COUNT(*) FROM information_schema.PARAMETERS
          WHERE SPECIFIC_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+           AND (@@lower_case_table_names <> 0
+                OR CAST(SPECIFIC_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
            AND SPECIFIC_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
            AND ORDINAL_POSITION > 0) <> 1 THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must take one parameter'));

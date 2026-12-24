@@ -7,9 +7,18 @@ source "$(dirname "$0")/../lib.sh"
 
 evil() { sql -ufix_evil "$@"; }   # the last -u wins
 trust=$(q "SELECT @@GLOBAL.log_bin_trust_function_creators")
+# With case-sensitive names a second schema holds SQL SECURITY DEFINER functions of the same names: they must not
+# vouch for the functions of fix_evil.
+twin_drop="" twin_make=""
+if [[ "$(q "SELECT @@lower_case_table_names")" == 0 ]]; then
+  twin_drop="DROP DATABASE IF EXISTS FIX_EVIL;"
+  twin_make="CREATE DATABASE FIX_EVIL;
+    CREATE FUNCTION FIX_EVIL.enc(p DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL RETURN CAST(DATE_FORMAT(p, '%Y%m%d%H%i%s') AS UNSIGNED);
+    CREATE FUNCTION FIX_EVIL.dcd(v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL RETURN STR_TO_DATE(CAST(v AS CHAR), '%Y%m%d%H%i%s');"
+fi
 cleanup() {
   q "DROP USER IF EXISTS fix_evil@'%'; DROP USER IF EXISTS fix_evil@'127.0.0.1'; DROP DATABASE IF EXISTS fix_evil;
-     DROP DATABASE IF EXISTS fix_secret; SET GLOBAL log_bin_trust_function_creators = $trust" >/dev/null 2>&1
+     DROP DATABASE IF EXISTS fix_secret; $twin_drop SET GLOBAL log_bin_trust_function_creators = $trust" >/dev/null 2>&1
 }
 trap cleanup EXIT
 cleanup
@@ -18,6 +27,7 @@ tap_plan 13
 q "SET GLOBAL log_bin_trust_function_creators = 1;
    CREATE DATABASE fix_evil; CREATE DATABASE fix_secret;
    CREATE TABLE fix_secret.pw (v VARCHAR(32)); INSERT INTO fix_secret.pw VALUES ('TOPSECRET')"
+[[ -z "$twin_make" ]] || q "$twin_make"
 for h in % 127.0.0.1; do
   q "CREATE USER fix_evil@'$h' IDENTIFIED BY '$PW';
      GRANT SELECT, INSERT, CREATE, ALTER, CREATE ROUTINE, ALTER ROUTINE, EXECUTE ON fix_evil.* TO fix_evil@'$h';

@@ -21,6 +21,8 @@ BEGIN
       -- would run with the rights of the partman definer. A check and a call are not atomic.
       IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                       WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(p_decoder, '.', 1)
+                        AND (@@lower_case_table_names <> 0
+                             OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(p_decoder, '.', 1) AS BINARY))
                         AND ROUTINE_NAME = SUBSTRING_INDEX(p_decoder, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                         AND SECURITY_TYPE = 'DEFINER') THEN
         CALL _fail('time_decoder must be SQL SECURITY DEFINER');

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # restore_partition safety: a second replace while a restore is pending keeps the saved original (MySQL); a leftover
 # <name>_mpmold is never dropped; an archive name of 64 characters survives replace and verify; the warm drop leaves a
-# restored table alone; retention refuses a table that waits for its load, and clears the mark of an emptied copy it reuses.
+# restored table alone; verify refuses a table that no restore created; an archive table made after the verified export
+# of the same partition is neither dropped nor replaced; retention refuses a table that waits for its load, and clears the mark of an emptied copy it reuses.
 # Usage: test-fix-export-restore.sh <container>   (PW in the environment)
 C="${1:?usage: test-fix-export-restore.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
@@ -37,7 +38,7 @@ ALTER TABLE t.$1 DROP PARTITION p20261110;
 SQL
 }
 
-tap_plan 25
+tap_plan 37
 q "TRUNCATE partman.part_export"
 
 # ---- replace twice -----------------------------------------------------------------------------------------------
@@ -124,5 +125,47 @@ eq "an emptied restored copy is reused" "$(q "SELECT GROUP_CONCAT(id) FROM t.$RT
 eq "its mark is cleared, the rest of the comment stays" "$(comment $RT)" "mine "
 eq "the partition is gone" "$(q "SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 't' AND TABLE_NAME = 'rt' AND PARTITION_NAME = 'p20261110'")" "0"
 eq "a finished restore has no pending mark" "$(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't' AND TABLE_COMMENT LIKE '%[partman:pending]%'")" "0"
+
+# ---- verify on a table that no restore created ---------------------------------------------------------------------
+setup vf >/dev/null
+q "CREATE TABLE t.vf_p20261110 LIKE t.vf; ALTER TABLE t.vf_p20261110 REMOVE PARTITIONING;
+   INSERT INTO t.vf_p20261110 VALUES (1, '2026-11-10 08:00:00', 1), (2, '2026-11-10 09:00:00', 2), (3, '2026-11-10 10:00:00', 3)"
+out=$(q "CALL partman.restore_partition('t.vf', 'p20261110', '{\"verify\": true}')" 2>&1)
+eq "verify of an ordinary table is refused" "$(grep -c 'does not wait for a restore' <<< "$out" | tr -d ' ')" "1"
+eq "the table and its late row stay" "$(count vf_p20261110)" "3"
+
+# ---- the partition comes back after its archive table was exported and dropped -------------------------------------
+UX=ux_p20261110
+maintain() { q "SET timestamp = UNIX_TIMESTAMP('$1 12:00:00'); CALL partman.run_maintenance_table('t.ux', NULL, NULL)" >/dev/null 2>&1; }
+sql <<SQL >/dev/null
+SET timestamp = UNIX_TIMESTAMP('2026-11-10 12:00:00');
+CREATE TABLE t.ux (id BIGINT NOT NULL, created_at DATETIME NOT NULL, v INT NOT NULL, PRIMARY KEY (id, created_at)) COMMENT = 'orders';
+CALL partman.create_parent('t.ux', 'created_at', 'time', '1 day', 3);
+INSERT INTO t.ux VALUES (1, '2026-11-10 08:00:00', 1);
+UPDATE partman.part_config SET retention = '3 days', retention_keep_table = 1, export_target = 'file://${DIR}${PFX}_ux',
+       export_warm_retention = '1 hour' WHERE table_name = 'ux';
+SQL
+maintain 2026-11-20
+maintain 2026-11-21
+eq "the exported archive table is dropped" "$(count $UX)" "gone"
+q "ALTER TABLE t.ux REORGANIZE PARTITION p20261118 INTO (PARTITION p20261110 VALUES LESS THAN ('2026-11-11'), PARTITION p20261118 VALUES LESS THAN ('2026-11-19'));
+   INSERT INTO t.ux VALUES (777, '2026-11-10 09:00:00', 7)"
+first() { q "SELECT CONCAT(status, ':', rows_exported, ':', target_uri) FROM partman.part_export WHERE parent_table = 'ux' AND partition_name = 'p20261110'"; }
+good=$(first)
+maintain 2026-11-22
+eq "the second archive table holds the new row" "$(q "SELECT GROUP_CONCAT(id) FROM t.$UX")" "777"
+eq "it is marked, the comment stays" "$(comment $UX)" "orders [partman:unexported]"
+eq "retention logs an alert" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE action = 'retention' AND status = 'alert' AND message LIKE 'partition p20261110 was exported before%'")" "1"
+maintain 2026-11-24
+eq "the warm drop leaves it" "$(q "SELECT GROUP_CONCAT(id) FROM t.$UX")" "777"
+eq "and logs why" "$(q "SELECT COUNT(*) > 0 FROM partman.part_log WHERE action = 'export_drop' AND status = 'alert' AND message LIKE '%$UX not dropped: it was archived after%'")" "1"
+eq "the manifest still names the first export" "$(first)" "$good"
+out=$(q "CALL partman.restore_partition('t.ux', 'p20261110', '{\"replace\": true}')" 2>&1)
+eq "a restore does not replace it" "$(grep -c 'cannot replace a table marked' <<< "$out" | tr -d ' ')" "1"
+eq "its row is still there" "$(count $UX)" "1"
+q "RENAME TABLE t.$UX TO t.ux_late"
+q "CALL partman.restore_partition('t.ux', 'p20261110', NULL)" >/dev/null 2>&1
+finish ux p20261110
+eq "after a rename the first export restores" "$(q "SELECT GROUP_CONCAT(id) FROM t.$UX")" "1"
 
 tap_finish

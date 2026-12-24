@@ -57,6 +57,7 @@ BEGIN
   DECLARE v_msg TEXT;
   DECLARE v_where TEXT;
   DECLARE v_collision TEXT;
+  DECLARE v_gone BIGINT;
   DECLARE v_gen VARCHAR(64);
   DECLARE v_locked, v_dlocked, v_started BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -248,7 +249,7 @@ BEGIN
     END IF;
 
     CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, NULL,
-                       v_rows, v_wm, v_collision);
+                       v_pre, v_rows, v_wm, v_collision, v_gone);
 
     IF v_dry THEN
       INSERT INTO partman_result (action, message)
@@ -261,6 +262,9 @@ BEGIN
       UPDATE part_config SET table_name = v_tn WHERE id = v_id;
       IF v_collision IS NOT NULL THEN
         CALL _fail(v_collision);
+      END IF;
+      IF v_gone > 0 THEN
+        CALL _fail(CONCAT('names are swapped, but ', LEFT(v_gone, 20), ' rows deleted from the old table are in the new one, see part_log'));
       END IF;
       -- the old table is frozen, the new one takes writes: compare up to the highest key of the old one
       CALL _convert_maxkey(v_ts, v_old, v_key, NULL, v_wm0);
@@ -280,7 +284,7 @@ BEGIN
   ELSE
     -- ---- rollback: swap back, copy rows written to the partitioned table, verify, config ----
     CALL _convert_swap(v_id, v_ts, v_tn, v_old, v_nn, v_old, v_margin, v_lwt, v_batch, v_dry, v_copyback, v_nn,
-                       v_rows, v_wm, v_collision);
+                       FALSE, v_rows, v_wm, v_collision, v_gone);
     IF v_dry THEN
       INSERT INTO partman_result (action, statement, message)
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_nn), ' WHERE id = ', v_id),

@@ -5,7 +5,7 @@ supported PostgreSQL version. mysql_partman follows the same model.
 
 ## Size and last full runs
 
-291 test files (222 SQL, 69 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
+292 test files (223 SQL, 69 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
 plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
 On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
 On 2026-12-09, a local run (not in the CI matrix) of the same suite passed on `mysql:9` (9.7.4, 6817 assertions) and
@@ -473,13 +473,14 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-crash-restore.sh` (15) | `kill -9` of MariaDB during the `LOAD DATA` of `restore_partition`: table absent or empty, no `ok` row, a call with `replace` restores every row; skipped on MySQL (the load is the client's, errno 1295) | 1.1.0 |
 | `test-fix-create-batches.sql` (5) | `create_partition_id` adds partitions in statements of 400; a later failure keeps the earlier ones and says how many | Unreleased |
 | `test-fix-create-checks.sql` (12) | `create_partition` refuses a table that is not InnoDB and a key without the control or subpartitioning column, also in a dry run | Unreleased |
-| `test-fix-create-timestamp-range.sql` (6) | a `TIMESTAMP` bound past the range of `UNIX_TIMESTAMP` is refused, not left out | Unreleased |
+| `test-fix-create-timestamp-range.sql` (7) | a `TIMESTAMP` bound past the range of `UNIX_TIMESTAMP` is refused, not left out | Unreleased |
 | `test-fix-cutover-columns.sql` (9) | `convert_cutover` copies by column name: generated and `INVISIBLE` columns | Unreleased |
 | `test-fix-cutover-composite-tail.sql` (5) | the tail carries a low key written after the copy when the first key column does not increase | Unreleased |
+| `test-fix-cutover-deleted-after-copy.sql` (16) | a row deleted from the old table after its copy stops the cutover, or is reported after the swap | Unreleased |
 | `test-fix-cutover-config.sql` (14) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback | Unreleased |
 | `test-fix-data-dryrun-stats.sql` (3) | `dry_run` estimates rows from current statistics | Unreleased |
 | `test-fix-data-dump-key-quotes.sql` (4) | dump of a `KEY` subpartitioned table created under `ANSI_QUOTES` | Unreleased |
-| `test-fix-data-interval-integer.sql` (7) | `batch_interval` refuses a source control column of the wrong type | Unreleased |
+| `test-fix-data-interval-integer.sql` (10) | `batch_interval` refuses a source control column of the wrong type, and a value past `BIGINT` | Unreleased |
 | `test-fix-data-rerun-stop.sql` (12) | a rerun over a finished copy that stops early keeps skipping existing keys | Unreleased |
 | `test-fix-data-stage-recovery.sql` (15) | a stage drain that fails at either end can be run again | Unreleased |
 | `test-fix-definer-reserved-schema.sql` (14) | tables of the system schemas and of `partman` are refused | Unreleased |
@@ -502,7 +503,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-fix-data-lost-update.sh` (9) | a copy with delete locks its batch, so an `UPDATE` under `READ COMMITTED` is not lost | Unreleased |
 | `shell/test-fix-definer-placeholder.sh` (10) | `bin/create_definer.sql` stops on the placeholder password | Unreleased |
 | `shell/test-fix-export-lockwait.sh` (2) | `export_pending` caps `schema_lock_wait` at 3600 seconds | Unreleased |
-| `shell/test-fix-export-restore.sh` (25) | `restore_partition` safety: pending and restored tables, `_mpmold`, names of 64 characters | Unreleased |
+| `shell/test-fix-export-restore.sh` (37) | `restore_partition` safety: pending and restored tables, `_mpmold`, names of 64 characters, a partition archived again after its export | Unreleased |
 | `shell/test-fix-maintain-analyze-read-only.sh` (7) | `run_analyze` does nothing on a read-only server | Unreleased |
 | `shell/test-fix-maintain-long-trx-tz.sh` (7) | the age of a blocking transaction does not depend on the session time zone | Unreleased |
 | `shell/test-fix-retention-sessions.sh` (16) | manual drops and retention with more than one session | Unreleased |

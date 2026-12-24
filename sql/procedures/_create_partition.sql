@@ -671,7 +671,8 @@ main: BEGIN
         -- (CALL, not the function: a custom encoder is a user function, which only dynamic SQL can call)
         CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_lo, v_b_lo);
         CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_hi, v_b_hi);
-        IF v_b_lo <> v_b_hi THEN
+        -- a NULL bound is an instant a TIMESTAMP cannot hold: a NULL lower bound still leaves a partition to make
+        IF v_b_hi IS NOT NULL AND (v_b_lo IS NULL OR v_b_lo <> v_b_hi) THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
                               ' VALUES LESS THAN (', v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');

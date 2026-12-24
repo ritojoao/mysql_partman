@@ -6,6 +6,7 @@ DELIMITER $$
 -- NULL = never). A table is dropped only when its manifest row is 'verified' with rows_table = rows_exported, finished_at
 -- is older than the retention, the table still exists and COUNT(*) of it still equals the manifest. Otherwise it stays
 -- and an alert is logged. A table that restore_partition created ('[partman:restored]' in its comment) is never dropped.
+-- Nor is a table that retention marked '[partman:unexported]' (archived after that export): it stays, with an alert.
 -- A table with INVISIBLE columns is never dropped either: the export does not hold their values, so its manifest row
 -- becomes 'failed' and an alert is logged. The caller sets lock_wait_timeout. A failure sets p_failed and does not stop the next tables.
 CREATE PROCEDURE _export_warm_drop(IN p_id INT UNSIGNED, IN p_dry_run BOOL, OUT p_failed BOOL)
@@ -17,6 +18,7 @@ BEGIN
   DECLARE v_cut DATETIME;
   DECLARE v_eid, v_last BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_ok BOOL;
+  DECLARE v_comment VARCHAR(2048);
   DECLARE v_msg TEXT;
   DECLARE v_errno INT;
 
@@ -51,6 +53,15 @@ BEGIN
              AND EXISTS (SELECT 1 FROM information_schema.TABLES
                           WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at AND TABLE_TYPE = 'BASE TABLE'
                             AND TABLE_COMMENT NOT LIKE '%[partman:restored]%') THEN
+            SET v_comment = (SELECT TABLE_COMMENT FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at);
+            IF v_comment LIKE '%[partman:unexported]%' THEN
+              CALL _log(p_id, 'export_drop', 'alert', NULL,
+                        CONCAT('archive table ', v_at, ' not dropped: it was archived after the verified export of partition ',
+                               v_part, ', which does not hold its rows. Rename it, or export it yourself and drop it'));
+              SET p_failed = TRUE;
+              ITERATE next_row;
+            END IF;
             SET v_cnt = NULL, v_errno = 0, v_msg = NULL;
             BEGIN
               DECLARE EXIT HANDLER FOR SQLEXCEPTION

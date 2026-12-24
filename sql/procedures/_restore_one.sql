@@ -19,9 +19,11 @@ DELIMITER $$
 -- replaced table back) and raises an error.
 -- The replaced table is kept as <name>_mpmold (a shortened name with a hash when that is over 64 characters). While it
 -- exists, only verify is accepted: it may be the only copy of the original. A table with INVISIBLE columns is not
--- replaced, the export does not hold their values. The new table gets '[partman:restored]' in its comment, so that
--- the warm drop of the cold tier leaves it alone, and '[partman:pending]' until its rows are counted, so that
--- retention does not exchange a partition into a table that a client is about to load.
+-- replaced, the export does not hold their values, nor is one marked '[partman:unexported]' (see _retention_apply).
+-- The new table gets '[partman:restored]' in its comment, so that the warm drop of the cold tier leaves it alone, and
+-- '[partman:pending]' until its rows are counted, so that retention does not exchange a partition into a table that a
+-- client is about to load. verify takes only a table with '[partman:pending]', so that a table of another origin is
+-- never dropped for a count that differs.
 CREATE PROCEDURE _restore_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
                               IN p_schema VARCHAR(64), IN p_dry_run BOOL, IN p_replace BOOL, IN p_allow_live BOOL,
                               IN p_verify BOOL, OUT p_statement LONGTEXT, OUT p_rows BIGINT, OUT p_pending BOOL)
@@ -104,12 +106,24 @@ BEGIN
     IF NOT v_exists THEN
       CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' does not exist: nothing to verify'));
     END IF;
+    -- a count that differs drops the table: only one this procedure created for a load may get there
+    IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                      AND TABLE_COMMENT LIKE '%[partman:pending]%') THEN
+      CALL _fail(CONCAT('table ', v_archive, ' does not wait for a restore: nothing to verify'));
+    END IF;
   ELSEIF v_exists AND NOT p_replace THEN
     CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' already exists: pass replace'));
   END IF;
 
   SET v_old = IF(CHAR_LENGTH(v_archive) <= 57, CONCAT(v_archive, '_mpmold'),
                  CONCAT(LEFT(v_archive, 48), '_', LEFT(SHA2(v_archive, 256), 8), '_mpmold'));
+  -- see _retention_apply: the rows of a marked table are in no export
+  IF v_exists AND NOT p_verify AND EXISTS (SELECT 1 FROM information_schema.TABLES
+                                            WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                                              AND TABLE_COMMENT LIKE '%[partman:unexported]%') THEN
+    CALL _fail('cannot replace a table marked [partman:unexported]: no export holds its rows, rename it first');
+  END IF;
   IF NOT p_verify AND NOT p_dry_run THEN
     IF v_old = v_archive OR EXISTS (SELECT 1 FROM information_schema.TABLES
                                      WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_old) THEN

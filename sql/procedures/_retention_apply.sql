@@ -247,6 +247,26 @@ BEGIN
                        p_dry_run, v_ok, v_msg);
           END IF;
         END IF;
+        -- An archive table of this name was exported before, and the partition came back since with other rows. The
+        -- warm drop would compare only a row count with that old manifest row, so the table is marked as not exported.
+        -- Before the EXCHANGE: without the mark nothing is exchanged. The old export stays, it may be the only copy.
+        IF v_ok AND NOT v_arows AND EXISTS (SELECT 1 FROM part_export
+                                             WHERE parent_schema = v_schema AND parent_table = v_table
+                                               AND partition_name = v_part AND status = 'verified'
+                                               AND archive_schema = v_aschema AND archive_table = v_archive) THEN
+          SET v_acomment = COALESCE(v_acomment, (SELECT TABLE_COMMENT FROM information_schema.TABLES
+                                                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table), '');
+          IF v_acomment NOT LIKE '%[partman:unexported]%' THEN
+            SET v_acomment = CONCAT(LEFT(v_acomment, 1900), ' [partman:unexported]');
+            CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ', QUOTE(v_acomment)),
+                       p_dry_run, v_ok, v_msg);
+          END IF;
+          IF v_ok AND NOT p_dry_run THEN
+            CALL _log(p_id, 'retention', 'alert', NULL,
+                      CONCAT('partition ', v_part, ' was exported before and came back with other rows; ', v_afq,
+                             ' is marked [partman:unexported] and is neither exported nor dropped by partman'));
+          END IF;
+        END IF;
         -- archive holding rows and an empty partition: the run stopped after EXCHANGE, only the DROP is left
         IF v_ok AND NOT v_arows THEN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' EXCHANGE PARTITION ', _qi(v_part),

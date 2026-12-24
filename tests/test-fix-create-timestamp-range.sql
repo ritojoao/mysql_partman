@@ -1,6 +1,6 @@
 -- A TIMESTAMP bound past the range of UNIX_TIMESTAMP (NULL on MariaDB: 2038 before 11.5) is refused; the partition
 -- is not left out in silence.
-CALL tap.plan(6);
+CALL tap.plan(7);
 SET time_zone = '+00:00';
 CALL tap.set_now('2026-11-10 12:00:00');
 SET @partman_quiet = 1;
@@ -34,5 +34,9 @@ CREATE TABLE t.ep2 (id BIGINT NOT NULL, ts TIMESTAMP NOT NULL, PRIMARY KEY (id, 
 INSERT INTO t.ep2 VALUES (1, '1970-01-01 03:00:00');
 CALL tap.lives_ok('CALL partman.create_partition(''t.ep2'', ''ts'', ''1 year'', ''{"allow_copy": true, "premake": 1, "start_partition": "1970-01-01"}'')',
                   'a first bound before the epoch, time zone +02:00');
+-- its rows have a partition of their own and are not in the one of the next year
+CALL tap.query_is('SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME = ''ep2''
+                     AND PARTITION_NAME LIKE ''p1970%'' AND PARTITION_DESCRIPTION = UNIX_TIMESTAMP(''1971-01-01'')',
+                  '1', 'the partition of 1970 is there');
 
 CALL tap.finish();

@@ -20,13 +20,18 @@ DELIMITER $$
 -- so is not inserted again. A failure before the RENAME leaves the names as they were. @partman_cv_swapped is
 -- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
 -- given to p_next: ids may be in both tables, and the caller must fail.
+-- Forward only (p_plain = p_live), the kept keys are also looked up in the old table: one that is missing there was
+-- deleted after its row was copied, and the new table would bring the row back. With p_pre the lookup also runs before
+-- the RENAME and a missing key fails there, with nothing changed. After the RENAME the old table is frozen, so
+-- the second lookup is final: p_gone is then the number of such rows (0 = none), nothing is deleted, the first keys
+-- are in part_log, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
 -- runs nothing and only logs and lists the statements.
 CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_live VARCHAR(64),
                                IN p_next VARCHAR(64), IN p_park VARCHAR(64), IN p_plain VARCHAR(64),
                                IN p_margin BIGINT, IN p_lwt INT UNSIGNED, IN p_batch BIGINT, IN p_dry BOOL,
-                               IN p_tail BOOL, IN p_cfg_name VARCHAR(64), OUT p_rows BIGINT, OUT p_wm TEXT,
-                               OUT p_collision TEXT)
+                               IN p_tail BOOL, IN p_cfg_name VARCHAR(64), IN p_pre BOOL, OUT p_rows BIGINT,
+                               OUT p_wm TEXT, OUT p_collision TEXT, OUT p_gone BIGINT)
 BEGIN
   DECLARE v_auto, v_key VARCHAR(64);
   DECLARE v_join, v_kjoin, v_pk, v_opk, v_idx, v_from_wm TEXT;
@@ -47,7 +52,7 @@ BEGIN
     RESIGNAL;
   END;
 
-  SET p_rows = 0, p_wm = NULL, p_collision = NULL, @partman_cv_swapped = 0;
+  SET p_rows = 0, p_wm = NULL, p_collision = NULL, p_gone = 0, @partman_cv_swapped = 0;
 
   -- the key of the plain table: its first primary key column finds the tail, all of them identify a row
   SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
@@ -87,6 +92,13 @@ BEGIN
     PREPARE partman_cv FROM @partman_cv_sql;
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
+    IF p_pre AND p_plain = p_live THEN
+      CALL _convert_gone(p_cfg, p_schema, p_live, v_kjoin, p_gone);
+      IF p_gone > 0 THEN
+        DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
+        CALL _fail(CONCAT('nothing changed: ', LEFT(p_gone, 20), ' rows of the new table are not in the old one, see part_log'));
+      END IF;
+    END IF;
   END IF;
 
   -- 2. and 3. the counter, then the RENAME; both again on every retry
@@ -179,6 +191,9 @@ BEGIN
     VALUES ('tail', v_sql, CONCAT('would copy in batches of ', p_batch, ' the rows of ', p_park, ' that ', p_live, ' lacks'));
   ELSE
     CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_pk, v_opk, v_from_wm, v_kjoin, v_join, p_batch, p_rows);
+    IF p_plain = p_live THEN
+      CALL _convert_gone(p_cfg, p_schema, p_park, v_kjoin, p_gone);
+    END IF;
     DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
     CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, CONCAT('tail: ', p_rows, ' rows copied from ', p_park, ' to ', p_live));
     INSERT INTO partman_result (action, statement, message)

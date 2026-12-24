@@ -1381,11 +1381,15 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND (@@lower_case_table_names <> 0
+                           OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' is not a function: ', v_raw));
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND (@@lower_case_table_names <> 0
+                           OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                       AND IS_DETERMINISTIC = 'YES') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be DETERMINISTIC'));
@@ -1393,12 +1397,16 @@ BEGIN
     -- before the first call: the sample below runs the function
     IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND (@@lower_case_table_names <> 0
+                           OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                       AND SECURITY_TYPE = 'DEFINER') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be SQL SECURITY DEFINER'));
     END IF;
     IF (SELECT COUNT(*) FROM information_schema.PARAMETERS
          WHERE SPECIFIC_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+           AND (@@lower_case_table_names <> 0
+                OR CAST(SPECIFIC_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(v_raw, '.', 1) AS BINARY))
            AND SPECIFIC_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
            AND ORDINAL_POSITION > 0) <> 1 THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must take one parameter'));
@@ -1514,6 +1522,51 @@ BEGIN
 END$$
 
 DELIMITER ;
+DROP PROCEDURE IF EXISTS _convert_gone;
+
+DELIMITER $$
+
+-- Behind _convert_swap, going forward: how many keys of the temporary table partman_tail_keys (what the new table held
+-- before the RENAME) have no row in p_old, the plain table. Such a row was deleted from p_old after it was copied.
+-- p_kjoin is the primary key match, 'k.a = o.a AND ...'. When there are such keys, the first 10 go to part_log (binary
+-- columns in hexadecimal, the columns of one key joined with '/'); nothing is changed.
+CREATE PROCEDURE _convert_gone(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_old VARCHAR(64),
+                               IN p_kjoin TEXT, OUT p_n BIGINT)
+BEGIN
+  DECLARE v_kpk, v_show TEXT;
+  DECLARE v_from TEXT;
+
+  SET v_from = CONCAT(' FROM partman_tail_keys k WHERE NOT EXISTS (SELECT 1 FROM ', _qi(p_schema), '.', _qi(p_old),
+                      ' o WHERE ', p_kjoin, ')');
+  SET @partman_cv_n = NULL;
+  SET @partman_cv_sql = CONCAT('SELECT COUNT(*) INTO @partman_cv_n', v_from);
+  PREPARE partman_cv FROM @partman_cv_sql;
+  EXECUTE partman_cv;
+  DEALLOCATE PREPARE partman_cv;
+  SET p_n = @partman_cv_n;
+  IF p_n > 0 THEN
+    SELECT GROUP_CONCAT(CONCAT('k.', _qi(s.COLUMN_NAME)) ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '),
+           GROUP_CONCAT(CONCAT(IF(c.DATA_TYPE IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'), 'HEX(', 'CONCAT('),
+                               'k.', _qi(s.COLUMN_NAME), ')') ORDER BY s.SEQ_IN_INDEX SEPARATOR ', ')
+      INTO v_kpk, v_show
+      FROM information_schema.STATISTICS AS s
+      JOIN information_schema.COLUMNS AS c
+        ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME
+     WHERE s.TABLE_SCHEMA = p_schema AND s.TABLE_NAME = p_old AND s.INDEX_NAME = 'PRIMARY';
+    SET @partman_cv_keys = NULL;
+    SET @partman_cv_sql = CONCAT('SELECT GROUP_CONCAT(ky SEPARATOR '', '') INTO @partman_cv_keys FROM (SELECT CONCAT_WS(''/'', ',
+                                 v_show, ') AS ky', v_from, ' ORDER BY ', v_kpk, ' LIMIT 10) AS d');
+    PREPARE partman_cv FROM @partman_cv_sql;
+    EXECUTE partman_cv;
+    DEALLOCATE PREPARE partman_cv;
+    CALL _log(p_cfg, 'convert_cutover', 'error', NULL,
+              CONCAT(p_n, ' rows copied to the new table are not in ', p_old, ' any more: they were deleted there after the copy. ',
+                     'Delete them from the new table too; first keys: ', LEFT(COALESCE(@partman_cv_keys, '?'), 1000)));
+  END IF;
+  SET @partman_cv_sql = NULL, @partman_cv_keys = NULL, @partman_cv_n = NULL;
+END$$
+
+DELIMITER ;
 DROP PROCEDURE IF EXISTS _convert_maxkey;
 
 DELIMITER $$
@@ -1575,13 +1628,18 @@ DELIMITER $$
 -- so is not inserted again. A failure before the RENAME leaves the names as they were. @partman_cv_swapped is
 -- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
 -- given to p_next: ids may be in both tables, and the caller must fail.
+-- Forward only (p_plain = p_live), the kept keys are also looked up in the old table: one that is missing there was
+-- deleted after its row was copied, and the new table would bring the row back. With p_pre the lookup also runs before
+-- the RENAME and a missing key fails there, with nothing changed. After the RENAME the old table is frozen, so
+-- the second lookup is final: p_gone is then the number of such rows (0 = none), nothing is deleted, the first keys
+-- are in part_log, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
 -- runs nothing and only logs and lists the statements.
 CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_live VARCHAR(64),
                                IN p_next VARCHAR(64), IN p_park VARCHAR(64), IN p_plain VARCHAR(64),
                                IN p_margin BIGINT, IN p_lwt INT UNSIGNED, IN p_batch BIGINT, IN p_dry BOOL,
-                               IN p_tail BOOL, IN p_cfg_name VARCHAR(64), OUT p_rows BIGINT, OUT p_wm TEXT,
-                               OUT p_collision TEXT)
+                               IN p_tail BOOL, IN p_cfg_name VARCHAR(64), IN p_pre BOOL, OUT p_rows BIGINT,
+                               OUT p_wm TEXT, OUT p_collision TEXT, OUT p_gone BIGINT)
 BEGIN
   DECLARE v_auto, v_key VARCHAR(64);
   DECLARE v_join, v_kjoin, v_pk, v_opk, v_idx, v_from_wm TEXT;
@@ -1602,7 +1660,7 @@ BEGIN
     RESIGNAL;
   END;
 
-  SET p_rows = 0, p_wm = NULL, p_collision = NULL, @partman_cv_swapped = 0;
+  SET p_rows = 0, p_wm = NULL, p_collision = NULL, p_gone = 0, @partman_cv_swapped = 0;
 
   -- the key of the plain table: its first primary key column finds the tail, all of them identify a row
   SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
@@ -1642,6 +1700,13 @@ BEGIN
     PREPARE partman_cv FROM @partman_cv_sql;
     EXECUTE partman_cv;
     DEALLOCATE PREPARE partman_cv;
+    IF p_pre AND p_plain = p_live THEN
+      CALL _convert_gone(p_cfg, p_schema, p_live, v_kjoin, p_gone);
+      IF p_gone > 0 THEN
+        DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
+        CALL _fail(CONCAT('nothing changed: ', LEFT(p_gone, 20), ' rows of the new table are not in the old one, see part_log'));
+      END IF;
+    END IF;
   END IF;
 
   -- 2. and 3. the counter, then the RENAME; both again on every retry
@@ -1734,6 +1799,9 @@ BEGIN
     VALUES ('tail', v_sql, CONCAT('would copy in batches of ', p_batch, ' the rows of ', p_park, ' that ', p_live, ' lacks'));
   ELSE
     CALL _convert_tail(p_schema, p_park, p_schema, p_live, v_pk, v_opk, v_from_wm, v_kjoin, v_join, p_batch, p_rows);
+    IF p_plain = p_live THEN
+      CALL _convert_gone(p_cfg, p_schema, p_park, v_kjoin, p_gone);
+    END IF;
     DROP TEMPORARY TABLE IF EXISTS partman_tail_keys;
     CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, CONCAT('tail: ', p_rows, ' rows copied from ', p_park, ' to ', p_live));
     INSERT INTO partman_result (action, statement, message)
@@ -2531,7 +2599,8 @@ main: BEGIN
         -- (CALL, not the function: a custom encoder is a user function, which only dynamic SQL can call)
         CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_lo, v_b_lo);
         CALL _encode_time_by(v_pm, v_epoch, v_ctype, v_enc, v_t_hi, v_b_hi);
-        IF v_b_lo <> v_b_hi THEN
+        -- a NULL bound is an instant a TIMESTAMP cannot hold: a NULL lower bound still leaves a partition to make
+        IF v_b_hi IS NOT NULL AND (v_b_lo IS NULL OR v_b_lo <> v_b_hi) THEN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)),
                               ' VALUES LESS THAN (', v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
@@ -3252,6 +3321,8 @@ BEGIN
       -- would run with the rights of the partman definer. A check and a call are not atomic.
       IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                       WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(p_decoder, '.', 1)
+                        AND (@@lower_case_table_names <> 0
+                             OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(p_decoder, '.', 1) AS BINARY))
                         AND ROUTINE_NAME = SUBSTRING_INDEX(p_decoder, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                         AND SECURITY_TYPE = 'DEFINER') THEN
         CALL _fail('time_decoder must be SQL SECURITY DEFINER');
@@ -3555,6 +3626,8 @@ BEGIN
       -- would run with the rights of the partman definer. A check and a call are not atomic.
       IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
                       WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(p_encoder, '.', 1)
+                        AND (@@lower_case_table_names <> 0
+                             OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(p_encoder, '.', 1) AS BINARY))
                         AND ROUTINE_NAME = SUBSTRING_INDEX(p_encoder, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                         AND SECURITY_TYPE = 'DEFINER') THEN
         CALL _fail('time_encoder must be SQL SECURITY DEFINER');
@@ -3998,6 +4071,7 @@ DELIMITER $$
 -- NULL = never). A table is dropped only when its manifest row is 'verified' with rows_table = rows_exported, finished_at
 -- is older than the retention, the table still exists and COUNT(*) of it still equals the manifest. Otherwise it stays
 -- and an alert is logged. A table that restore_partition created ('[partman:restored]' in its comment) is never dropped.
+-- Nor is a table that retention marked '[partman:unexported]' (archived after that export): it stays, with an alert.
 -- A table with INVISIBLE columns is never dropped either: the export does not hold their values, so its manifest row
 -- becomes 'failed' and an alert is logged. The caller sets lock_wait_timeout. A failure sets p_failed and does not stop the next tables.
 CREATE PROCEDURE _export_warm_drop(IN p_id INT UNSIGNED, IN p_dry_run BOOL, OUT p_failed BOOL)
@@ -4009,6 +4083,7 @@ BEGIN
   DECLARE v_cut DATETIME;
   DECLARE v_eid, v_last BIGINT UNSIGNED DEFAULT 0;
   DECLARE v_ok BOOL;
+  DECLARE v_comment VARCHAR(2048);
   DECLARE v_msg TEXT;
   DECLARE v_errno INT;
 
@@ -4043,6 +4118,15 @@ BEGIN
              AND EXISTS (SELECT 1 FROM information_schema.TABLES
                           WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at AND TABLE_TYPE = 'BASE TABLE'
                             AND TABLE_COMMENT NOT LIKE '%[partman:restored]%') THEN
+            SET v_comment = (SELECT TABLE_COMMENT FROM information_schema.TABLES
+                              WHERE TABLE_SCHEMA = v_as AND TABLE_NAME = v_at);
+            IF v_comment LIKE '%[partman:unexported]%' THEN
+              CALL _log(p_id, 'export_drop', 'alert', NULL,
+                        CONCAT('archive table ', v_at, ' not dropped: it was archived after the verified export of partition ',
+                               v_part, ', which does not hold its rows. Rename it, or export it yourself and drop it'));
+              SET p_failed = TRUE;
+              ITERATE next_row;
+            END IF;
             SET v_cnt = NULL, v_errno = 0, v_msg = NULL;
             BEGIN
               DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -4979,9 +5063,11 @@ DELIMITER $$
 -- replaced table back) and raises an error.
 -- The replaced table is kept as <name>_mpmold (a shortened name with a hash when that is over 64 characters). While it
 -- exists, only verify is accepted: it may be the only copy of the original. A table with INVISIBLE columns is not
--- replaced, the export does not hold their values. The new table gets '[partman:restored]' in its comment, so that
--- the warm drop of the cold tier leaves it alone, and '[partman:pending]' until its rows are counted, so that
--- retention does not exchange a partition into a table that a client is about to load.
+-- replaced, the export does not hold their values, nor is one marked '[partman:unexported]' (see _retention_apply).
+-- The new table gets '[partman:restored]' in its comment, so that the warm drop of the cold tier leaves it alone, and
+-- '[partman:pending]' until its rows are counted, so that retention does not exchange a partition into a table that a
+-- client is about to load. verify takes only a table with '[partman:pending]', so that a table of another origin is
+-- never dropped for a count that differs.
 CREATE PROCEDURE _restore_one(IN p_id INT UNSIGNED, IN p_partition VARCHAR(64), IN p_target VARCHAR(512),
                               IN p_schema VARCHAR(64), IN p_dry_run BOOL, IN p_replace BOOL, IN p_allow_live BOOL,
                               IN p_verify BOOL, OUT p_statement LONGTEXT, OUT p_rows BIGINT, OUT p_pending BOOL)
@@ -5064,12 +5150,24 @@ BEGIN
     IF NOT v_exists THEN
       CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' does not exist: nothing to verify'));
     END IF;
+    -- a count that differs drops the table: only one this procedure created for a load may get there
+    IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                      AND TABLE_COMMENT LIKE '%[partman:pending]%') THEN
+      CALL _fail(CONCAT('table ', v_archive, ' does not wait for a restore: nothing to verify'));
+    END IF;
   ELSEIF v_exists AND NOT p_replace THEN
     CALL _fail(CONCAT('table ', v_aschema, '.', v_archive, ' already exists: pass replace'));
   END IF;
 
   SET v_old = IF(CHAR_LENGTH(v_archive) <= 57, CONCAT(v_archive, '_mpmold'),
                  CONCAT(LEFT(v_archive, 48), '_', LEFT(SHA2(v_archive, 256), 8), '_mpmold'));
+  -- see _retention_apply: the rows of a marked table are in no export
+  IF v_exists AND NOT p_verify AND EXISTS (SELECT 1 FROM information_schema.TABLES
+                                            WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                                              AND TABLE_COMMENT LIKE '%[partman:unexported]%') THEN
+    CALL _fail('cannot replace a table marked [partman:unexported]: no export holds its rows, rename it first');
+  END IF;
   IF NOT p_verify AND NOT p_dry_run THEN
     IF v_old = v_archive OR EXISTS (SELECT 1 FROM information_schema.TABLES
                                      WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_old) THEN
@@ -5464,6 +5562,26 @@ BEGIN
                       WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive AND PARTITION_NAME IS NOT NULL) THEN
             CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' REMOVE PARTITIONING'),
                        p_dry_run, v_ok, v_msg);
+          END IF;
+        END IF;
+        -- An archive table of this name was exported before, and the partition came back since with other rows. The
+        -- warm drop would compare only a row count with that old manifest row, so the table is marked as not exported.
+        -- Before the EXCHANGE: without the mark nothing is exchanged. The old export stays, it may be the only copy.
+        IF v_ok AND NOT v_arows AND EXISTS (SELECT 1 FROM part_export
+                                             WHERE parent_schema = v_schema AND parent_table = v_table
+                                               AND partition_name = v_part AND status = 'verified'
+                                               AND archive_schema = v_aschema AND archive_table = v_archive) THEN
+          SET v_acomment = COALESCE(v_acomment, (SELECT TABLE_COMMENT FROM information_schema.TABLES
+                                                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table), '');
+          IF v_acomment NOT LIKE '%[partman:unexported]%' THEN
+            SET v_acomment = CONCAT(LEFT(v_acomment, 1900), ' [partman:unexported]');
+            CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' COMMENT = ', QUOTE(v_acomment)),
+                       p_dry_run, v_ok, v_msg);
+          END IF;
+          IF v_ok AND NOT p_dry_run THEN
+            CALL _log(p_id, 'retention', 'alert', NULL,
+                      CONCAT('partition ', v_part, ' was exported before and came back with other rows; ', v_afq,
+                             ' is marked [partman:unexported] and is neither exported nor dropped by partman'));
           END IF;
         END IF;
         -- archive holding rows and an empty partition: the run stopped after EXCHANGE, only the DROP is left
@@ -6149,6 +6267,7 @@ BEGIN
   DECLARE v_msg TEXT;
   DECLARE v_where TEXT;
   DECLARE v_collision TEXT;
+  DECLARE v_gone BIGINT;
   DECLARE v_gen VARCHAR(64);
   DECLARE v_locked, v_dlocked, v_started BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -6340,7 +6459,7 @@ BEGIN
     END IF;
 
     CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, NULL,
-                       v_rows, v_wm, v_collision);
+                       v_pre, v_rows, v_wm, v_collision, v_gone);
 
     IF v_dry THEN
       INSERT INTO partman_result (action, message)
@@ -6353,6 +6472,9 @@ BEGIN
       UPDATE part_config SET table_name = v_tn WHERE id = v_id;
       IF v_collision IS NOT NULL THEN
         CALL _fail(v_collision);
+      END IF;
+      IF v_gone > 0 THEN
+        CALL _fail(CONCAT('names are swapped, but ', LEFT(v_gone, 20), ' rows deleted from the old table are in the new one, see part_log'));
       END IF;
       -- the old table is frozen, the new one takes writes: compare up to the highest key of the old one
       CALL _convert_maxkey(v_ts, v_old, v_key, NULL, v_wm0);
@@ -6372,7 +6494,7 @@ BEGIN
   ELSE
     -- ---- rollback: swap back, copy rows written to the partitioned table, verify, config ----
     CALL _convert_swap(v_id, v_ts, v_tn, v_old, v_nn, v_old, v_margin, v_lwt, v_batch, v_dry, v_copyback, v_nn,
-                       v_rows, v_wm, v_collision);
+                       FALSE, v_rows, v_wm, v_collision, v_gone);
     IF v_dry THEN
       INSERT INTO partman_result (action, statement, message)
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_nn), ' WHERE id = ', v_id),
@@ -7862,6 +7984,11 @@ pdp: BEGIN
       -- the value goes unquoted into the batch predicate: only an integer may (the source column can be DECIMAL)
       IF v_ptype = 'id' AND v_icur NOT REGEXP '^-?[0-9]+$' THEN
         CALL _fail(CONCAT('batch_interval needs integer control values in the source, found: ', LEFT(v_icur, 30)));
+      END IF;
+      -- an integer past BIGINT would be cut by the CAST below, and its rows would stay in the source without a word
+      IF v_ptype = 'id' AND CAST(v_icur AS DECIMAL(65,0)) NOT BETWEEN CAST('-9223372036854775808' AS DECIMAL(65,0))
+                                                                  AND CAST('9223372036854775807' AS DECIMAL(65,0)) THEN
+        CALL _fail(CONCAT('batch_interval: control value past the signed BIGINT range, copy by rows: ', LEFT(v_icur, 20)));
       END IF;
       IF v_max_batches IS NOT NULL AND v_batches >= v_max_batches THEN
         LEAVE interval_batches;
