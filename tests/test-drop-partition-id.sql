@@ -1,6 +1,6 @@
 -- drop_partition_id: apply retention once to an id table (partitions entirely below MAX(id) - retention),
 -- with the given values or the configured ones (NULL), without changing part_config.
-CALL tap.plan(26);
+CALL tap.plan(27);
 SET @partman_quiet = 1;
 
 -- interval 1000, offset 1: p1 [NULL,1001) p1001 p2001 p3001 p4001 p5001 pmax
@@ -51,6 +51,8 @@ CALL tap.partition_count_is('t', 'e', 5, 'nothing dropped');
 
 -- the last partition before pmax stays, however far the data is
 INSERT INTO t.e (id) VALUES (1000000);
+CALL tap.throws_ok('CALL partman.drop_partition_id(''t.e'', ''5'', 0, NULL, 0)', '^partman: retention failed: MAX', 'MAX too far ahead is refused, as maintenance does');
+UPDATE partman.part_config SET max_partitions_per_run = 1000000 WHERE table_name = 'e';
 CALL partman.drop_partition_id('t.e', '5', 0, NULL, 0);
 CALL tap.partitions_are('t', 'e', 'p30,pmax', 'the newest partition is kept');
 

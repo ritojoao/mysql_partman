@@ -29,13 +29,16 @@ BEGIN
   DECLARE v_epoch VARCHAR(16);
   DECLARE v_retention VARCHAR(32);
   DECLARE v_keep, v_keepidx, v_haspmax TINYINT;
-  DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst BIGINT;
+  DECLARE v_rn, v_nparts, v_last, v_i_max, v_i_cut, v_inst, v_base BIGINT;
   DECLARE v_fq, v_afq, v_idx, v_msg TEXT;
   DECLARE v_sql, v_drop, v_dropq, v_cand, v_rest LONGTEXT;
   DECLARE v_srcsig TEXT;  -- column signature of the source table, built once before the archive loop
   DECLARE v_t_cut DATETIME;
   DECLARE v_sn BIGINT;
   DECLARE v_ok, v_failed, v_aexists, v_arows, v_prows, v_resume BOOL DEFAULT FALSE;
+  DECLARE v_keepix VARCHAR(64);
+  DECLARE v_try, v_retries, v_sleep INT UNSIGNED;
+  DECLARE v_errno INT;
 
   SELECT table_schema, table_name, partition_type, partition_method, epoch, has_pmax, sub_partitions
     INTO v_schema, v_table, v_ptype, v_pm, v_epoch, v_haspmax, v_sn
@@ -163,6 +166,7 @@ BEGIN
        WHERE TABLE_SCHEMA = v_aschema
          AND LOCATE(CONCAT(',', HEX(LOWER(CONVERT(TABLE_NAME USING utf8mb4))), ','), v_cand) > 0;
       SET v_srcsig = NULL;
+      SET v_base = COALESCE((SELECT MAX(id) FROM part_log), 0);
       IF EXISTS (SELECT 1 FROM _retention_arch) THEN
         SET v_srcsig = (SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ',')
                           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table);
@@ -212,7 +216,7 @@ BEGIN
           SET v_failed = TRUE;
           CALL _log(p_id, 'retention', 'error', NULL,
                     CONCAT('archive table ', v_afq, ' already exists and holds rows; partition ', v_part,
-                           ' not archived'));
+                           ' not archived; move or empty that table'));
           ITERATE archive;
         END IF;
 
@@ -235,26 +239,93 @@ BEGIN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' EXCHANGE PARTITION ', _qi(v_part),
                                                ' WITH TABLE ', v_afq), p_dry_run, v_ok, v_msg);
         END IF;
-        IF v_ok THEN
+        IF v_ok AND p_dry_run THEN
           CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part)),
                      p_dry_run, v_ok, v_msg);
+        ELSEIF v_ok THEN
+          -- Writers can fill the partition after the EXCHANGE, and DROP PARTITION would destroy those rows. So
+          -- it is read again before every attempt, which _exec cannot do: its retry loop, repeated here.
+          -- The locking read waits for an uncommitted insert. A short window before the DROP remains.
+          SET v_retries = LEAST(COALESCE((SELECT lock_retries FROM part_config WHERE id = p_id), 3), 100),
+              v_sleep = LEAST(COALESCE((SELECT lock_retry_sleep FROM part_config WHERE id = p_id), 2), 3600),
+              v_try = 0, v_sql = CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part));
+          attempt: LOOP
+            SET v_try = v_try + 1, v_errno = 0, v_msg = NULL, @partman_flag = 0;
+            BEGIN
+              -- a partition that cannot be read counts as not empty
+              DECLARE EXIT HANDLER FOR SQLEXCEPTION SET @partman_flag = 1;
+              -- no row: the condition must not reach the NOT FOUND handler of a caller's cursor
+              DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;
+              SET @partman_q = CONCAT('SELECT 1 INTO @partman_flag FROM ', v_fq, ' PARTITION (', _qi(v_part),
+                                      ') LIMIT 1 LOCK IN SHARE MODE');
+              PREPARE partman_q FROM @partman_q;
+              EXECUTE partman_q;
+              DEALLOCATE PREPARE partman_q;
+            END;
+            IF @partman_flag = 1 THEN
+              SET v_ok = FALSE;
+              CALL _log(p_id, 'retention', 'error', NULL,
+                        CONCAT('partition ', v_part, ' not dropped: rows written after EXCHANGE (or unreadable); ',
+                               'move them into ', v_afq));
+              LEAVE attempt;
+            END IF;
+            BEGIN
+              DECLARE EXIT HANDLER FOR SQLEXCEPTION
+                GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_msg = MESSAGE_TEXT;
+              SET @partman_ddl = v_sql;
+              PREPARE partman_ddl FROM @partman_ddl;
+              EXECUTE partman_ddl;
+            END;
+            BEGIN
+              DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+              DEALLOCATE PREPARE partman_ddl;
+              SET @partman_ddl = NULL;
+            END;
+            IF v_errno = 0 THEN
+              CALL _log(p_id, 'retention', 'ok', v_sql, NULL);
+              LEAVE attempt;
+            ELSEIF v_errno IN (1205, 1213) AND v_try <= v_retries THEN
+              CALL _log(p_id, 'retention', 'retry', v_sql,
+                        CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
+              DO SLEEP(v_sleep);
+            ELSE
+              SET v_ok = FALSE;
+              CALL _log(p_id, 'retention', 'error', v_sql,
+                        CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
+              LEAVE attempt;
+            END IF;
+          END LOOP;
         END IF;
         IF NOT v_ok THEN
           -- one bad archive table does not block the later partitions, as the ITERATE above for a table with
           -- rows; a partition is dropped only after its own EXCHANGE, and dropping a later RANGE partition
           -- leaves the bounds of the earlier ones as they are
           SET v_failed = TRUE;
+          -- except a lock that outlasted its retries: each later partition would wait as long again, with the
+          -- application queries queued behind it. They are left for the next run.
+          IF (SELECT message FROM part_log WHERE id > v_base AND config_id = p_id AND action = 'retention'
+                 AND status = 'error' ORDER BY id DESC LIMIT 1) LIKE '%, errno 1205:%' THEN
+            LEAVE archive;
+          END IF;
           ITERATE archive;
         END IF;
 
-        -- retention_keep_index = 0: secondary indexes of the archive go, the primary key stays
+        -- retention_keep_index = 0: secondary indexes of the archive go, the primary key stays; so does one index
+        -- that starts with the AUTO_INCREMENT column when the primary key does not (error 1075 otherwise)
         IF NOT v_keepidx AND (NOT v_arows OR v_resume) THEN
+          SET v_keepix = (SELECT s.INDEX_NAME FROM information_schema.STATISTICS AS s
+                           WHERE s.TABLE_SCHEMA = IF(v_aexists, v_aschema, v_schema)
+                             AND s.TABLE_NAME = IF(v_aexists, v_archive, v_table) AND s.SEQ_IN_INDEX = 1
+                             AND s.COLUMN_NAME = (SELECT c.COLUMN_NAME FROM information_schema.COLUMNS AS c
+                                                   WHERE c.TABLE_SCHEMA = v_schema AND c.TABLE_NAME = v_table
+                                                     AND c.EXTRA LIKE '%auto_increment%')
+                           ORDER BY s.INDEX_NAME <> 'PRIMARY', s.INDEX_NAME LIMIT 1);
           SET v_idx = (SELECT GROUP_CONCAT(DISTINCT CONCAT('DROP INDEX ', _qi(INDEX_NAME))
                                            ORDER BY INDEX_NAME SEPARATOR ', ')
                          FROM information_schema.STATISTICS
                         WHERE TABLE_SCHEMA = IF(v_aexists, v_aschema, v_schema)
                           AND TABLE_NAME = IF(v_aexists, v_archive, v_table)
-                          AND INDEX_NAME <> 'PRIMARY');
+                          AND INDEX_NAME NOT IN ('PRIMARY', COALESCE(v_keepix, 'PRIMARY')));
           IF v_idx IS NOT NULL THEN
             CALL _exec(p_id, 'retention', CONCAT('ALTER TABLE ', v_afq, ' ', v_idx), p_dry_run, v_ok, v_msg);
             IF NOT v_ok THEN
