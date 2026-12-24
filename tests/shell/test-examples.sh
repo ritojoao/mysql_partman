@@ -6,7 +6,7 @@ source "$(dirname "$0")/../lib.sh"
 
 EXAMPLES=("$MPM_TESTS_DIR"/../examples/[0-9]*.sql)
 tap_plan $(( ${#EXAMPLES[@]} + 3 ))
-eq "five example scripts" "${#EXAMPLES[@]}" "5"
+eq "six example scripts" "${#EXAMPLES[@]}" "6"
 for f in "${EXAMPLES[@]}"; do
   # No --force: the client stops at the first failing statement.
   if out=$(mysql_client --batch < "$f" 2>&1); then pass "$(basename "$f")"; else fail "$(basename "$f")" "$(tail -n 3 <<< "$out")"; fi

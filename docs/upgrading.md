@@ -7,7 +7,7 @@ scripts in order, reinstall the routines from the dist file.
 ## Getting the files
 
 Each GitHub release attaches `mysql_partman-X.Y.Z.tar.gz`, which holds the dist file, `updates/`, `bin/` (this upgrade
-script included), `README.md`, `CHANGELOG.md` and `docs/`, plus the dist file on its own and `SHA256SUMS`. Check the
+script included), `README.md`, `CHANGELOG.md`, `LICENSE`, `NOTICE` and `docs/`, plus the dist file on its own and `SHA256SUMS`. Check the
 download before you use it, in the directory that holds the files:
 
 ```bash
@@ -25,7 +25,9 @@ bin/upgrade.sh -- -h db.example.com -u admin -p
 ```
 
 Everything after `--` goes to the `mysql` client, so it carries your host, user and password prompt. The script
-never takes a password itself. Set `MPM_CLIENT` to use another client binary (default `mysql`).
+never takes a password itself. The script uses `$MPM_CLIENT`, else `$MYSQL`,
+else `mysql`. Without `--dist`, the target version comes from the `VERSION` file. When a run fails partway, run it
+again: update steps that are already applied are skipped.
 
 ```bash
 bin/upgrade.sh --dry-run -- -h db.example.com -u admin -p    # list the files, apply nothing

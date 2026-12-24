@@ -79,7 +79,11 @@ BEGIN
                       WHERE TABLE_SCHEMA = v_ss AND TABLE_NAME = v_st AND COLUMN_NAME = v_name) THEN
         CALL _fail(CONCAT('checksum column not found: ', v_name));
       END IF;
-      SET v_expr = CONCAT(v_expr, IF(v_i = 0, '', ','), 'IFNULL(CAST(', _qi(v_name), ' AS CHAR), ''<null>'')');
+      SET v_expr = CONCAT(v_expr, IF(v_i = 0, '', ','), 'IFNULL(',
+        (SELECT IF(DATA_TYPE IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'),
+                   CONCAT('HEX(', _qi(v_name), ')'), CONCAT('CAST(', _qi(v_name), ' AS CHAR)'))
+           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = v_ss AND TABLE_NAME = v_st AND COLUMN_NAME = v_name),
+        ', ''<null>'')');
       SET v_i = v_i + 1;
     END WHILE;
   END IF;

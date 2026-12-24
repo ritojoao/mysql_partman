@@ -450,8 +450,9 @@ mysql -u root -p < bin/create_definer.sql
 # 3. build the install file with that definer and install it as that account
 ./build.sh --definer 'partman_owner@localhost'
 mysql -u partman_owner -p < dist/mysql_partman--<version>.sql
-# 4. applications and people only need EXECUTE
-mysql -u root -p -e "GRANT EXECUTE ON partman.* TO 'app'@'%'"
+# 4. EXECUTE on partman is administrator access; applications get the views only
+mysql -u root -p -e "GRANT EXECUTE ON partman.* TO 'dba'@'%'"
+mysql -u root -p -e "GRANT SELECT ON partman.status TO 'app'@'%'; GRANT SELECT ON partman.partitions TO 'app'@'%'"
 ```
 
 When the file grants on `*.*` you may prefer one grant per schema: the file ends with a commented variant.

@@ -7,7 +7,7 @@ MariaDB 10.11 and 11.4 are supported and tested in CI with the same test suite a
 Measured by CI (GitHub Actions, images `mariadb:10.11` and `mariadb:11.4`):
 
 - the install file installs without changes;
-- every test file runs (248 files: 200 in `tests/*.sql` and 48 in `tests/shell/*.sh`) and 0 assertions fail. The same
+- every test file runs (293 files: 223 in `tests/*.sql` and 70 in `tests/shell/*.sh`) and 0 assertions fail. The same
   files run on MySQL 8.0.39, 8.4 and latest. Some assertions are skipped on MariaDB and still count as passing (see
   "What the suite skips on MariaDB").
 
@@ -83,6 +83,8 @@ Other behavior that differs, each handled in the code or the tests:
   when that column exists.
 - `information_schema_stats_expiry` exists on MySQL 8 only. `_bounds` sets it to 0 and restores it on MySQL and
   leaves it alone on MariaDB.
+- `UNIX_TIMESTAMP` ends at 2038-01-19 on MariaDB before 11.5 and in 2106 from 11.5. A `TIMESTAMP` or
+  `range_unix_timestamp` bound past the limit is refused.
 - MariaDB reports integer display widths (`int(11)`); the epoch message strips the width on MariaDB.
 - `JSON_OBJECT` keeps insertion order on MariaDB; `dump_partitioned_table_definition` writes the keys in the order
   MySQL stores them, so both servers print the same text.

@@ -28,7 +28,7 @@ CALL tap.set_now('2026-11-17 12:00:00');
 CALL partman.run_maintenance();
 CALL tap.log_count_is('t.events', 'retention', 'error', 1, 'one retention error');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE status = ''error''
-                    AND message LIKE ''archive table `t`.`events_p20261112` already exists and holds rows; partition p20261112 not archived''',
+                    AND message LIKE ''archive table `t`.`events_p20261112` already exists and holds rows; partition p20261112 not archived; rename that table''',
                   '1', 'the error names the table and the partition');
 CALL tap.has_partition('t', 'events', 'p20261112', 'that partition is kept');
 CALL tap.partition_rows_is('t', 'events', 'p20261112', 1, 'with its row');

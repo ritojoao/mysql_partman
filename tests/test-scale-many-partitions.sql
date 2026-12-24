@@ -118,7 +118,7 @@ UPDATE partman.part_config SET max_partitions_per_run = 20000 WHERE table_name =
 CALL tap.set_now('2026-12-21 01:30:00');
 CALL partman.run_maintenance();
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE action = ''premake'' AND status = ''alert''
-                      AND message = ''would exceed 8192 partitions (1001 + 7500); nothing created''', '1', 'alert with the exact counts');
+                      AND message = ''would exceed 8192 partitions (1001 + 7500); nothing created: set retention or drop old partitions''', '1', 'alert with the exact counts');
 CALL tap.partition_count_is('t', 'ev', 1001, 'nothing created');
 CALL tap.log_count_is('t.ev', 'premake', 'ok', 0, 'no new premake statement (the old row is past log_retention_days at this clock and was purged)');
 CALL tap.log_count_is(NULL, NULL, 'error', 0, 'still no error rows');

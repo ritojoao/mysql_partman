@@ -1,7 +1,7 @@
 -- convert_cutover verifies with convert_verify strict. Before the swap (pre_verify, default on) a copy that differs from the
 -- source below the watermark stops the call with every name, the counter and part_config as they were. With pre_verify
--- off the same difference is found after the swap: the call raises, the names stay swapped, part_config still names the
--- new table, and the rollback call restores everything. convert_verify with strict off only returns the difference, and
+-- off the same difference is found after the swap: the call raises, the names stay swapped, part_config names the live
+-- table, and the rollback call restores everything. convert_verify with strict off only returns the difference, and
 -- with where compares the part up to D-1.
 -- Plan: 22 assertions.
 CALL tap.plan(22);
@@ -47,7 +47,7 @@ DO RELEASE_LOCK('partman.maintenance');
 -- 2. pre_verify off: the difference is found after the swap
 CALL tap.throws_ok('CALL partman.convert_cutover(''t.ev'', ''t.ev_new'', ''{"pre_verify": false}'')', '^partman: verification failed after the swap', 'pre_verify off: found after the swap');
 CALL tap.query_is('SELECT COUNT(*) FROM t.ev_old', '6', 'ev_old holds the original rows (the names are swapped)');
-CALL tap.query_is('SELECT table_name FROM partman.part_config', 'ev_new', 'part_config still names ev_new');
+CALL tap.query_is('SELECT table_name FROM partman.part_config', 'ev', 'part_config follows the swap, the live table stays managed');
 
 -- the rollback restores the names; the changed value is the copy's, so the repair is to refill it
 CALL tap.lives_ok('CALL partman.convert_cutover(''t.ev'', ''t.ev_new'', ''{"rollback": true, "copy_back": false}'')', 'rollback after a failed cutover');

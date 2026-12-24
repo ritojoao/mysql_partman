@@ -48,6 +48,11 @@ From the code:
   `CREATE`, `ALTER`, `DROP`, `INSERT` on archive schemas, `EVENT` on `partman`, and for the long-transaction
   check `SELECT` on `performance_schema` plus `PROCESS`. See [architecture.md](architecture.md#privileges).
 
+With `sql_require_primary_key = ON`, the manual drops (`drop_partition_time`, `drop_partition_id`,
+`drop_partition`) work. Other routines still create result temporary tables without a primary key, among them
+`show_partitions`, `show_partition_info`, `show_partition_name`, `check_default`, `check_unique`,
+`partition_data_proc`, `undo_partition_proc` and `export_partition`.
+
 ## Installing without SUPER
 
 The install file has no `DEFINER` clause. Every routine, view and the event therefore gets the account that
@@ -90,7 +95,7 @@ GRANT CREATE, ALTER, DROP, INDEX, SELECT, INSERT, UPDATE, DELETE, CREATE ROUTINE
    ON partman.* TO 'partman'@'%';
 
 -- the managed schemas (repeat per schema; add the archive schema when retention_schema is used)
-GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON app.* TO 'partman'@'%';
+GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON app.* TO 'partman'@'%';
 
 -- the long-transaction check (optional; without them it is silent and the table is maintained)
 GRANT PROCESS ON *.* TO 'partman'@'%';

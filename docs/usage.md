@@ -34,7 +34,7 @@ The routines run as their definer (the user that installed them), so that user
 needs `ALTER`, `CREATE`, `DROP` and `SELECT` on the managed tables.
 To keep root out of it, `bin/create_definer.sql` creates a least-privilege owner account
 (no `SUPER`, `FILE` or `GRANT OPTION`) and `./build.sh --definer 'partman_owner@localhost'`
-builds the install file for it; callers then need only `EXECUTE ON partman.*`.
+builds the install file for it; `EXECUTE ON partman.*` is for administrator accounts only.
 See [Scripts in the reference](mysql_partman.md#scripts).
 
 ## Usage
@@ -195,7 +195,7 @@ and the run moves on to the next.
 `run_maintenance()` returns at once on a `read_only` or `super_read_only` server (setting
 `skip_read_only`), skips a table while a transaction older than `long_trx_threshold`
 seconds holds a metadata lock on it (it needs `performance_schema`), and at the end purges
-`part_log` rows older than `log_retention_days` (purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them); not in a dry run, and not for `run_maintenance_table`).
+`part_log` rows older than `log_retention_days` (purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them); not in a dry run, and not for `run_maintenance_table` of one table; with `p_table` NULL it purges like `run_maintenance()`).
 
 The installed event calls `run_maintenance()` every hour. It needs `event_scheduler = ON`,
 which is the default since MySQL 8.0 but not on RDS and Aurora, where it is set in the
@@ -353,8 +353,10 @@ whatever limit options they were given, and wait while it is on. `bin/throttle_o
 ```
 
 The credentials are in `/etc/partman/throttle.cnf` (`[client]`, `password=...`, mode 600), not in the crontab or on the
-command line. The script reads `SHOW REPLICA STATUS` on each replica (`SHOW SLAVE STATUS` on MariaDB before 10.5.1 and old
-MySQL). It sets the flag when the worst lag is over `--max-lag` (30 here), or when any replica's SQL thread is stopped, its
+command line. The script reads `SHOW ALL SLAVES STATUS` on each replica (MariaDB), else `SHOW REPLICA STATUS`, else
+`SHOW SLAVE STATUS`. Each client call is limited by `--query-timeout` (default 20 s, needs `timeout` or `gtimeout`).
+The options also take the form `--option=value`. The account needs `REPLICATION CLIENT` (MySQL) or `REPLICA MONITOR`
+(MariaDB) on the replicas. It sets the flag when the worst lag is over `--max-lag` (30 here), or when any replica's SQL thread is stopped, its
 lag is NULL or not a whole number, it is not a replica (empty status) or it cannot be read (the client's error goes to
 stderr); with several replication channels on one replica the largest lag counts and a stopped or NULL channel counts as
 lagging. Otherwise it clears the flag. The watcher owns only a flag whose reason starts with the tag

@@ -208,14 +208,23 @@ Causes, from the documented messages:
 - Only partitions whose upper bound is at or below `NOW() - retention` (time) or `MAX(control) - retention` (id)
   go. The last partition before `pmax` is never removed, and an empty id table expires nothing.
 - `error`: `archive table <table> already exists and holds rows; partition <name> not archived`.
+- `error`: `archive table <table> waits for a restore; partition <name> not archived`.
+- `error`: `partition <name> not dropped: rows written after EXCHANGE (or unreadable); move them into <archive>`.
+- A manual `drop_partition_time`, `drop_partition_id` or `drop_partition` call raises `retention failed: ...`:
+  `MAX(<column>) is over max_partitions_per_run partitions ahead; check for bad rows` (id table with a bad row),
+  `session <n> holds a metadata lock on the table in a long transaction`, `INSTANT columns block EXCHANGE`, or the
+  first `error` of the call.
 - `error`: `retention_keep_table = 1 cannot work with subpartitions (EXCHANGE is refused); set it to 0`.
 - `alert`: `retention_keep_table = 1 needs EXCHANGE PARTITION, which MySQL refuses on a table with columns added
   or dropped with ALGORITHM=INSTANT ...`.
 - `alert`: `skipped: MAX(<column>) = <value> is more than max_partitions_per_run (<n>) partitions ahead ...` on an
   id table with a bad row.
-- `error` from `_exec` with errno 1205: a lock wait that outlasted the retries (see the previous entry).
+- `error` from `_exec` with errno 1205: a lock wait that outlasted the retries (see the previous entry). In archive
+  mode the later partitions are left for the next run.
 
-**Fix.** Match the message: empty or move the archive table that holds rows; set `retention_keep_table = 0` on a
+**Fix.** Match the message: rename a non-empty archive table that holds rows;
+finish a pending restore with `verify`, or drop that table; stop writes to expired ranges and move the late rows into
+the archive table; end the long transaction; set `retention_keep_table = 0` on a
 subpartitioned table; rebuild the table (`ALTER TABLE ... ENGINE=InnoDB`) or set `retention_keep_table = 0` for the
 instant-columns alert; fix or delete the bad row for the id-table alert. Retention runs again on the next run.
 
@@ -241,7 +250,8 @@ run first and a real run in a quiet period. A partition is left as it is, with a
 - it needs more pieces than `max_partitions_per_run`;
 - the pieces would take the table past 8192 partitions;
 - it holds more than `pmax_repair_max_rows` rows;
-- a piece would take the name of another partition.
+- a piece would take the name of another partition;
+- a transaction older than `long_trx_threshold` seconds holds a metadata lock on the table (real runs).
 
 Fix the cause named in the message (see [log_and_errors.md](log_and_errors.md#alerts-and-what-to-do)) and run it
 again. Do not run `partition_gap_fill` on a partition you merged on purpose to stay under 8192: it would split it
@@ -298,7 +308,7 @@ table with `has_pmax = 0` has a `MAXVALUE` partition).
 
 **Fix.** Look up the message in [log_and_errors.md](log_and_errors.md#part_log-actions-and-statuses) and fix its
 cause. Then run `CALL partman.run_maintenance_table('app.events', NULL, 0);` for the table. A successful run sets
-`maintenance_last_run` again. Rows older than `log_retention_days` (90 by default) are purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them), not in a dry run and not for `run_maintenance_table`.
+`maintenance_last_run` again. Rows older than `log_retention_days` (90 by default) are purged by `run_maintenance()`, `run_maintenance_proc()` and `run_maintenance_schema()` (and the events that call them), not in a dry run and not for `run_maintenance_table` of one table (with `p_table` NULL it purges like `run_maintenance()`).
 
 See [cookbook.md](cookbook.md#9-read-part_log-for-failures) and [monitoring.md](monitoring.md#queries).
 
@@ -333,13 +343,28 @@ SHOW CREATE TABLE app.events;
 | `run_maintenance` (premake `REORGANIZE`, retention `EXCHANGE`) | Each partition `ALTER` is done or rolled back as a whole; steps finished before the crash stay. No row lost. An empty archive table `<table>_<partition>` may exist next to a table that still holds the partition (the crash came after `CREATE TABLE ... LIKE`, before the `EXCHANGE`). | Run `CALL partman.run_maintenance();` again. An empty archive table of the same shape is reused; a non-empty one is refused (see "Retention did not drop anything"). The second run changes nothing. |
 | `partition_data_proc` (copy of a source table, or drain of `pmax`) | Only whole batches landed (one transaction each). `partition_data_in_progress` is 1 and the position is kept. Nothing is locked. | Call it again with the same arguments: it resumes. Do not drop the target to start over. |
 | `convert_cutover`, crash before the `RENAME` (for example while it waits for a metadata lock) | Nothing changed: both tables keep their names and rows, `part_config` still names `<t>_new`, no `<t>_old`. | Run the same call again. |
-| `convert_cutover`, crash after the `RENAME` (during the tail copy) | The swap is whole (the `RENAME` is one atomic statement): `<t>` is the partitioned table, `<t>_old` the plain one with every row. `part_config` still names `<t>_new` and there is no `done` row for `convert_cutover` in `part_log`. The partitioned table holds part of the tail. | `CALL partman.convert_cutover('app.events', 'app.events_new', '{"rollback": true}');` swaps back with every row. Then call `convert_cutover` again. |
+| `convert_cutover`, crash after the `RENAME` (during the tail copy) | The swap is whole (the `RENAME` is one atomic statement): `<t>` is the partitioned table, `<t>_old` the plain one with every row. `part_config` names `<t>` (*Unreleased.* Up to 1.2.0 it still names `<t>_new`) and there is no `done` row for `convert_cutover` in `part_log`; the same call again is refused. Do not drop `<t>_old`. The partitioned table holds part of the tail. | `CALL partman.convert_cutover('app.events', 'app.events_new', '{"rollback": true}');` swaps back with every row. Then finish the copy and call `convert_cutover` again, as in "After the rollback of a crashed cutover" below. |
 | `export_partition` to `file:///` | A partial file is left, and the manifest row is `exported`, never `verified`. A call without `overwrite` is refused (a manifest row exists). With `overwrite` the server refuses to write over the partial file (`INTO OUTFILE` never replaces a file): the row becomes `failed`, `error` says the file exists. | Remove the partial file on the server host, then call `export_partition` with `{"overwrite": true}`; the row ends `verified` with the row count. Check `rows_exported` against the table. |
-| `restore_partition` (MariaDB: the load runs inside the call) | The `LOAD DATA` is one transaction and is rolled back: the archive table exists and is empty, or does not exist. No `ok` row of action `restore` in `part_log`. The export manifest is untouched. | Call it again with `{"replace": true}` (without it an existing table is refused). The call counts the rows against the manifest before it logs `ok`. |
+| `restore_partition` (MariaDB: the load runs inside the call) | The `LOAD DATA` is one transaction and is rolled back: the archive table exists and is empty, or does not exist. No `ok` row of action `restore` in `part_log`. The export manifest is untouched. | Call it again with `{"replace": true}` (without it an existing table is refused). The call counts the rows against the manifest before it logs `ok`. If `<name>_mpmold` exists, the call is refused: check which table holds the data, then call with `{"verify": true}`, or drop one table and rename the other by hand. |
 
 On MySQL `restore_partition` does not load inside the call (error 1295), so that crash point does not exist there;
 the client runs the `LOAD DATA`. That case is not covered by a crash test; if the server dies during that load, use
-`replace` and let the call verify the row count.
+`replace` and let the call verify the row count. While `<name>_mpmold` exists, only a `verify` call is accepted.
+
+**After the rollback of a crashed cutover.** If the application wrote to `<t>` after the restart, the rollback can
+stop with `partman: rollback done but the tables differ`. The names are already swapped back: `<t>` is the plain
+table, and `part_config` names `<t>_new`. The rows the application inserted were copied back to `<t>`.
+Updates and deletes made on the partitioned table are not copied back: deleted rows are still in `<t>`, and the
+difference is reported. Compare those rows before you continue. `<t>_new` lacks the rows the tail had not copied yet. Do not call
+`convert_cutover` at once: its check before the swap refuses. Copy the missing rows, compare, then call it:
+
+```sql
+CALL partman.partition_data_proc('app.events_new', 'app.events', NULL);
+-- while the application writes, compare only the rows below an id already copied:
+-- CALL partman.convert_verify('app.events', 'app.events_new', '{"where": "id < 1000000"}');
+CALL partman.convert_verify('app.events', 'app.events_new', NULL);
+CALL partman.convert_cutover('app.events', 'app.events_new', NULL);
+```
 
 If a table is in a state this page does not list, do not run `run_maintenance` on it until you know whether the rows
 are in the table, in an archive table or in `<t>_old`; count them in each place first.

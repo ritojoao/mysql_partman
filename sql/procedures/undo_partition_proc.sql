@@ -3,8 +3,9 @@ DROP PROCEDURE IF EXISTS undo_partition_proc;
 DELIMITER $$
 
 -- Take the partitioning off a managed table in batches: move the rows into an unpartitioned table with the same
--- columns, one transaction per batch, oldest partition first, and drop each partition once it is empty. At the
--- end the (empty) table gets REMOVE PARTITIONING, a metadata change, and the part_config row is deleted.
+-- columns, one transaction per batch, oldest partition first. At the end the (empty) table gets REMOVE
+-- PARTITIONING and the part_config row is deleted. No partition is dropped on the way (DROP PARTITION would
+-- silently delete a row that arrives late), so the space of the table is freed only at the end.
 --   p_table         the managed table (schema.table)
 --   p_target_table  the unpartitioned destination, same columns; the table needs a primary key. NULL is for a
 --                   table without rows: REMOVE PARTITIONING at once, nothing to move.
@@ -22,7 +23,9 @@ DELIMITER $$
 --                   dry_run (false: true = return the plan in partman_result, move nothing, mark nothing, log one dry_run row)
 -- undo_in_progress stays 1 until the run finishes, also after an error or a stop by batches: run it again to
 -- resume. Scheduled maintenance skips the table meanwhile. Stop the writers first: rows that arrive after a
--- partition was emptied are found by the final check, which then stops with an error and keeps the table.
+-- partition was emptied are found by the checks before and after REMOVE PARTITIONING, which then stop with an
+-- error and keep the rows and the part_config row. A run that resumes after REMOVE PARTITIONING (that check, or
+-- an interruption) moves what is left in the unpartitioned table and finishes (keep_partitions must be false).
 CREATE PROCEDURE undo_partition_proc(IN p_table VARCHAR(261), IN p_target_table VARCHAR(261), IN p_options JSON)
 undo_main: BEGIN
   DECLARE v_id INT UNSIGNED;
@@ -42,7 +45,7 @@ undo_main: BEGIN
   DECLARE v_ig_i INT;
   DECLARE v_in_txn, v_started, v_stop, v_ok BOOL DEFAULT FALSE;
   DECLARE v_errno INT;
-  DECLARE v_dry BOOL DEFAULT FALSE;
+  DECLARE v_dry, v_gone BOOL DEFAULT FALSE;
   DECLARE v_est BIGINT;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -51,7 +54,7 @@ undo_main: BEGIN
       SET v_errmsg = CONCAT('errno ', v_errno, ': ', v_errmsg);
     END IF;
     IF v_in_txn THEN
-      ROLLBACK;
+      ROLLBACK AND NO CHAIN NO RELEASE;
     END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF v_lock IS NOT NULL THEN
@@ -114,18 +117,22 @@ undo_main: BEGIN
   IF v_pd THEN
     CALL _fail('partition_data_proc has not finished on this table');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM information_schema.PARTITIONS
-                  WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL) THEN
-    CALL _fail(CONCAT('table is not partitioned: ', p_table));
-  END IF;
-
   IF NOT v_dry AND NOT COALESCE(GET_LOCK(v_lock, 0), 0) THEN
     CALL _fail('another partition_data_proc or undo_partition_proc is running for this table');
   END IF;
-  -- read the flags again under the lock: another run may have changed them since the first read
+  -- read the flags again under the lock: another run may have changed them, or finished, since the first read
+  IF NOT EXISTS (SELECT 1 FROM part_config WHERE id = v_id) THEN
+    CALL _fail(CONCAT('not managed: ', p_table));
+  END IF;
   SELECT partition_data_in_progress, undo_in_progress INTO v_pd, v_undo FROM part_config WHERE id = v_id;
   IF v_pd THEN
     CALL _fail('partition_data_proc has not finished on this table');
+  END IF;
+  -- an unfinished undo may be past its REMOVE PARTITIONING: it resumes on the unpartitioned table
+  SET v_gone = NOT EXISTS (SELECT 1 FROM information_schema.PARTITIONS
+                            WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL);
+  IF v_gone AND (NOT v_undo OR v_keep) THEN
+    CALL _fail(CONCAT('table is not partitioned: ', p_table));
   END IF;
 
   SET @partman_rows = NULL;
@@ -165,11 +172,11 @@ undo_main: BEGIN
   IF v_dry THEN
     -- the plan only: no row moves, no partition goes, no flag is set
     SET v_est = COALESCE((SELECT SUM(TABLE_ROWS) FROM information_schema.PARTITIONS
-                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table
-                             AND PARTITION_NAME IS NOT NULL AND (SUBPARTITION_NAME IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)), 0);
+                           WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table), 0);
     SET v_msg = IF(v_empty, 'the table is empty, nothing to move',
                    CONCAT(IF(v_undo, 'an unfinished run would resume; ', ''), 'move about ', v_est, ' rows into ', v_tgt_schema, '.', v_tgt_table,
-                          ', ', v_size, ' rows per batch, about ', CEILING(v_est / v_size), ' batches, oldest partition first'));
+                          ', ', v_size, ' rows per batch, about ', CEILING(v_est / v_size), ' batches',
+                          IF(v_gone, '', ', oldest partition first')));
     DROP TEMPORARY TABLE IF EXISTS partman_result;
     CREATE TEMPORARY TABLE partman_result (
       action    VARCHAR(32) NOT NULL,
@@ -179,18 +186,10 @@ undo_main: BEGIN
     INSERT INTO partman_result VALUES ('undo', NULL, v_msg);
     IF NOT v_empty THEN
       INSERT INTO partman_result VALUES ('undo',
-        CONCAT('INSERT INTO ', v_tgt_fq, ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_fq, ' PARTITION (<partition>) WHERE <batch> ORDER BY ', v_pk),
+        CONCAT('INSERT INTO ', v_tgt_fq, ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_fq, IF(v_gone, '', ' PARTITION (<partition>)'), ' WHERE <batch> ORDER BY ', v_pk),
         'one statement per batch, each followed by the delete of the same rows');
     END IF;
-    IF NOT v_keep THEN
-      INSERT INTO partman_result
-      SELECT 'undo', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(PARTITION_NAME)), 'when the partition is empty'
-        FROM information_schema.PARTITIONS
-       WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-         AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)
-       ORDER BY PARTITION_ORDINAL_POSITION;
-    END IF;
-    IF NOT v_keep THEN
+    IF NOT v_keep AND NOT v_gone THEN
       INSERT INTO partman_result VALUES ('undo', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), 'at the end, when the table is empty');
     END IF;
     CALL _log(v_id, 'undo', 'dry_run', NULL, v_msg);
@@ -215,10 +214,10 @@ undo_main: BEGIN
       SET v_part = (SELECT PARTITION_NAME FROM information_schema.PARTITIONS
                      WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_ORDINAL_POSITION = v_ord
                        AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1));
-      IF v_part IS NULL THEN
+      IF v_part IS NULL AND NOT (v_gone AND v_ord = 1) THEN
         LEAVE parts;
       END IF;
-      SET v_from = CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')');
+      SET v_from = IF(v_gone, v_fq, CONCAT(v_fq, ' PARTITION (', _qi(v_part), ')'));
       moves: LOOP
         CALL _batch_range(v_from, v_pk, v_pkd, v_arr, v_isnum, 'ASC', NULL, v_size, NULL, v_where, v_upper, v_cmax);
         IF v_upper IS NULL THEN
@@ -236,26 +235,16 @@ undo_main: BEGIN
         SET v_in_txn = TRUE;
         START TRANSACTION;
         CALL _batch_copy(v_from, v_tgt_fq, v_cols, v_pk, v_where, TRUE, v_rows);
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         SET v_total = v_total + v_rows, v_batches = v_batches + 1;
         CALL _log(v_id, 'undo', 'ok', NULL,
-                  CONCAT('batch ', v_batches, ': ', v_rows, ' rows from ', v_part, ', ', v_total, ' in total'));
+                  CONCAT('batch ', v_batches, ': ', v_rows, ' rows from ', COALESCE(v_part, 'the table'), ', ', v_total, ' in total'));
         IF v_sleep > 0 THEN
           DO SLEEP(v_sleep);
         END IF;
       END LOOP moves;
-      -- the partition is empty: drop it, except the last one (a table cannot have none) or when kept
-      IF NOT v_keep AND (SELECT COUNT(*) FROM information_schema.PARTITIONS
-                          WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND PARTITION_NAME IS NOT NULL
-                            AND (SUBPARTITION_ORDINAL_POSITION IS NULL OR SUBPARTITION_ORDINAL_POSITION = 1)) > 1 THEN
-        CALL _exec(v_id, 'undo', CONCAT('ALTER TABLE ', v_fq, ' DROP PARTITION ', _qi(v_part)), FALSE, v_ok, v_msg);
-        IF NOT v_ok THEN
-          CALL _fail(v_msg);
-        END IF;
-      ELSE
-        SET v_ord = v_ord + 1;
-      END IF;
+      SET v_ord = v_ord + 1;
     END LOOP parts;
   END IF;
 
@@ -272,10 +261,17 @@ undo_main: BEGIN
     IF NOT @partman_rows THEN
       CALL _fail('rows arrived while moving; stop the writers and run again');
     END IF;
-    IF NOT v_keep THEN
+    IF NOT v_keep AND NOT v_gone THEN
       CALL _exec(v_id, 'undo', CONCAT('ALTER TABLE ', v_fq, ' REMOVE PARTITIONING'), FALSE, v_ok, v_msg);
       IF NOT v_ok THEN
         CALL _fail(v_msg);
+      END IF;
+      -- the ALTER waited for the open writers and kept their rows: look again before the table is unmanaged
+      PREPARE partman_q FROM @partman_q;
+      EXECUTE partman_q;
+      DEALLOCATE PREPARE partman_q;
+      IF NOT @partman_rows THEN
+        CALL _fail('rows arrived while moving; stop the writers and run again');
       END IF;
     END IF;
     CALL _log(v_id, 'undo', 'ok', NULL,

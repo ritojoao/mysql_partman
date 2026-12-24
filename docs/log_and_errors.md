@@ -84,7 +84,10 @@ Other messages by action:
 |---|---|---|---|
 | any via `_exec` | `retry`, `error` | `attempt <n>, errno <e>: <server message>` | which attempt, and the error the server gave |
 | `retention` | `error` | `retention_keep_table = 1 cannot work with subpartitions (EXCHANGE is refused); set it to 0` | archive mode on a subpartitioned table |
-| `retention` | `error` | `archive table <table> already exists and holds rows; partition <name> not archived` | the archive table is not empty |
+| `retention` | `error` | `archive table <table> already exists and holds rows; partition <name> not archived; rename that table` | the archive table and the partition both have rows |
+| `retention` | `error` | `archive table <table> waits for a restore; partition <name> not archived; finish the restore with verify, or drop that table` | the archive table has the `[partman:pending]` mark of `restore_partition` |
+| `retention` | `alert` | `partition <name> was exported before and came back with other rows; <table> is marked [partman:unexported] and is neither exported nor dropped by partman` | a verified export of this partition exists, its archive table was dropped, and the partition was created again. See `docs/tiered_storage.md` |
+| `retention` | `error` | `partition <name> not dropped: rows written after EXCHANGE (or unreadable); move them into <archive>` | rows arrived in the partition after the exchange, or the check could not read it. The partition is kept. Stop writes to expired ranges |
 | `partition_data`, `undo` | `error` | `errno <n>: <server message>` of the failed batch | the batch was rolled back; the caller gets `partman: batch failed, rolled back: ` plus the same text cut at 128 characters, the full text is in the `message` column of this row. A `partman: ` error is logged as it is |
 | `partition_data` | `ok` | `started: copy from <source>[ in descending key order][, one partition interval per batch][, deleting from the source]`, `started: drain pmax[ through <stage table>]`, `resumed after <n> rows`, `batch <n>: <rows> rows, <total> in total, up to key <key>`, `batch <n>: <rows> rows, <total> in total, interval <partition>` (option `batch_interval`), `batch <n>: <rows> rows staged, ...`, `batch <n>: <rows> rows copied back, ...`, `phase out done: <n> rows staged in <stage table>; copying them back`, `slice <n>: partitions created up to <value>`, `done: <n> rows`, `done: pmax is empty[, <n> rows moved through <stage table>]`, `stopped after <n> batches (option batches); run again to resume` | progress, start, resume and end of a run. Nothing to do; after `stopped after` run the procedure again |
 | `undo` | `ok` | `partitioning removed; part_config row kept`, `partitioning removed; removed from part_config`, `started: the table is empty, nothing to move`, `started: move rows into <target>`, `resumed`, `batch <n>: <rows> rows from <partition>, <total> in total`, `done: <n> rows moved in this run; partitions kept` or `partitioning removed`, followed by `; removed from part_config`, `stopped after <n> batches (option batches); run again to resume`, `paused: <status> <value> > <limit> for <n> s, run stopped` (*since 0.9.0*, load limits; `<status>` is `Threads_running`, `history list length` or `applier queue`) | progress and end. Nothing to do; after `stopped after` or `paused:` run `undo_partition_proc` again |
@@ -102,7 +105,8 @@ Alerts are counted by `partman.status.alerts_24h`. Only `error` and `alert` are 
 | `check_pmax` | `more than <n> row(s) in pmax (pmax_repair_max_rows); pmax is not reorganized and no partitions are added until it is drained` | `pmax` holds more rows than `pmax_repair_max_rows` | drain it with `partition_data_proc` ([cookbook.md](cookbook.md)), or raise the setting if the rows are legitimate |
 | `check_pmax` | `<n> row(s) in pmax, max <column> = <value>; new partitions will be added to cover them` | a few rows landed in `pmax` | nothing to do for the run; the next split moves them. Look at why the data is ahead of the partitions (`premake` too small, bad dates) |
 | `premake` | `more than max_partitions_per_run (<n>) partitions needed; nothing created. Check pmax for bad rows or raise the limit.` | the run would have to add more than `max_partitions_per_run` partitions to reach the newest value of the control column plus `premake`, or to cover the rows in `pmax`. A bad row far in the future (a typo date, a huge id) or a long stop of maintenance causes this. Nothing is created and the run goes on | look at `MAX(<control column>)` and the rows in `pmax`; fix or delete a bad row. If the jump is real, raise `max_partitions_per_run` or run `create_partition_time` / `create_partition_id` by hand in smaller steps |
-| `premake` | `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created` | the table has `<current>` partitions and needs `<needed>` more, and (partitions times subpartitions) would pass the MySQL limit of 8192. Nothing is created, so new data falls into `pmax` | lengthen the interval, set a `retention` so old partitions are dropped, or archive. See `partitions_left` in `partman.status` |
+| `premake` | `would exceed 8192 partitions (<current> + <needed>[, <n> subpartitions each]); nothing created: set retention or drop old partitions` | the table has `<current>` partitions and needs `<needed>` more, and (partitions times subpartitions) would pass the MySQL limit of 8192. Nothing is created, so new data falls into `pmax` | lengthen the interval, set a `retention` so old partitions are dropped, or archive. See `partitions_left` in `partman.status` |
+| `premake` | `MAX(<column>) = <value> does not parse; premake follows the clock` | the highest value of a text control column is not a time of `text_format` | fix or delete the bad value. Premake goes on from the current time |
 | `retention` | `skipped: MAX(<column>) = <value> is more than max_partitions_per_run (<n>) partitions ahead and retention is measured from it. Check pmax for bad rows or raise the limit.` | an id table measures retention from `MAX(control column)`. In the same run `premake` refused that value as too far ahead (see the `premake` alert above), so it may be a bad row, and retention is skipped to avoid dropping good partitions on its account. Time tables are not affected | fix or delete the bad row in `pmax`, or raise `max_partitions_per_run` if the jump is real. Retention runs again on the next run |
 | `retention` | `retention_keep_table = 1 needs EXCHANGE PARTITION, which MySQL refuses on a table with columns added or dropped with ALGORITHM=INSTANT (TOTAL_ROW_VERSIONS = <n>). Retention skipped; ...` | the table has instant columns | rebuild the table (`ALTER TABLE ... ENGINE=InnoDB`) or set `retention_keep_table = 0` |
 | `gap_fill` | `partition <name> needs <k> pieces, more than max_partitions_per_run (<n>); not split` | the wide partition would be cut into more pieces than `max_partitions_per_run` | raise the setting, or use a longer interval. The partition is left as it is |
@@ -111,7 +115,10 @@ Alerts are counted by `partman.status.alerts_24h`. Only `error` and `alert` are 
 | `maintenance` | `partition name does not match its bound: <names>` | *since 1.1.0.* A `time` partition has a name that differs from the name its lower bound gives, for example after a hand made `REORGANIZE PARTITION`. One row per run, up to 400 characters of names; nothing is renamed; not written on a dry run | rename the partition by hand (a `REORGANIZE PARTITION` into the same bounds), or leave it: retention reads the real bounds, never the name |
 | `export_drop` | `archive table <name> not dropped: it has <n> rows, the manifest <m>` | the archive table changed after its export was verified | find why the table changed, then `export_partition` with `overwrite` again; the table stays until then |
 | `export_drop` | `export_warm_retention must be '<n> <unit>' with n >= 1, got '<value>': no archive table dropped` | the column holds a value the drop cannot read | write it as `'7 days'` or similar, or set NULL |
+| `export_drop` | `archive table <name> not dropped: the export lacks its INVISIBLE columns. Make them VISIBLE, remove the old export file and export again` | the file was written without the values of the INVISIBLE columns. The manifest row becomes `failed` | make the columns VISIBLE, remove the old export file, then `export_partition` with `overwrite` |
+| `export_drop` | `archive table <name> not dropped: it was archived after the verified export of partition <name>, which does not hold its rows. Rename it, or export it yourself and drop it` | the table has the mark `[partman:unexported]` | see `docs/tiered_storage.md`, "A partition that comes back" |
 | `gap_fill` | `partition <name> not split: a piece would take the name of another partition` | a piece would get the name of a partition that already exists in the table | rename or reorganize the other partition by hand, then run `partition_gap_fill` again |
+| `gap_fill` | `partition <name> not split: session <n> holds a metadata lock in a long transaction` | a transaction older than `long_trx_threshold` seconds holds a metadata lock on the table (real runs only) | end that transaction, then run `partition_gap_fill` again |
 
 Rows with status `error` need the same attention, from the `statement` and `message` columns. The most
 common causes: a lock wait that outlasted the retries (error 1205, see [concurrency.md](concurrency.md)),
@@ -131,6 +138,7 @@ Messages that every routine shares are listed first. After them, tables per rout
 | message | cause | what to do |
 |---|---|---|
 | `not managed: <table>` | no `part_config` row for the table (`not managed: configuration id <id>` for an internal call by id) | create it with `create_parent`, or check the schema-qualified name and its case |
+| `schema <name> is reserved: partman does not work on its tables` | the table is in `mysql`, `sys`, `partman`, `information_schema` or `performance_schema` | use a table of an application schema. Remove an old `part_config` row for such a table with `DELETE FROM partman.part_config` |
 
 Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_unique`, `config_cleanup`,
 `create_partition_time`, `create_partition_id`, `drop_partition_time`, `drop_partition_id`,
@@ -146,6 +154,7 @@ Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_uniq
 | `table must be schema-qualified, e.g. app.events` | no `schema.` in the name | write `schema.table` |
 | `table not found: <table>` | the table does not exist | check the name |
 | `already managed: <table>` | a `part_config` row exists | use another call or `config_cleanup` first |
+| `table must be InnoDB, engine is <engine>` | the table uses another storage engine | `ALTER TABLE ... ENGINE=InnoDB` |
 | `column not found: <column>` | the control column is not in the table | check the name |
 | `<column> is nullable; the control column must be NOT NULL` | partitioning needs NOT NULL | `ALTER TABLE ... MODIFY ... NOT NULL` |
 | `time partitioning needs a DATE or DATETIME column (or TIMESTAMP, integer with epoch, BINARY(16) with uuid)` | wrong column type for `time` | change type or use option `epoch`, `uuid`, `text_format` |
@@ -163,6 +172,10 @@ Routines that raise this: `run_maintenance`, `run_maintenance_proc`, `check_uniq
 | `more than 8191 partitions would be created; use a later start_partition or a longer interval` | from the first partition up to `premake` ahead (plus `pmax`) the layout would pass the MySQL limit of 8192 partitions | pass a later `start_partition`, a longer interval or a smaller `premake` |
 | `more than 8192 partitions and subpartitions would be created; use fewer, or a longer interval` | the same, counting every subpartition of every partition | use fewer subpartitions, a later `start_partition`, a longer interval or a smaller `premake` |
 | `uuid7 control columns are not supported on this server version` | with option `uuid`: the `BINARY(16)` bounds read back from `information_schema` are not the instants that were written (MySQL and MariaDB both pass), so the partitioning added is removed and the `part_config` row is deleted again. On an adopted table: an existing bound is not a 16-byte value | upgrade the server, or use another control column |
+| `A PRIMARY KEY must include all columns in the table's partitioning function` | the primary key lacks the control column or a subpartition column | add the column to the key |
+| `A UNIQUE INDEX must include all columns in the table's partitioning function` | a unique index lacks the control column or a subpartition column | add the column to the index, or drop the index |
+| `the smallest value of the control column is not a valid time; fix it or pass start_partition` | the lowest value does not decode to a time | fix the value, or pass `start_partition` |
+| `the largest value of the control column is not a valid time; fix it` | the highest value does not decode to a time | fix the value |
 | `partman: <server message>` | the partitioning `ALTER` failed; the `part_config` row is removed again | read the `error` row in `part_log` |
 | `rows do not look like UUID_TO_BIN(UUID(), 1): the time-swapped v1 layout is required` | option `uuid` is `v1` and the lowest or highest existing value does not start with the version digit 1 in the swapped layout | fill the column with `UUID_TO_BIN(UUID(), 1)`, or use `v7` |
 | `rows do not look like UUIDv7 text: the version digit 7 is expected at position 15` | the lowest existing value of a text uuid column has no `7` at character 15 | the column must hold UUIDv7 text in lowercase canonical form |
@@ -171,7 +184,7 @@ Option checks of `create_parent` (and of the routines that read an options JSON)
 
 | message | cause |
 |---|---|
-| `options must be a JSON object` | the options argument is not a JSON object |
+| `options must be a JSON object` | the options argument is not a JSON object, or is not valid JSON (MariaDB does not validate a `JSON` parameter) |
 | `unknown option <key>` | a key that does not exist |
 | `option <key> must be <on, off, true, false, 1 or 0>` | boolean option with another value |
 | `option <key> must be an integer from <min> to <max>[ or null]` | integer option out of range |
@@ -266,10 +279,14 @@ Adopting a table that is already partitioned (`create_parent` on a partitioned t
 | `another partition_data_proc or undo_partition_proc is running for this table` | a real run could not take the table lock `partman_data_<id>` (not raised for the bulk call made by `partition_data_proc` itself) | wait, or check for a dead session |
 | `partition_data_proc or undo_partition_proc has not finished on this table` | an unfinished copy owns the table (not raised for the bulk call made by `partition_data_proc` itself) | finish it |
 | `partman: <server message>` | the `REORGANIZE` failed after the retries | read the `error` row in `part_log` |
+| `session <n> holds a metadata lock on the table in a long transaction` | a transaction older than `long_trx_threshold` seconds holds a metadata lock on the table; no `ALTER` is queued behind it | end that transaction, then call again |
+| `<n> partitions kept, call again to resume: <error>` | partitions are added in statements of at most 400 and a later one failed; the earlier ones stay | fix the cause and call again |
 
 ### run_maintenance, run_maintenance_proc and the maintenance event
 
-Only `not managed: <table>` (see above) is raised to the caller. Errors of a table during the run do not
+`not managed: <table>` (see above) is raised to the caller. With the setting `raise_on_error` set to `on`, a run
+that is not a dry run also raises `maintenance run <id>: <n> table(s) failed` after all tables ran. `<id>` is
+the `run_id` of the rows in `part_log`. Errors of a table during the run do not
 stop the run: they become a `maintenance` row with status `error` (see the table above). Two internal checks
 can still stop one table with `partition boundary is past the supported DATETIME range`; the run records it as
 `errno 1644: partman: partition boundary is past the supported DATETIME range` in a `maintenance` row.
@@ -303,7 +320,10 @@ can still stop one table with `partition boundary is past the supported DATETIME
 | `a maintenance run or another manual drop holds the lock partman.maintenance; try again later` | `GET_LOCK('partman.maintenance')` could not be taken within the table's `lock_wait_timeout` | try again later, or check for a stuck session holding the lock |
 | `another partition_data_proc or undo_partition_proc is running for this table` | a real run could not take the table lock `partman_data_<id>` | wait, or check for a dead session |
 | `partition_data_proc or undo_partition_proc has not finished on this table` | an unfinished copy owns the table | finish it |
-| `retention failed: <message>` | a statement failed; `<message>` is the message of the first `error` row it wrote (`see part_log` when there is none) | read the `error` rows in `part_log` and fix the cause |
+| `retention failed: MAX(<column>) is over max_partitions_per_run partitions ahead; check for bad rows` | id table: the highest value is more than `max_partitions_per_run` partitions ahead, so it may be a bad row. Dry runs raise it too | fix or delete the bad row, or raise `max_partitions_per_run` |
+| `retention failed: session <n> holds a metadata lock on the table in a long transaction` | real runs only: a transaction older than `long_trx_threshold` seconds holds a metadata lock on the table | end that transaction, then call again |
+| `retention failed: INSTANT columns block EXCHANGE; rebuild the table or keep_table 0 (see part_log)` | archive mode on a table with columns added or dropped with `ALGORITHM=INSTANT` | rebuild the table (`ALTER TABLE ... ENGINE=InnoDB`) or pass `keep_table` 0 |
+| `retention failed: <message>` | a statement failed; `<message>` is the message of the first `error` row the call wrote (`see part_log` when there is none) | read the `error` rows in `part_log` and fix the cause |
 
 The lock rows apply to real runs only. The in-progress check (`has not finished`) applies to dry runs too.
 
@@ -362,6 +382,9 @@ The lock rows apply to real runs only. The in-progress check (`has not finished`
 | `option batch_interval does not apply to method stage` | `batch_interval` given with `method` `stage` | drop one of them |
 | `option batch_size cannot be combined with option batch_interval: a batch is one partition interval` | both options given | drop `batch_size`, or `batch_interval` |
 | `option batch_interval needs a control column of type date, datetime or timestamp, or a table partitioned by id` | a time table with an epoch, text or uuid control column | copy by rows, without `batch_interval` |
+| `option batch_interval needs an integer or date control column in the source; copy by rows` | the control column of the source is not an integer or decimal (id tables), or not `DATE`, `DATETIME` or `TIMESTAMP` (time tables). A string column sorts `'10'` before `'5'`, so rows would be left behind | copy by rows, without `batch_interval` |
+| `batch_interval needs integer control values in the source, found: <value>` | id table: a source value of the control column is not printed as a whole number (a `DECIMAL` column with decimals, `5.00` included). A dry run does not check the values | copy by rows, without `batch_interval` |
+| `batch_interval: control value past the signed BIGINT range, copy by rows: <value>` | id table: the source column is `DECIMAL` or `BIGINT UNSIGNED` and holds a value that a signed `BIGINT` cannot hold. Checked before the copy starts, and again for each interval | before the start: call without `batch_interval`; the row must also fit the control column of the managed table. During a copy (the value arrived later): move that row out of the source, then call again with `batch_interval` |
 | `option batch_interval must be true, false, 1 or 0` | option `batch_interval` has another value | pass `true`, `false`, `1` or `0` |
 | `no partition with an upper bound holds the value <value>; stopped` | after creating partitions, none holds the next value to move (unexpected layout) | check the partitions of the table with `show_partitions` |
 | `an unfinished run copies one partition interval per batch; run it again with option batch_interval` | the stored position was made with `batch_interval` | repeat with the same option |
@@ -371,7 +394,7 @@ The lock rows apply to real runs only. The in-progress check (`has not finished`
 | `source table must be schema-qualified, e.g. app.events` | the source name has no `schema.` | write `schema.table` |
 | `source table not found: <table>` | the source table does not exist | check the name |
 | `the source table is the managed table itself` | the source is the managed table | give another table |
-| `the table has no pmax partition (has_pmax = 0); there is nothing to drain` | a pmax drain on a table without `pmax` | nothing to do, or pass a source table to copy rows in |
+| `the table has no pmax partition (has_pmax = 0); there is nothing to drain` | a pmax drain on a table without `pmax` (also raised by `partition_data_async`) | nothing to do, or pass a source table to copy rows in |
 | `another partition_data_proc or undo_partition_proc is running for this table` | the table lock is held | wait, or check for a dead session |
 | `an unfinished <mode> run exists; finish it first` | the stored position belongs to a run of another mode (`pmax` or `source`) | run that mode to the end |
 | `an unfinished <method> drain exists; run it again with option method <method>` | the stored position belongs to a drain with another method | repeat with the same method |
@@ -380,7 +403,8 @@ The lock rows apply to real runs only. The in-progress check (`has not finished`
 | `the stored position does not fit this table; clear partition_data_position and restart` | the primary key changed since | clear the position in `part_config` |
 | `an unfinished drain stages into <table>; option stage_table differs` | the stored drain uses another staging table | repeat with the same `stage_table` |
 | `the table has triggers, which would fire for every staged row; pass allow_triggers to accept that` | a staged drain on a table that has triggers | pass `allow_triggers`, or drop the triggers |
-| `staging table not found: <table>; the drain cannot resume` | the staging table of an unfinished drain no longer exists | check what the staging table held before you clear `partition_data_position` and restart |
+| `staging table not found: <table>; check rows, then clear partition_data_position` | the staging table of an unfinished drain no longer exists | check what the staging table held before you clear `partition_data_position` and restart |
+| `staging table has rows: <table>; check them, then drop it` | the drain had finished, but the staging table it was about to drop holds rows | check the rows, keep what you need, drop the table, then call again |
 | `staging table already exists: <table>; drop it or pass stage_table` | a new staged drain finds a table with the staging name | drop it if it is yours, or pass another `stage_table` |
 | `pmax did not shrink after a slice; stopped` | a slice created partitions but the row count of `pmax` did not drop | check for rows the split cannot place; fix or delete them |
 | `partman: <server message>` | staging `CREATE`, `REMOVE PARTITIONING` or `DROP TABLE` failed | read `part_log` |
@@ -429,8 +453,8 @@ is queued.
 | `target table not found: <table>` | the target table does not exist | create it with the same columns, or check the name |
 | `the target table is the managed table itself` | the target is the table being undone | give another table |
 | `the target table must not be partitioned` | the target has partitions | give a plain table |
-| `rows arrived while moving; stop the writers and run again` | rows were still in the table after the last batch, so writers were active | stop the writers and run `undo_partition_proc` again |
-| `partman: <server message>` | `DROP PARTITION` or `REMOVE PARTITIONING` failed | read `part_log` |
+| `rows arrived while moving; stop the writers and run again` | rows were in the table after the last batch, before or after `REMOVE PARTITIONING`, so writers were active. The rows and the `part_config` row are kept; the table may already be unpartitioned | stop the writers and run `undo_partition_proc` again (`keep_partitions` false) |
+| `partman: <server message>` | `REMOVE PARTITIONING` failed | read `part_log` |
 
 ### run_analyze
 
@@ -438,6 +462,8 @@ is queued.
 |---|---|
 | `table does not exist: <schema>.<table>` | the configured table is gone; only raised when one table is asked for. A run over all tables logs the `error` row and goes on |
 | `partman: <server message>` | `ANALYZE TABLE` failed after the retries; read the `error` row in `part_log` |
+| `server is read only (setting skip_read_only is on); not analyzed` | one table was asked for on a read-only server. A call for all tables returns one `note` row and logs nothing |
+| `Group Replication member is not PRIMARY (role <role>; setting skip_read_only is on); not analyzed` | the same on a member that is not the primary |
 
 ### show_* routines, dump and check routines
 
@@ -462,6 +488,7 @@ routines that call them later.
 | `time_encoder must be schema.function` | the name is not `schema.function` of plain identifier characters (same for `time_decoder`) | write `schema.function` |
 | `time_encoder is not a function: <name>` | the name is not a stored `FUNCTION` (same for `time_decoder`) | create it, or check the name |
 | `time_encoder must be DETERMINISTIC` | the function is not declared `DETERMINISTIC` (same for `time_decoder`) | recreate it with `DETERMINISTIC` |
+| `time_encoder must be SQL SECURITY DEFINER`, `time_decoder must be SQL SECURITY DEFINER` | the function is `SQL SECURITY INVOKER`. Checked at create time and again before every call | recreate it with `SQL SECURITY DEFINER` |
 | `time_encoder must take one parameter` | the function takes none or more than one (same for `time_decoder`) | give it exactly one parameter |
 | `time_encoder text must be 1-38 of 0-9 A-Z a-z _ . : -` | the text bound is empty, longer than 38 or has another character | change the encoder |
 | `time_encoder must return an integer` | an integer column, and the encoder returned something else | return a whole number |
@@ -492,6 +519,8 @@ routines that call them later.
 | `format must be 1 to 8 lower case letters or digits` | `record_export` with another format | for example `parquet` |
 | `manifest row exists for <partition> (<format>, <status>): pass overwrite` | `part_export` already has a row for the partition and format | pass `"overwrite": true` to replace it |
 | `no archive table and no partition named <name>` | neither the archive table nor the partition exists | check the name with `show_partitions` |
+| `cannot export a restored table: remove [partman:restored] from its comment first` | the archive table was created by `restore_partition` | remove the mark from the table comment when the table is complete |
+| `cannot export a table with INVISIBLE columns, SELECT * leaves them out: make them VISIBLE` | the file would not hold the values of those columns | make the columns VISIBLE, then export |
 | `option rows is required` | `record_export` without `rows` | pass the number of rows the client wrote |
 | `option rows must be an integer >= 0` | `rows` is not a non-negative integer | pass an integer |
 | `a maintenance run or another manual operation holds the lock partman.maintenance; try again later` | `export_partition` waited `lock_wait_timeout` seconds | try again later |
@@ -521,6 +550,10 @@ A failed export is not an error of the call: it is a `failed` row in `part_expor
 | `partition <partition> still exists in <table>: pass allow_live` | the partition is still in the managed table | pass `"allow_live": true` if that is what you want |
 | `schema <schema> does not exist` | `restore_schema` (or `retention_schema`) is not a schema | create it or pass another |
 | `table <schema>.<table> already exists: pass replace` | the archive table exists | pass `"replace": true` |
+| `table <name>_mpmold exists (restore pending?): run verify, or rename it` | an earlier replace left the old table; only a `verify` call is accepted while it exists | check which table holds the data, then run `verify`, or drop one table and rename the other by hand |
+| `cannot replace a table with INVISIBLE columns, the export does not hold them` | `replace` over an archive table with INVISIBLE columns | make the columns VISIBLE and export again, or restore into another `restore_schema` |
+| `cannot replace a table marked [partman:unexported]: no export holds its rows, rename it first` | the archive table was made after the verified export of its partition, see `docs/tiered_storage.md` | `RENAME TABLE` it, then restore |
+| `table <name> does not wait for a restore: nothing to verify` | `verify` on a table without the mark `[partman:pending]`: already verified, or not created by `restore_partition`. Before this check, a count that differed dropped the table | nothing to do for a verified table. A restore left pending by version 1.2.0 has no mark: drop the empty or partial table and restore again |
 | `table <schema>.<table> does not exist: nothing to verify` | `verify` without the table of a first call | call without `verify` first |
 | `restore failed errno <n>: <server text>` | the load was refused (a missing file, the `FILE` privilege, `secure_file_priv`); the text is cut at 128 characters | fix the cause; the table of the call was dropped |
 | `restore row count differs: table <n>, manifest <m>` | the loaded table has another count | check the files and the format; the table of the call was dropped |
@@ -553,13 +586,18 @@ The refusals before the load create nothing and log no `restore` row. The two la
 | `the old table name is too long (<n> > 64): give option old_name` | `<t>_old` is too long | pass `old_name` |
 | `option old_name must be a string of 1 to 64 characters` | `old_name` has another type or length | fix it |
 | `option old_name must differ from both table names` | `old_name` equals one of the two tables | choose another name |
-| `already converted: <table> is partitioned and managed (rollback: option rollback)` | the conversion is done | nothing to do, or call with `"rollback": true` |
+| `already converted: <table> is partitioned and managed (rollback: option rollback)` | the conversion is done, or `part_log` no longer has the rows of the call (`log_retention_days`, default 90) | nothing to do, or call with `"rollback": true`. When the rows of the call are gone from `part_log`, check with `convert_verify` before you drop the old table |
+| `names are swapped, but that call did not finish: rows may be missing. Keep the old table, see part_log` | an earlier call stopped after the `RENAME` (a crash or an error), so `part_log` has no `done` row for it | do not drop the old table (`<t>_old` or `old_name`). Follow [Server crash during an operation](troubleshooting.md#server-crash-during-an-operation), or the message of the `error` row in `part_log`. The message stays after a repair by hand: check that one with `convert_verify` |
+| `both names are in part_config: remove the row that is not of the partitioned table with config_cleanup` | the plain table was managed before, and its row was left. For a rollback: a leftover row of `<t>_new` | `CALL partman.config_cleanup('<schema>.<table>')` for the leftover name, then call again |
 | `not managed: <table>` | `p_new` is not in `part_config` (for a rollback: neither name is, `not managed: <t> and <t_new> are in part_config under neither name`) | register it, or check the names |
 | `table not found: <table>` | a table does not exist | check the names |
 | `<table> is not a partitioned table` | `p_new` has no partitions | create it with `create_partition` |
 | `<table> is already partitioned` | the plain table is partitioned | nothing to convert |
 | `<table> has a foreign key (or is referenced by one): partitioned tables cannot have them` | MySQL and MariaDB cannot partition such a table | drop the keys first |
 | `the table and its new table do not have the same columns` | the copy has other columns | recreate it with `CREATE TABLE ... LIKE` |
+| `the two tables differ in the generated column <column>` | a column is generated in one table and not in the other, or its expression differs | recreate the copy with `CREATE TABLE ... LIKE` |
+| `cannot read the highest value of column <column> of <schema>.<table>` | the highest key value could not be read as a literal | check the primary key column |
+| `id collision, ids <first> to <last> of <old> may be reused in <live>` | the live table handed out ids before the counter was raised. Raised after the `RENAME` | compare that id range in the old table and the live table before any other step |
 | `no primary key: <table>` | the tail copy pages by primary key | add one |
 | `table already exists: <schema>.<old>` | the name for the old table is taken | pass `old_name` or drop the leftover |
 | `<table> is not a partitioned table: nothing to roll back` | rollback on a table that is not partitioned | nothing to do |
@@ -569,11 +607,18 @@ The refusals before the load create nothing and log no `restore` row. The two la
 | `a maintenance run or another manual call holds the lock partman.maintenance; try again later` | the lock did not come in `lock_wait_timeout` seconds | try again later |
 | `partition_data_proc is running on this table; wait for it to finish` | another session holds `partman_data_<id>` | wait |
 | `verification failed before the swap, nothing changed: <message>` | `pre_verify` found a difference below the watermark | finish the copy, check with `convert_verify`, call again |
-| `verification failed after the swap (names are swapped, rollback restores them): <message>` | the final check failed | call `convert_cutover` with `"rollback": true` or fix the difference |
+| `nothing changed: <n> rows of the new table are not in the old one, see part_log` | with `pre_verify`: rows were deleted from the old table after they were copied, and the swap would bring them back. A row that something else wrote to the new table counts too | delete the rows from the new table (`part_log` has the first 10 keys), call again. For rows below the highest copied key the comparison comes first and says `verification failed before the swap`, without keys |
+| `names are swapped, but <n> rows of the new table are not in the old one, see part_log` | the same, found after the swap (`pre_verify` off, or a delete just before the swap). `part_config` already names the live table. The final comparison was not made | delete the rows from the live table, then compare with `convert_verify`. Do it before a rollback with `copy_back`, which would copy them to the old table |
+| `verification failed after the swap (names are swapped, rollback restores them): <message>` | the final check failed. `part_config` already names the live table. The `error` row in `part_log` says which rows were compared | read the row in `part_log`, then fix the difference or call with `"rollback": true` |
 | `cutover aborted, no name changed: <message>` | the `RENAME` did not run, for example a metadata lock outlasted `lock_wait_timeout` | close the long transaction and call again |
-| `rollback done but the tables differ: <message>` | the rows copied back do not match | compare the tables before dropping anything |
+| `rollback done but the tables differ: <message>` | the plain table and the partitioned table differ. Rollback copies inserted rows only: updates and deletes made on the partitioned table are not copied back. The names are swapped back and `part_config` names `<t>_new` | compare the tables before dropping anything |
 
-A failure logs one `convert_cutover` `error` row with the state of the names. `convert_cutover` also raises the option errors of the other routines (`unknown option ...`, `option <name> must be ...`).
+A failure logs one `convert_cutover` `error` row with the state of the names. After a `RENAME`, the message
+starts with `failed after the RENAME, the names are swapped (convert_cutover(t, t_new, {"rollback": true}) restores them): `.
+After a rollback `RENAME` it starts with `rollback failed after the RENAME: <t> is the plain table again and
+part_config names <t_new>. Updates and deletes made on the partitioned table are not copied back, and its new rows
+may be missing from <t>: compare them before dropping <t_new>: `. Before a `RENAME` it starts with
+`failed, no name changed: `. `convert_cutover` also raises the option errors of the other routines (`unknown option ...`, `option <name> must be ...`).
 
 ### Install and upgrade guards
 
@@ -595,7 +640,7 @@ updates/mysql_partman--0.8.0--0.9.0.sql`. Run the update again, then install.
 
 | message | where | cause |
 |---|---|---|
-| `boundary is outside the range of UNIX_TIMESTAMP` | `_time_to_bound` | a `range_unix_timestamp` boundary where `UNIX_TIMESTAMP` returns 0: past 3001-01-18 on 8.0.28 and later, past 2038-01-19 on older servers. Use a DATETIME column, or a shorter `premake` |
+| `boundary is outside the range of UNIX_TIMESTAMP` | `_time_to_bound` | a `range_unix_timestamp` boundary past the upper limit of `UNIX_TIMESTAMP`: year 3001 on MySQL 8.0.28 and later, 2038-01-19 on MariaDB before 11.5, 2106 on MariaDB 11.5 and later. A boundary at or before 1970-01-01 00:00:00 is not an error. Use a `DATETIME` column, or a shorter `premake` |
 | `range_columns_custom bounds come from _encode_time_by` | `_time_to_bound` | internal misuse: the function was called for a `range_columns_custom` table. A caller should not see it |
 
 ## Queries

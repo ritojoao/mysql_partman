@@ -196,7 +196,8 @@ MPM_IMAGES="mysql:8.4" tests/run.sh
 
 Tests are TAP files written in SQL, plus shell tests for cases that need a second session.
 `tests/run-local.sh -h HOST -P PORT -u USER [-p PASSWORD]` runs them against an existing server (it drops the
-schemas `t`, `t_archive` and `tap`). `tests/lint.sh` checks the SQL rules. CI runs lint, shellcheck and the matrix
+schemas `t`, `t_archive` and `tap`; the shell tests also drop `partman`, `u`, `tup` and others, create and drop users
+and use `SET GLOBAL`, so use a disposable server only). `tests/lint.sh` checks the SQL rules. CI runs lint, shellcheck and the matrix
 on GitHub Actions. See [docs/testing.md](docs/testing.md).
 
 ## Project status

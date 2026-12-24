@@ -11,6 +11,10 @@ BEGIN
   DECLARE v_i, v_n INT DEFAULT 0;
 
   IF p_options IS NOT NULL THEN
+    -- MariaDB: JSON is LONGTEXT and a parameter is not validated; JSON functions on invalid text give NULL
+    IF NOT COALESCE(JSON_VALID(p_options), 0) THEN
+      CALL _fail('options must be a JSON object');
+    END IF;
     IF JSON_TYPE(p_options) <> 'OBJECT' THEN
       CALL _fail('options must be a JSON object');
     END IF;

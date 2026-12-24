@@ -19,16 +19,19 @@ DELIMITER ;
 CREATE TABLE t.cde (id BIGINT NOT NULL, v INT NULL, PRIMARY KEY (id));
 CALL partman.create_partition('t.cde', 'id', '1000', '{"premake": 2}');
 
--- the table is no longer partitioned: PARTITION (pmax) fails with an error that is not 1146, 1049 or 1735
-ALTER TABLE t.cde REMOVE PARTITIONING;
-CALL tap.throws_ok('CALL partman.check_default(1)', 'artition', 'an error other than 1146, 1049 and 1735 is raised');
+-- the table is now a view on a dropped table: the probe fails with 1356, which is not one of the skipped errors
+DROP TABLE t.cde;
+CREATE TABLE t.cde_base (id BIGINT NOT NULL);
+CREATE VIEW t.cde AS SELECT id FROM t.cde_base;
+DROP TABLE t.cde_base;
+CALL tap.throws_ok('CALL partman.check_default(1)', 'invalid table', 'an error other than the skipped ones is raised');
 CALL t.cde_unprepared();
 CALL tap.query_is('SELECT @cde_unprepared', '1', 'nothing stays prepared after a failing check_default (exact count)');
-CALL tap.throws_ok('CALL partman.check_default(0)', 'artition', 'the same with the existence probe');
+CALL tap.throws_ok('CALL partman.check_default(0)', 'invalid table', 'the same with the existence probe');
 CALL t.cde_unprepared();
 CALL tap.query_is('SELECT @cde_unprepared', '1', 'nothing stays prepared after a failing check_default (probe)');
 
 DELETE FROM partman.part_config WHERE table_schema = 't' AND table_name = 'cde';
-DROP TABLE t.cde;
+DROP VIEW t.cde;
 DROP PROCEDURE t.cde_unprepared;
 CALL tap.finish();

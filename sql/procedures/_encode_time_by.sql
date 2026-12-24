@@ -17,6 +17,16 @@ BEGIN
     IF p_t IS NULL THEN
       SET p_txt = NULL;
     ELSE
+      -- checked again before every call: the function can be replaced after create_partition, and an INVOKER body
+      -- would run with the rights of the partman definer. A check and a call are not atomic.
+      IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                      WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(p_encoder, '.', 1)
+                        AND (@@lower_case_table_names <> 0
+                             OR CAST(ROUTINE_SCHEMA AS BINARY) = CAST(SUBSTRING_INDEX(p_encoder, '.', 1) AS BINARY))
+                        AND ROUTINE_NAME = SUBSTRING_INDEX(p_encoder, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+                        AND SECURITY_TYPE = 'DEFINER') THEN
+        CALL _fail('time_encoder must be SQL SECURITY DEFINER');
+      END IF;
       SET @partman_cv = NULL;
       SET @partman_q = CONCAT('SELECT ', _qi(SUBSTRING_INDEX(p_encoder, '.', 1)), '.', _qi(SUBSTRING_INDEX(p_encoder, '.', -1)),
                               '(', QUOTE(DATE_FORMAT(p_t, '%Y-%m-%d %H:%i:%s')), ') INTO @partman_cv');

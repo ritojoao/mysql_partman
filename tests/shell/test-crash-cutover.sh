@@ -3,7 +3,7 @@
 # A: the atomic RENAME is waiting for a metadata lock (a transaction left open on the table) when the server dies: after
 #    the restart all or nothing: the plain table keeps its name and its rows, the new one is as it was, no <t>_old, part_config
 #    unchanged; the same call then succeeds and the names are swapped, every row in place (count and CRC32 sum).
-# B: the server dies after the RENAME, while the tail is being copied (part_config not yet moved to the final name). The
+# B: the server dies after the RENAME, while the tail is being copied (part_config names the live table already). The
 #    names are swapped (the RENAME is one atomic statement), <t>_old holds every row, the call is not done; the documented
 #    recovery (option rollback) swaps back with every row, and the forward call then ends the conversion.
 # The test starts a server of its own on its own volume (tests/shell/crash-lib.sh) and removes it on exit.
@@ -12,7 +12,7 @@ SUITE_C="${1:?usage: test-crash-cutover.sh <container>}"
 source "$(dirname "$0")/../lib.sh"
 source "$(dirname "$0")/crash-lib.sh"
 
-tap_plan 35
+tap_plan 36
 if ! crash_boot "$SUITE_C" cutover; then fail "own server started and product installed"; tap_finish; exit 0; fi
 pass "own server $(q 'SELECT VERSION()') started, product installed"
 START_DAY="$(q "SELECT CURDATE() - INTERVAL 5 DAY")"
@@ -79,11 +79,13 @@ crash_restart
 eq "B: the server is up again" "$(q "SELECT 1")" "1"
 eq "B: the swap is whole: cb is the partitioned table, cb_old the plain one" "$(partitioned cb)/$(partitioned cb_old)/$(exists cb_new)" "1/0/0"
 eq "B: cb_old holds every row (count and checksum)" "$(crash_sum t.cb_old)" "$WANT_B"
-eq "B: the call did not finish: part_config still names cb_new" "$(q "SELECT table_name FROM partman.part_config WHERE table_name LIKE 'cb%'")" "cb_new"
+eq "B: part_config names the live table" "$(q "SELECT table_name FROM partman.part_config WHERE table_name LIKE 'cb%'")" "cb"
 eq "B: the call did not finish: no 'done' row in part_log" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE action = 'convert_cutover' AND message LIKE 'done: t.cb %'")" "0"
 tail_rows="$(q "SELECT COUNT(*) FROM t.cb")"
 echo "# rows of the tail already in the partitioned table when the server died: $((tail_rows - 3000)) of 80000"
 eq "B: the partitioned table has no row the old one lacks" "$(q "SELECT COUNT(*) FROM t.cb c LEFT JOIN t.cb_old o ON o.id = c.id WHERE o.id IS NULL")" "0"
+out=$(q "CALL partman.convert_cutover('t.cb', 't.cb_new', NULL)" 2>&1)
+eq "B: the same call again says that the conversion did not finish" "$(grep -c "that call did not finish" <<<"$out")" "1"
 out=$(q "CALL partman.convert_cutover('t.cb', 't.cb_new', '{\"rollback\": true}')" 2>&1)
 eq "B: the documented recovery (rollback) runs without an error" "$(errs "$out")" "0"
 eq "B: after the rollback cb is the plain table again, with every row" "$(partitioned cb)/$(crash_sum t.cb)" "0/$WANT_B"

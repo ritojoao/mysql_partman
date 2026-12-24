@@ -3,8 +3,11 @@
 -- Why: the routines are SQL SECURITY DEFINER, so everything they do runs with the
 -- privileges of the account that owns them. Installing as root makes root the owner.
 -- With this account the owner can maintain partitions and nothing else of note: no SUPER,
--- no FILE, no GRANT OPTION, no user management, no access to the mysql schema.
--- Callers (applications, DBAs, cron) need only EXECUTE on partman.
+-- no FILE, no GRANT OPTION, no user management. Its grants on *.* (section 2) do include the mysql
+-- schema; partman refuses to take a table name in mysql, sys, partman, information_schema or
+-- performance_schema.
+-- EXECUTE on partman is administrator access: whoever calls a procedure acts with this account's
+-- privileges, so it can read, move and drop the data of every table the account reaches.
 --
 -- Use:
 --   1. Edit the three SET lines below (name, host, password), and the schemas variant if wanted.
@@ -12,11 +15,14 @@
 --   3. ./build.sh --definer 'partman_owner@localhost'
 --   4. mysql -u partman_owner -p < dist/mysql_partman--<version>.sql
 --      (the owner creates schema partman itself: it holds every privilege on partman.*)
---   5. GRANT EXECUTE ON partman.* TO 'app'@'%';    -- per caller; add SELECT ON partman.status
---                                                  -- and partman.partitions for the views
+--   5. GRANT EXECUTE ON partman.* TO 'dba'@'localhost';    -- administrator and maintenance accounts only
+--      Application accounts get only the views, never EXECUTE:
+--      GRANT SELECT ON partman.status TO 'app'@'%';  GRANT SELECT ON partman.partitions TO 'app'@'%';
 --
+-- The script stops before CREATE USER while the password is empty or still the CHANGE_ME one.
 -- Re-running this file is safe: the account is created if missing, the password is NOT
--- changed on a second run, and the grants are re-applied.
+-- changed on a second run, and the grants are re-applied. An owner created by an earlier version of this file has no
+-- TRIGGER privilege: run the file again after the upgrade.
 --
 -- Prerequisites:
 --   * log_bin_trust_function_creators = 1 when the binary log is on (the default on MySQL 8).
@@ -40,6 +46,15 @@ SET @partman_owner_pass = 'CHANGE_ME_before_running';
 -- ---------------------------------------------------------------------------------------
 -- The account
 -- ---------------------------------------------------------------------------------------
+-- Stop here, with the reason in the error text, unless the password was set. SIGNAL cannot be prepared,
+-- so the refusal is a SELECT from a table that does not exist. LEFT, not LIKE with a backslash: under sql_mode
+-- NO_BACKSLASH_ESCAPES the pattern would not match and the placeholder would be accepted.
+SET @partman_sql = IF(COALESCE(@partman_owner_pass, '') = '' OR LEFT(@partman_owner_pass, 9) = 'CHANGE_ME',
+                      'SELECT * FROM information_schema.`set @partman_owner_pass before running`', 'DO 0');
+PREPARE partman_stmt FROM @partman_sql;
+EXECUTE partman_stmt;
+DEALLOCATE PREPARE partman_stmt;
+
 SET @partman_sql = CONCAT('CREATE USER IF NOT EXISTS ', QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner_host),
                           ' IDENTIFIED BY ', QUOTE(@partman_owner_pass));
 PREPARE partman_stmt FROM @partman_sql;
@@ -59,8 +74,8 @@ SET @partman_acct = CONCAT(QUOTE(@partman_owner_user), '@', QUOTE(@partman_owner
 --                                     checks when the installer replaces them
 --    EXECUTE                          routines call each other as the definer
 --                                     (throttle_set and throttle_clear are operator routines: whoever has EXECUTE on
---                                     partman.* can turn the throttle flag on or off, so grant application accounts
---                                     EXECUTE per routine, not on the schema, when that matters)
+--                                     partman.* can turn the throttle flag on or off; do not grant EXECUTE to
+--                                     application accounts)
 --    EVENT                            the hourly run_maintenance_event
 --    CREATE VIEW                      views partitions and status (SHOW VIEW was tried and is not needed)
 --    CREATE TEMPORARY TABLES          _bounds and _decode_bounds (retention, maintenance) build a temporary table per call
@@ -84,10 +99,13 @@ DEALLOCATE PREPARE partman_stmt;
 --                        partition_data_proc / undo_partition_proc copy rows
 --    DELETE              partition_data_proc with delete_source, undo_partition_proc
 --    INDEX               ALTER TABLE ... ADD / DROP INDEX on archive tables
---    No privilege on the mysql, sys, performance_schema, information_schema schemas: they
---    are covered below or not needed.
+--    TRIGGER             information_schema.TRIGGERS shows a table's triggers only with it; without it
+--                        the staged drain does not see them and fires them for every row it moves.
+--                        It also lets the account create and drop triggers.
+--    *.* covers the mysql, sys and partman schemas too. partman refuses their table names; to keep
+--    the account itself out of them, use the per-schema variant below.
 -- ---------------------------------------------------------------------------------------
-SET @partman_sql = CONCAT('GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON *.* TO ', @partman_acct);
+SET @partman_sql = CONCAT('GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON *.* TO ', @partman_acct);
 PREPARE partman_stmt FROM @partman_sql;
 EXECUTE partman_stmt;
 DEALLOCATE PREPARE partman_stmt;
@@ -125,8 +143,8 @@ DEALLOCATE PREPARE partman_stmt;
 -- privilege on it, otherwise MySQL hides it from information_schema and partman answers
 -- "schema does not exist"):
 --
---   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON `app`.*         TO 'partman_owner'@'localhost';
---   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON `app_archive`.* TO 'partman_owner'@'localhost';
+--   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON `app`.*         TO 'partman_owner'@'localhost';
+--   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON `app_archive`.* TO 'partman_owner'@'localhost';
 --
 -- Keep the PROCESS grant of section 3 (it is global by nature) and the partman.* grant of
 -- section 1. A table in a schema without a grant is simply not reachable: create_partition

@@ -29,7 +29,7 @@ Companion documents:
 4. **Observable.** Everything maintenance does or refuses to do is in `part_log`;
    status views are ready for exporters.
 5. **Portable.** MySQL 8.0, 8.4 LTS and the current innovation/LTS release;
-   RDS/Aurora and other managed services; MariaDB 10.11 and 11.4 as an experimental target (status: [mariadb.md](mariadb.md)).
+   RDS/Aurora and other managed services; MariaDB 10.11 and 11.4 as supported targets (status: [mariadb.md](mariadb.md)).
 
 ## Non-goals
 
@@ -264,7 +264,7 @@ Parquet is written by the client script `bin/export_parquet.sh` and registered w
 ([design_tiered_storage.md](design_tiered_storage.md)). `convert_verify` and `convert_cutover` finish the
 online conversion of a large plain table. `dry_run` reaches `partition_data_proc` and `undo_partition_proc`,
 `status` gains `event_scheduler`, and maintenance alerts on a partition whose name does not match its bound.
-Not done: reading cold data back through a routine (the doc shows `LOAD DATA`), server-side Parquet, a real Aurora S3 run.
+`restore_partition` loads a verified export back into an archive table (two calls on MySQL). Not done: restoring Parquet on the server, server-side Parquet, a real Aurora S3 run.
 
 ## Open decisions
 

@@ -7,7 +7,8 @@ DELIMITER $$
 --   p_exact_count  0 or NULL = existence only: a LIMIT 1 probe, row_count is 1 (cheap on any size)
 --                  1 = exact COUNT(*) of pmax (reads all of its rows)
 -- A table configured without a pmax partition (has_pmax = 0, option "pmax": false, LIST layouts), or one
--- that no longer exists (errors 1146, 1049) or has lost its pmax partition (1735), is skipped silently.
+-- that no longer exists (errors 1146, 1049), has lost its pmax partition (1735) or is not partitioned any more (1747,
+-- after undo_partition with the configuration kept), is skipped silently.
 -- Any other error (lock wait timeout, deadlock, missing privilege) is raised to the caller, never hidden,
 -- so a table is not reported clean by accident; the temporary partman_result is left as it was.
 CREATE PROCEDURE check_default(IN p_exact_count TINYINT)
@@ -50,11 +51,12 @@ BEGIN
     SET @partman_flag = 0;
     SET v_failed = FALSE;
     BEGIN
-      -- table gone (1146), schema gone (1049), no pmax partition (1735): nothing to report.
+      -- table gone (1146), schema gone (1049), no pmax partition (1735), not partitioned (1747): nothing to report.
       -- Any other error (lock timeout, deadlock, privileges) is not caught and propagates.
       DECLARE CONTINUE HANDLER FOR 1146 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       DECLARE CONTINUE HANDLER FOR 1049 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       DECLARE CONTINUE HANDLER FOR 1735 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
+      DECLARE CONTINUE HANDLER FOR 1747 BEGIN SET @partman_flag = 0; SET v_failed = TRUE; END;
       IF COALESCE(p_exact_count, 0) <> 0 THEN
         SET @partman_q = CONCAT('SELECT COUNT(*) INTO @partman_flag FROM ', v_fq, ' PARTITION (pmax)');
       ELSE

@@ -5,7 +5,7 @@ supported PostgreSQL version. mysql_partman follows the same model.
 
 ## Size and last full runs
 
-248 test files (200 SQL, 48 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
+293 test files (223 SQL, 70 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
 plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
 On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
 On 2026-12-09, a local run (not in the CI matrix) of the same suite passed on `mysql:9` (9.7.4, 6817 assertions) and
@@ -124,7 +124,7 @@ needs nothing more; a shell test that installs a fresh `partman` must run `UPDAT
 tests/run.sh                                  # full matrix, one container at a time
 MPM_IMAGES="mysql:8.4" tests/run.sh           # one image
 MPM_TESTS="tests/test-time-*.sql" tests/run.sh
-tests/run-local.sh -h 127.0.0.1 -P 3306 -u root   # existing server; DROPs schemas t, t_archive, tap, partman
+tests/run-local.sh -h 127.0.0.1 -P 3306 -u root   # disposable server only: DROPs t, t_archive, tap, partman, u, tup and others
 ```
 
 The runner builds `dist/` first, installs it twice (idempotency check), installs
@@ -303,12 +303,14 @@ File names mirror pg_partman where the case is the same.
 | `test-instant-column.sql` | EXCHANGE refused, alert logged | done |
 | `shell/test-lock-retry.sh` | metadata lock, retry, give up | done |
 | `shell/test-examples.sh` | every script under `examples/` runs without error and cleans up | 0.9.0 |
+| `shell/test-fix-docs-queries.sh` (10) | the SQL printed in `tiered_storage.md`, `monitoring.md` and example 05 runs and finds what the text says | 1.2.0 |
+| `shell/test-fix-docs-cutover-recovery.sh` (5) | the recovery in `troubleshooting.md` for a crashed cutover with writes before the rollback ends with every row | 1.2.0 |
 | `shell/test-lint-set-rules.sh` (15) | static: `tests/lint.sh` fails with `file:line` on `SET sql_log_bin` (any case, with SESSION, `@@SESSION.`, backticks or inside a multi-assignment), `SET PERSIST`, `SET PERSIST_ONLY` and `@@PERSIST.`, and ignores the same text in comments and string literals; runs on a copy of `sql/` | done |
 | `shell/test-docs-log-reference.sh` (4) | static: every action passed to `_log` or `_exec` in `sql/procedures/` is in `docs/log_and_errors.md`, and no action listed there is gone | 0.9.0 |
 | `shell/test-docs-error-reference.sh` (3) | static: the leading text of every `CALL _fail('...')` in `sql/procedures/` and every `SIGNAL ... 'partman: ...'` in `sql/` is in `docs/log_and_errors.md`; an `ALLOWLIST` variable holds messages built dynamically | 0.9.0 |
 | `shell/test-fail-message-length.sh` (3) | static, no database: no `CALL _fail(...)` in `sql/procedures/` is over 128 characters at worst case (9 for `partman: `, the quoted literals, 64 per name-like variable such as `v_col`, 20 per other variable or function); an `ALLOWLIST` variable holds calls that are over only for 64-character names, each with a reason; the check is also tried on a 140-character literal | 0.9.0 |
-| `shell/test-guard-version-sync.sh` (5) | static, no database: the version check in `sql/guards.sql` and in the 0.8.0 to 0.9.0 update script is identical after whitespace squeezing; all three version parsers (both guards and `_server_version`) apply the `5.5.5-` prefix rule | 0.9.0 |
-| `shell/test-docs-reference-complete.sh` (13) | static, no database: `docs/mysql_partman.md` names every public routine, `part_config` and `part_log` column, setting key, view and option key found in `sql/`, and documents no routine that is gone; this file names every test file; the 0.8.0 to 0.9.0 update script has the server version message and the sql_mode message of `sql/guards.sql` (also in `docs/log_and_errors.md`); `docs/mariadb.md` states the real test file counts; the parameter names in the `CALL partman.x(p_a, p_b)` lines of the reference match the declared parameters in `sql/procedures/` | 0.9.0 |
+| `shell/test-guard-version-sync.sh` (7) | static, no database: the version check in `sql/guards.sql` and in the 0.8.0 to 0.9.0 update script is identical after whitespace squeezing; all three version parsers (both guards and `_server_version`) apply the `5.5.5-` prefix rule | 0.9.0 |
+| `shell/test-docs-reference-complete.sh` (14) | static, no database: `docs/mysql_partman.md` names every public routine, `part_config` and `part_log` column, setting key, view and option key found in `sql/`, and documents no routine that is gone; this file names every test file; the 0.8.0 to 0.9.0 update script has the server version message and the sql_mode message of `sql/guards.sql` (also in `docs/log_and_errors.md`); `docs/mariadb.md` states the real test file counts; the parameter names in the `CALL partman.x(p_a, p_b)` lines of the reference match the declared parameters in `sql/procedures/` | 0.9.0 |
 | `test-maintenance-event-definition.sql` (73) | `maintenance_event_definition`: exact `CREATE EVENT` text for the default, a schema and every option, quoting of a schema with a quote and a backtick, every validation error; `run_maintenance_schema`: two schemas with one managed table each, only the one asked for is maintained (partition lists and `part_log`), unknown schema is a no-op, NULL refused | 0.9.0 |
 | `shell/test-maintenance-event-definition.sh` (18) | runs the returned `event_sql` with the client and checks `information_schema.EVENTS` (name, interval, status, definer, body) for a plain schema, a schema with a quote and a backtick and a disabled event with a DEFINER; running it twice is harmless; the events are dropped on exit | 0.9.0 |
 | `shell/test-throttle-script.sh` (26) | `bin/throttle_on_replica_lag.sh` with a stub client, no server: lag rules over several channels, odd lag text kept out of the SQL, the flag owned only when its reason starts with `throttle_on_replica_lag: `, client error on stderr, `SHOW SLAVE STATUS` fallback, `--dry-run`, option file order, a missing or empty option value exits 64 | 0.9.0 |
@@ -348,7 +350,7 @@ File names mirror pg_partman where the case is the same.
 | `test-split-name.sql` (50) | `_split_name`: plain, quoted and mixed forms, dots and doubled backticks inside quoted names, refusals, parameter lengths | 0.7.0 |
 | `test-subpart-key-text-uuid.sql` (24) | KEY subpartitions on the compact text, UUID v7 binary (two columns) and case-insensitive UUID v7 text layouts: creation, method, subpartition count per partition, premake, retention | 0.9.0 |
 | `test-subpart-text-uuid.sql` (28) | HASH subpartitions on the text, UUID v7 and v1 binary, and UUID v7 text layouts: creation, subpartition count per partition, premake, retention | 0.7.0 |
-| `shell/test-upgrade-functional.sh` (322) | managed tables still work after the update chain from fixtures 0.2.0 to 1.0.0 (then the 1.1.0 objects: part_export, export columns, new routines): config rows, premake, retention, views, `part_log`, row counts; on every layout the 0.9.0 objects work (settings `test_hooks` and `schema_lock_wait`, `throttle_set` and `throttle_clear` on `part_throttle`, columns `time_encoder` and `time_decoder` NULL) | 0.7.0 |
+| `shell/test-upgrade-functional.sh` (366) | managed tables still work after the update chain from fixtures 0.2.0 to 1.0.0 (then the 1.1.0 objects: part_export, export columns, new routines): config rows, premake, retention, views, `part_log`, row counts; on every layout the 0.9.0 objects work (settings `test_hooks` and `schema_lock_wait`, `throttle_set` and `throttle_clear` on `part_throttle`, columns `time_encoder` and `time_decoder` NULL) | 0.7.0 |
 | `test-text-time.sql` (18) | `text_format`: bounds of the four formats, maintenance, retention, refusals, dump, adoption check | 0.7.0 |
 | `test-custom-encoder.sql` (49) | custom time encoder (`time_encoder`, `time_decoder`, method `range_columns_custom`): snowflake `BIGINT` and base 36 `VARCHAR` tables, create-time checks and their refusals (including a value that does not fit the column, a text that grows past 40 characters once quoted, the exact error of the exclusive options, and functions that return NULL, bad text, a non-integer or an invalid datetime), names longer than 40 characters, `show_partition_name`, `check_default`, premake and maintenance, `partition_data_proc`, adoption with the bound check, views `partitions` and `status` | 0.9.0 |
 | `test-server-flavor.sql` (7) | `_server_flavor`, `_server_version` (and its parsing rule on literals, with the `5.5.5-` prefix), `information_schema_stats_expiry` left unchanged by `run_maintenance` | 0.7.0 |
@@ -357,9 +359,9 @@ File names mirror pg_partman where the case is the same.
 | `test-no-default-schema.sql` (19) | the API called from a default schema that is neither `partman` nor the table's: everything works with qualified names, nothing is created in the schema the session sits in | gap vs pg_partman |
 | `test-tap.sql` | the TAP library itself | done |
 | `shell/test-dry-run-resultset.sh` (16) | dry run returns the plan as a result set, a real run none, a table skipped for an unfinished `partition_data_proc` is listed | done |
-| `shell/test-least-privilege.sh` (50) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | done |
+| `shell/test-least-privilege.sh` (53) | `bin/create_definer.sql`: the account has no administrative privilege; install as the owner with `build.sh --definer` (error 1419 named when the server does not trust function creators); an application user with only `EXECUTE` runs create_parent, create_partition, run_maintenance, retention drop, keep_table into the same and into a retention schema, ANALYZE, dry run, `show_partitions`, `check_default`, `drop_partition_time` and the views; the long-transaction pre-check works through `PROCESS` and `performance_schema` and degrades silently without `PROCESS`; a missing `ALTER` is logged with errno 1142 and the account name; the variant with grants per schema | done |
 | `shell/test-dump-partition.sh` (38) | `bin/dump_partition.sh`: refusals (partitioned, missing, bad name, password option, usage, no connection), dry run changes nothing, dump with files and checksum, round trip restore with newline, quote, backslash, UTF-8 and NULL, damaged dump, truncated dump with a fresh checksum, missing row, tampered count, table changed since the dump (table kept every time), `--verify --drop`, one-run dump and drop uncompressed, empty table with `--defaults-file`, managed table refused | done |
-| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 to 0.7.0 to 0.8.0 to 0.9.0 to 1.0.0 to 1.1.0 chain (193 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.7.0 file refuses the 0.6.0 layout, the 0.6.0 file the 0.5.0 one), "already applied", data kept, new column defaults, layout equals a fresh install | done |
+| `shell/test-upgrade.sh` | 0.2.0 to 0.3.0 to 0.4.0 to 0.5.0 to 0.6.0 to 0.7.0 to 0.8.0 to 0.9.0 to 1.0.0 to 1.1.0 chain (206 assertions), 0.3.0 to 0.4.0, 0.4.0 to 0.5.0 and 0.5.0 to 0.6.0 direct (fixtures in `tests/fixtures/`, including `mysql_partman--0.4.0.sql`): guards (the 0.7.0 file refuses the 0.6.0 layout, the 0.6.0 file the 0.5.0 one), "already applied", data kept, new column defaults, layout equals a fresh install | done |
 | `test-timestamp.sql` | `RANGE (UNIX_TIMESTAMP())` end to end: exact bounds, rows per partition, maintenance, retention drop and exchange, pmax repair, manual create/drop, gap fill, `TIMESTAMP(3)`, a `-03:00` table maintained from `+00:00` and `+09:00` sessions, session zone restored after an error; fixed offsets only (no time zone tables in the images) | done |
 | `test-adopt-to-days.sql` (50), `test-adopt-to-seconds.sql` (42), `test-adopt-year.sql` (43), `test-adopt-unix-timestamp.sql` (39) | adopting `RANGE (TO_DAYS | TO_SECONDS | YEAR | UNIX_TIMESTAMP(col))`: part_config method, premake, exact integer bounds, rows per partition, retention drop and exchange, show_* and views with date-time bounds, dry run, pmax repair, manual create/drop, gap fill, dump, interval and layout refusals; the `UNIX_TIMESTAMP` file also covers `FLOOR(UNIX_TIMESTAMP())` and a `-03:00` table maintained from `+09:00` | done |
 | `test-tz-dst-autumn.sql` (79) | `TIMESTAMP` tables in named zones across the autumn clock change (the repeated local hour): Europe/Berlin `1 hour`, `30 minute` and `1 day` on 2026-10-25, Australia/Sydney `1 hour` and Australia/Lord_Howe `1 day` on 2026-04-05; maintenance step by step over the change, exact partition lists and epoch bounds, no duplicate names, strictly increasing bounds, the repeated hour two real hours wide (25 hour day), premake still ahead, both instants of 02:30 in the same partition; every assertion is skipped when the time zone tables are not loaded | 0.9.0 |
@@ -374,7 +376,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-dry-run-commands.sh` (18) | the printed command lines parse back in a real shell to the original arguments | 0.7.0 |
 | `test-create-partition-dry-run.sql` (16) | `create_partition` `dry_run`: no ALTER, no config row, `dry_run` log row, refusals kept, real call afterwards | 0.7.0 |
 | `test-json-portability.sql` (9) | no `CAST(... AS JSON)`: dump booleans, a `_batch_range` batch through `partition_data_proc`, no routine definition contains `AS JSON` | 0.7.0 |
-| `test-api-surface.sql` (40) | snapshot of the public API: routine names, parameter names and modes, view and table columns; internal `_` routines are not checked | 0.9.0 |
+| `test-api-surface.sql` (55) | snapshot of the public API: routine names, parameter names and modes, view and table columns; internal `_` routines are not checked | 0.9.0 |
 | `test-show-partitions.sql`, `test-check-default.sql` (16), `test-check-unique.sql`, `test-views.sql` | inspection objects and the views `partitions` and `status`; `check_default` skips a dropped table and a removed `pmax` | done |
 | `test-create-partition-time.sql`, `test-create-partition-id.sql` | create partitions up to a value: names, bounds, limits, refusals | done |
 | `test-config-cleanup.sql`, `test-run-analyze.sql` | stop managing; ANALYZE of one or all tables, logged, `lock_wait_timeout` 0 clamped to 1 and restored (run-analyze: 20 assertions) | done |
@@ -466,9 +468,52 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-mnt-single-flight.sh` (15) | maintenance runs one at a time: a second call during a long run logs `skip` and returns | 1.1.0 |
 | `shell/test-crash-maintenance.sh` (29) | `kill -9` of the server during `run_maintenance` (premake `REORGANIZE` of an 80000 row `pmax`, retention `EXCHANGE`, once while a partition `ALTER` runs, held in the process list by an open reader, and once while the `EXCHANGE` waits on a lock): no row lost or twice (count and `CRC32` over table and archives), the next run converges, a second changes nothing | 1.1.0 |
 | `shell/test-crash-resume.sh` (28) | `kill -9` during `partition_data_proc` (copy of a plain table, drain of `pmax`): whole batches only, marker and position kept, the same call resumes to the exact count and checksum | 1.1.0 |
-| `shell/test-crash-cutover.sh` (35) | `kill -9` during `convert_cutover`: while the `RENAME` waits (all or nothing, the same call then succeeds) and after the `RENAME` during the tail (swap whole, `rollback` then the forward call end with every row) | 1.1.0 |
+| `shell/test-crash-cutover.sh` (36) | `kill -9` during `convert_cutover`: while the `RENAME` waits (all or nothing, the same call then succeeds) and after the `RENAME` during the tail (swap whole, `rollback` then the forward call end with every row) | 1.1.0 |
 | `shell/test-crash-export.sh` (21) | `kill -9` during `export_partition` to `file:///` (server held to a tenth of a core so the file is half written): manifest never `verified`, refusal without `overwrite`, `failed` over the partial file, `verified` after the file is removed, same SHA-256 as a plain `INTO OUTFILE` | 1.1.0 |
 | `shell/test-crash-restore.sh` (15) | `kill -9` of MariaDB during the `LOAD DATA` of `restore_partition`: table absent or empty, no `ok` row, a call with `replace` restores every row; skipped on MySQL (the load is the client's, errno 1295) | 1.1.0 |
+| `test-fix-create-batches.sql` (5) | `create_partition_id` adds partitions in statements of 400; a later failure keeps the earlier ones and says how many | Unreleased |
+| `test-fix-create-checks.sql` (12) | `create_partition` refuses a table that is not InnoDB and a key without the control or subpartitioning column, also in a dry run | Unreleased |
+| `test-fix-create-timestamp-range.sql` (7) | a `TIMESTAMP` bound past the range of `UNIX_TIMESTAMP` is refused, not left out | Unreleased |
+| `test-fix-cutover-columns.sql` (9) | `convert_cutover` copies by column name: generated and `INVISIBLE` columns | Unreleased |
+| `test-fix-cutover-composite-tail.sql` (5) | the tail carries a low key written after the copy when the first key column does not increase | Unreleased |
+| `test-fix-cutover-deleted-after-copy.sql` (25) | a row deleted from the old table after its copy stops the cutover, or is reported after the swap | Unreleased |
+| `test-fix-cutover-config.sql` (27) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback; a call after an unfinished one says so, also with `old_name` or without the old table | Unreleased |
+| `test-fix-data-dryrun-stats.sql` (3) | `dry_run` estimates rows from current statistics | Unreleased |
+| `test-fix-data-dump-key-quotes.sql` (4) | dump of a `KEY` subpartitioned table created under `ANSI_QUOTES` | Unreleased |
+| `test-fix-data-interval-integer.sql` (14) | `batch_interval` refuses a source control column of the wrong type, and a value past `BIGINT` | Unreleased |
+| `test-fix-data-rerun-stop.sql` (12) | a rerun over a finished copy that stops early keeps skipping existing keys | Unreleased |
+| `test-fix-data-stage-recovery.sql` (15) | a stage drain that fails at either end can be run again | Unreleased |
+| `test-fix-definer-reserved-schema.sql` (14) | tables of the system schemas and of `partman` are refused | Unreleased |
+| `test-fix-export-invisible.sql` (14) | a table with `INVISIBLE` columns is not exported, replaced or warm dropped | Unreleased |
+| `test-fix-export-pending.sql` (10) | a live-partition export does not stand for the archive table | Unreleased |
+| `test-fix-maintain-check-default-undo.sql` (3) | `check_default` skips an unpartitioned table kept in `part_config` | Unreleased |
+| `test-fix-maintain-list-analyze.sql` (2) | `LIST COLUMNS`: analyze targets the previous partition | Unreleased |
+| `test-fix-maintain-pmax-text.sql` (8) | a text value that does not parse does not stop premake | Unreleased |
+| `test-fix-maintain-raise-on-error.sql` (9) | setting `raise_on_error` | Unreleased |
+| `test-fix-maintain-status.sql` (5) | `status.premade` uses the `time_zone` of the table and counts `pmax` rows | Unreleased |
+| `test-fix-retention-manual.sql` (20) | manual drops: bad-row guard, `sql_require_primary_key`, first error, `INSTANT`, `AUTO_INCREMENT` index | Unreleased |
+| `test-fix-undo-resume.sql` (17) | `undo_partition_proc` resumes on a table that is already unpartitioned | Unreleased |
+| `test-fix-undo-subpart-estimate.sql` (3) | the dry run of undo counts every subpartition | Unreleased |
+| `shell/test-fix-create-codec-invoker.sh` (13) | a `SQL SECURITY INVOKER` encoder is refused | Unreleased |
+| `shell/test-fix-create-long-trx.sh` (10) | `create_partition_id` and `partition_gap_fill` do not queue an `ALTER` behind a long transaction | Unreleased |
+| `shell/test-fix-create-sql-mode.sh` (8) | installed with an empty `sql_mode`, invalid options and values are still refused | Unreleased |
+| `shell/test-fix-cutover-binary-key.sh` (10) | `convert_cutover` with a `BINARY(16)` primary key | Unreleased |
+| `shell/test-fix-cutover-counter.sh` (9) | inserts into the old table after the counter was raised: retry and `id collision` | Unreleased |
+| `shell/test-fix-cutover-tail-delete.sh` (10) | a row deleted after the swap is not inserted again | Unreleased |
+| `shell/test-fix-data-lost-update.sh` (9) | a copy with delete locks its batch, so an `UPDATE` under `READ COMMITTED` is not lost | Unreleased |
+| `shell/test-fix-definer-placeholder.sh` (10) | `bin/create_definer.sql` stops on the placeholder password | Unreleased |
+| `shell/test-fix-export-lockwait.sh` (2) | `export_pending` caps `schema_lock_wait` at 3600 seconds | Unreleased |
+| `shell/test-fix-export-restore.sh` (37) | `restore_partition` safety: pending and restored tables, `_mpmold`, names of 64 characters, a partition archived again after its export | Unreleased |
+| `shell/test-fix-maintain-analyze-read-only.sh` (7) | `run_analyze` does nothing on a read-only server | Unreleased |
+| `shell/test-fix-maintain-long-trx-tz.sh` (7) | the age of a blocking transaction does not depend on the session time zone | Unreleased |
+| `shell/test-fix-retention-sessions.sh` (16) | manual drops and retention with more than one session | Unreleased |
+| `shell/test-fix-shell-build.sh` (6) | release bundle holds `LICENSE` and `NOTICE`; `build.sh` refuses an unlisted table file | Unreleased |
+| `shell/test-fix-shell-cold-fixture.sh` (2) | the cold tier upgrade test runs on a checkout without tags | Unreleased |
+| `shell/test-fix-shell-parquet.sh` (9) | `bin/export_parquet.sh`: file name, password quoting and redaction | Unreleased |
+| `shell/test-fix-shell-throttle.sh` (15) | `bin/throttle_on_replica_lag.sh`: options, time limit, MariaDB channels | Unreleased |
+| `shell/test-fix-shell-upgrade.sh` (12) | `bin/upgrade.sh`: dist choice, `$MYSQL`, rerun after a failure | Unreleased |
+| `shell/test-fix-completion-type.sh` (14) | `partition_data_proc`, `convert_cutover` and `undo_partition_proc` with `completion_type` `CHAIN` and `RELEASE` | Unreleased |
+| `shell/test-fix-undo-late-rows.sh` (11) | a row that arrives during `undo_partition_proc` survives | Unreleased |
 
 The `test-crash-*.sh` files start a server of their own (container `<suite container>-crash-<name>`, own volume, 700 MB), kill it with `docker kill -s KILL`, start it again on the same volume and run the same call; the helpers are in `tests/shell/crash-lib.sh`, which is not a test. Each removes its container and volume on exit. They take a few minutes each.
 
