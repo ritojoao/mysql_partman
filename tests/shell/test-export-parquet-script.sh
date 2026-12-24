@@ -79,7 +79,7 @@ run "" "${GOOD[@]}" -psecret; eq "-p: usage error" "$RC" 2
 # dry run: no tools needed, nothing executed, nothing written
 run "$TW/bin-both" "${GOOD[@]}" --dry-run
 eq "dry run: exit 0" "$RC" 0
-has "dry run: prints the output file" "$OUT" "$TW/out/events_p20260101.parquet"
+has "dry run: prints the output file" "$OUT" "$TW/out/app.events_p20260101.parquet"
 has "dry run: prints the record_export step" "$OUT" "partman.record_export('app.events', 'p20260101'"
 eq "dry run: duckdb not run" "$([[ -f "$TW/duck.log" ]] && echo ran || echo no)" "no"
 eq "dry run: target not created" "$([[ -e "$TW/out" ]] && echo yes || echo no)" "no"
