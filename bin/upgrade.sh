@@ -12,20 +12,23 @@ Reads partman.version(), applies updates/mysql_partman--<from>--<to>.sql from th
 the version of the dist file, then applies the dist file (routines, views and the event).
 
   --dry-run      print the files that would be applied, in order, and apply nothing
-  --dist FILE    dist file to install (default: the single dist/mysql_partman--*.sql of this repository)
+  --dist FILE    dist file to install (default: dist/mysql_partman--<VERSION>.sql when this repository has a
+                 VERSION file, else the single dist/mysql_partman--*.sql)
   --updates DIR  directory of update scripts (default: updates/ of this repository)
 
 Everything after -- is passed to the mysql client, for example: -- -h db.example.com -u admin -p
-The client binary is $MPM_CLIENT (default mysql). The script never reads or sets a password itself.
+The client binary is $MPM_CLIENT, else $MYSQL (default mysql). The script never reads or sets a password itself.
 
 If the installed version already equals the dist version, it prints "already at X" and still applies the
 dist file again: the routines use DROP IF EXISTS, so this is safe. A newer installed version is refused.
+An update script that answers "partman: update <from>--<to> already applied" is skipped, so a run that
+stopped half way can be repeated.
 Exit codes: 0 done, 1 error, 2 partman is not installed, 64 usage.
 EOF
 }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CLIENT="${MPM_CLIENT:-mysql}"
+CLIENT="${MPM_CLIENT:-${MYSQL:-mysql}}"
 DRY=0
 DIST=""
 UPDATES="$ROOT/updates"
@@ -53,7 +56,10 @@ version_gt() {
 }
 
 # dist file and target version
-if [[ -z "$DIST" ]]; then
+if [[ -z "$DIST" && -f "$ROOT/VERSION" ]]; then
+  # a clone keeps the install files of older releases in dist/: take the one of VERSION
+  DIST="$ROOT/dist/mysql_partman--$(tr -d '[:space:]' < "$ROOT/VERSION").sql"
+elif [[ -z "$DIST" ]]; then
   shopt -s nullglob
   found=("$ROOT"/dist/mysql_partman--*.sql)
   shopt -u nullglob
@@ -103,12 +109,24 @@ done
 
 if (( DRY )); then
   echo "dry run: installed $INSTALLED, target $TARGET, nothing applied"
-  for f in "${FILES[@]}" "$DIST"; do echo "  $(basename "$f")"; done
+  for f in ${FILES[@]+"${FILES[@]}"} "$DIST"; do echo "  $(basename "$f")"; done
   exit 0
 fi
 
-for f in "${FILES[@]}" "$DIST"; do
-  echo "applying $(basename "$f")"
-  "$CLIENT" "$@" < "$f" || die "failed on $(basename "$f"); stopped"
+ERRF="$(mktemp)"
+trap 'rm -f "$ERRF"' EXIT
+
+for f in ${FILES[@]+"${FILES[@]}"} "$DIST"; do
+  name="$(basename "$f")"
+  echo "applying $name"
+  # stderr still reaches the terminal as it comes (tee), and is kept to recognise an update already applied
+  if ! { "$CLIENT" "$@" < "$f" 2>&1 1>&3 | tee "$ERRF" >&2; } 3>&1; then
+    step="${name#mysql_partman--}"; step="${step%.sql}"
+    if [[ "$f" != "$DIST" ]] && grep -qF "partman: update $step already applied" "$ERRF"; then
+      echo "skipping $name: already applied"
+      continue
+    fi
+    die "failed on $name; stopped"
+  fi
 done
 echo "upgraded $INSTALLED -> $TARGET"
