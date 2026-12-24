@@ -26,7 +26,14 @@ It reads `information_schema` and `performance_schema`, and writes `partman.part
 - `--definer` naming another account than the one that runs the install file needs `SET_USER_ID`
   (or `SUPER`) for that account. Without it, install as the definer itself.
 - Anyone with `EXECUTE` on a `partman` procedure acts with the definer's privileges on every table the
-  definer can alter. Grant `EXECUTE` on `partman` only to administrators.
+  definer can alter. Grant `EXECUTE` on `partman` only to administrators. Application accounts get at most
+  `SELECT` on `partman.status` and `partman.partitions`.
+- In particular, `partition_data_proc` and `undo_partition_proc` copy rows between tables and delete them, so
+  `EXECUTE` on them is read and delete access to everything the definer reaches.
+- Table names in the schemas `mysql`, `sys`, `partman`, `information_schema` and `performance_schema` are
+  refused. This does not protect the tables of other schemas.
+- The owner account of `bin/create_definer.sql` holds `TRIGGER`, needed to see the triggers of a table. That
+  privilege also allows creating and dropping triggers.
 - Anyone who can write `partman.part_config` decides which tables are maintained and which partitions
   are dropped by retention. Treat `INSERT`/`UPDATE` on it as the right to drop data.
 - `retention_keep_table = 0` drops partitions for good. The default is 1 (archive by `EXCHANGE`).
