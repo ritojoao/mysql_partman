@@ -7,7 +7,8 @@ DELIMITER $$
 -- partition (no lower bound) and pmax are never split. A partition with more than pmax_repair_max_rows
 -- rows is refused with an alert in part_log and the message in the result, and left as it is, as are
 -- partitions whose pieces would pass max_partitions_per_run, 8192 partitions in the table, or reuse the
--- name of another partition. Pieces start at the lower bound and step by the interval; the last
+-- name of another partition, and in a real run while a transaction open longer than long_trx_threshold holds a
+-- metadata lock on the table. Pieces start at the lower bound and step by the interval; the last
 -- one ends at the old upper bound. Logged as gap_fill. Result set and partman.partman_result, one row
 -- per statement or refusal: action, statement, message (statement is NULL on a refusal).
 -- A real run holds GET_LOCK('partman.maintenance') like the scheduled run does (waiting up to the table's
@@ -43,6 +44,8 @@ BEGIN
   DECLARE v_locked BOOL DEFAULT FALSE;
   DECLARE v_dlocked BOOL DEFAULT FALSE;
   DECLARE v_pd, v_undo TINYINT;
+  DECLARE v_trx INT UNSIGNED;
+  DECLARE v_blk VARCHAR(80);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     IF v_dlocked THEN
@@ -65,9 +68,9 @@ BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch,
-         sub_partitions, partition_data_directory, datetime_string
+         sub_partitions, partition_data_directory, datetime_string, long_trx_threshold
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch,
-         v_sn, v_dd, v_dts
+         v_sn, v_dd, v_dts, v_trx
     FROM part_config WHERE id = v_id;
   SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   CALL _parse_interval(v_ptype, v_interval, v_n, v_unit);
@@ -189,6 +192,31 @@ BEGIN
       IF EXISTS (SELECT 1 FROM _partition_bounds WHERE name <> v_name
                   AND LOCATE(CONCAT('PARTITION ', _qi(name), ' VALUES'), v_list) > 0) THEN
         SET v_msg = CONCAT('partition ', v_name, ' not split: a piece would take the name of another partition');
+      END IF;
+    END IF;
+
+    -- the check of _maintain_core: behind such a transaction the ALTER would queue, and every new query behind it
+    IF v_msg IS NULL AND NOT v_dry AND v_trx > 0 THEN
+      SET v_blk = NULL;
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
+        -- SYSDATE() is the real clock; NOW() follows SET timestamp. trx_started is in the server's time zone,
+        -- the session may be in another one (the table's)
+        SET v_blk = (SELECT th.PROCESSLIST_ID
+                       FROM performance_schema.metadata_locks AS ml
+                       JOIN performance_schema.threads AS th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+                       JOIN information_schema.INNODB_TRX AS trx ON trx.trx_mysql_thread_id = th.PROCESSLIST_ID
+                      WHERE ml.OBJECT_TYPE = 'TABLE' AND ml.LOCK_STATUS = 'GRANTED'
+                        AND ml.OBJECT_SCHEMA = v_schema
+                        AND ml.OBJECT_NAME = v_table
+                        AND th.PROCESSLIST_ID <> CONNECTION_ID()
+                        AND TIMESTAMPDIFF(SECOND, trx.trx_started, CONVERT_TZ(SYSDATE(), @@SESSION.time_zone, 'SYSTEM')) > v_trx
+                      ORDER BY trx.trx_started
+                      LIMIT 1);
+      END;
+      IF v_blk IS NOT NULL THEN
+        SET v_msg = CONCAT('partition ', v_name, ' not split: session ', v_blk,
+                           ' holds a metadata lock in a long transaction');
       END IF;
     END IF;
 
