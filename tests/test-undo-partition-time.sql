@@ -1,5 +1,5 @@
 -- undo_partition and undo_partition_proc on time partitions: REMOVE PARTITIONING at once, or the rows moved in
--- batches into an unpartitioned table with each emptied partition dropped, the stop and the resume, keep_partitions,
+-- batches into an unpartitioned table with no partition dropped on the way, the stop and the resume, keep_partitions,
 -- the empty-table fast path and the refusals
 CALL tap.plan(52);
 CALL tap.set_now('2026-11-10 12:00:00');
@@ -42,8 +42,8 @@ CALL tap.query_is('SELECT COUNT(*) FROM t.b_plain', '4', 'the oldest partition m
 CALL tap.query_is('SELECT COUNT(*) FROM t.b', '4', '4 rows left in the partitioned table');
 CALL tap.query_is('SELECT undo_in_progress FROM partman.part_config WHERE table_name = ''b''', '1', 'undo marker set');
 CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''b'' AND message LIKE ''stopped after 2 batches%''', '1', 'stop logged');
-CALL tap.hasnt_partition('t', 'b', 'p20261110', 'the emptied oldest partition was dropped');
-CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''b'' AND action = ''undo'' AND statement LIKE ''%DROP PARTITION `p20261110`''', '1', 'drop logged');
+CALL tap.has_partition('t', 'b', 'p20261110', 'the emptied oldest partition is kept until the end');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE table_name = ''b'' AND action = ''undo'' AND statement LIKE ''%DROP PARTITION%''', '0', 'no partition dropped');
 
 -- the table is off limits meanwhile
 CALL tap.set_now('2026-11-14 12:00:00');
