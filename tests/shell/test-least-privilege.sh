@@ -35,7 +35,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tap_plan 50
+tap_plan 53
 q "DROP USER IF EXISTS $OWNER_ACCT, '$APP'@'$APP_HOST'" >/dev/null 2>&1
 
 # --- the account ---------------------------------------------------------------------------------
@@ -149,6 +149,22 @@ eq "drop_partition_time, keep into the retention schema" \
 eq "drop_partition_time archived the five expired partitions" \
   "$(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 't_archive' AND TABLE_NAME LIKE 'ev\_p%'")" "5"
 
+# --- the staged drain sees the triggers of the table: information_schema shows them only with TRIGGER ----
+drain_tg() {   # drain_tg TIMESTAMP TABLE: a table with a row in pmax and triggers, drained with method stage
+  q "CREATE TABLE t.$2 (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
+  app "$1" "CALL partman.create_partition('t.$2', 'created_at', '1 day', NULL)" >/dev/null
+  q "INSERT INTO t.$2 (created_at) VALUES ('2027-06-01 08:00:00');
+     CREATE TABLE t.${2}_audit (op CHAR(3));
+     CREATE TRIGGER t.${2}_ai AFTER INSERT ON t.$2 FOR EACH ROW INSERT INTO t.${2}_audit VALUES ('ins');
+     CREATE TRIGGER t.${2}_ad AFTER DELETE ON t.$2 FOR EACH ROW INSERT INTO t.${2}_audit VALUES ('del')"
+  app "$1" "CALL partman.partition_data_proc('t.$2', NULL, '{\"method\": \"stage\"}')"
+}
+drop_tg() { q "DROP TABLE t.$1, t.${1}_audit; DELETE FROM partman.part_config WHERE table_name = '$1'"; }
+out=$(drain_tg '2026-11-16 12:00:00' tg)
+if [[ "$out" == *"partman: the table has triggers"* ]]; then pass "staged drain refused: the owner sees the triggers"; else fail "staged drain refused: the owner sees the triggers" "$out"; fi
+eq "no trigger fired" "$(q "SELECT COUNT(*) FROM t.tg_audit")" "0"
+drop_tg tg
+
 # --- the long-transaction pre-check needs PROCESS and two performance_schema tables ---------------
 ps_on=$(q "SELECT @@performance_schema")
 q "UPDATE partman.part_config SET long_trx_threshold = 2, lock_wait_timeout = 1, lock_retries = 0 WHERE table_name = 'ev'"
@@ -195,9 +211,9 @@ app '2026-11-30 12:00:00' "CALL partman.run_maintenance_table('t.ev', 0, FALSE)"
 eq "after the GRANT maintenance catches up" "$(parts t ev | grep -c 'p20261130')" "1"
 
 # --- the variant: grants per schema --------------------------------------------------------------
-q "REVOKE SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON *.* FROM $OWNER_ACCT;
-   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON \`t\`.* TO $OWNER_ACCT;
-   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX ON \`t_archive\`.* TO $OWNER_ACCT"
+q "REVOKE SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON *.* FROM $OWNER_ACCT;
+   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON \`t\`.* TO $OWNER_ACCT;
+   GRANT SELECT, INSERT, DELETE, ALTER, CREATE, DROP, INDEX, TRIGGER ON \`t_archive\`.* TO $OWNER_ACCT"
 q "CREATE DATABASE u; CREATE TABLE u.x (id BIGINT NOT NULL AUTO_INCREMENT, created_at DATETIME NOT NULL, PRIMARY KEY (id, created_at))"
 eq "per-schema: a schema without a grant is refused" \
   "$(app '2026-11-30 12:00:00' "CALL partman.create_partition('u.x', 'created_at', '1 day', NULL)" | grep -c 'partman: ')" "1"
@@ -209,4 +225,7 @@ app '2026-12-05 12:00:00' "CALL partman.run_maintenance()" >/dev/null
 eq "per-schema: retention into the archive schema" "$(q "SELECT COUNT(*) FROM t_archive.ev2_p20261130")" "1"
 eq "per-schema: no new error from that run" \
   "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error' AND table_name = 'ev2'")" "0"
+eq "per-schema: staged drain refused on a table with triggers" \
+  "$(drain_tg '2026-12-05 12:00:00' tg2 | grep -c 'partman: the table has triggers')" "1"
+drop_tg tg2
 tap_finish
