@@ -6,8 +6,8 @@
 #
 #   throttle_on_replica_lag.sh [options] --max-lag SECONDS REPLICA_HOST...
 #
-# For each replica it runs SHOW REPLICA STATUS (Seconds_Behind_Source) and, when the server does not know that
-# statement, SHOW SLAVE STATUS (Seconds_Behind_Master): MariaDB before 10.5.1 and MySQL before 8.0.22. With several
+# For each replica it runs SHOW ALL SLAVES STATUS (MariaDB: every replication connection, named ones too), else SHOW
+# REPLICA STATUS (Seconds_Behind_Source), else SHOW SLAVE STATUS (MySQL before 8.0.22). With several
 # replication channels on one replica, the largest lag counts, and a channel whose SQL thread is stopped or whose lag
 # is NULL (or not a whole number) counts as lagging. When the worst lag is over --max-lag, or a replica's SQL thread is
 # stopped, its lag is NULL or unknown, it is not a replica or it cannot be read, it sets the flag on the source with
@@ -26,6 +26,9 @@
 #
 #   --max-lag SECONDS      lag above which the flag is set (required, 0 or more)
 #   --expiry SECONDS       seconds the flag lasts when set (default 120, 1 to 31536000)
+#   --query-timeout SECONDS  longest one client call may take (default 20, 1 to 3600); a replica that does not answer
+#                          in time cannot be read. Needs timeout or gtimeout (GNU coreutils) on the PATH: without one of
+#                          them only the connection is bounded (10 s)
 #   --host HOST            the source (default: the local server, through the client defaults)
 #   --port N, --user USER  connection, used for the source and for every replica
 #   --defaults-file FILE   mysql option file with the credentials ([client]); read instead of the default files
@@ -33,8 +36,8 @@
 #   --dry-run              print what would be done, change nothing
 #   -h, --help             this text
 #
-# The same account must work on the source (see Ownership) and on the replicas (REPLICATION CLIENT, or REPLICATION
-# SLAVE ADMIN on MySQL 8). Never a password on the command line or in the crontab: use --defaults-extra-file (or
+# The same account must work on the source (see Ownership) and on the replicas (REPLICATION CLIENT on MySQL,
+# REPLICA MONITOR on MariaDB). Never a password on the command line or in the crontab: use --defaults-extra-file (or
 # --defaults-file) with a file of mode 600. The client binary is $MYSQL (default mysql). When a replica cannot be
 # read, the client's error goes to stderr and the flag is set.
 # Exit codes: 0 done, 1 error, 64 usage.
@@ -56,6 +59,7 @@ SRC_HOST=""
 CONN=()
 MAX_LAG=""
 EXPIRY=120
+QTIMEOUT=20
 DRY=0
 REPLICAS=()
 DEFAULTS=()
@@ -64,12 +68,16 @@ DEFAULTS_EXTRA=""
 
 while (( $# > 0 )); do
   case "$1" in
-    --max-lag|--expiry|--host|--port|--user|--defaults-file|--defaults-extra-file)
+    --max-lag=*|--expiry=*|--query-timeout=*|--host=*|--port=*|--user=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+  esac
+  case "$1" in
+    --max-lag|--expiry|--query-timeout|--host|--port|--user|--defaults-file|--defaults-extra-file)
       [[ $# -ge 2 && -n $2 ]] || bad_usage "$1 needs a value" ;;
   esac
   case "$1" in
     --max-lag) MAX_LAG="$2"; shift 2 ;;
     --expiry) EXPIRY="$2"; shift 2 ;;
+    --query-timeout) QTIMEOUT="$2"; shift 2 ;;
     --host) SRC_HOST="$2"; shift 2 ;;
     --port) CONN+=(--port "$2"); shift 2 ;;
     --user) CONN+=(--user "$2"); shift 2 ;;
@@ -91,6 +99,9 @@ MAX_LAG=$((10#$MAX_LAG))
 [[ "$EXPIRY" =~ ^[0-9]{1,18}$ ]] || bad_usage "--expiry must be from 1 to 31536000 seconds"
 EXPIRY=$((10#$EXPIRY))
 (( EXPIRY >= 1 && EXPIRY <= 31536000 )) || bad_usage "--expiry must be from 1 to 31536000 seconds"
+[[ "$QTIMEOUT" =~ ^[0-9]{1,18}$ ]] || bad_usage "--query-timeout must be from 1 to 3600 seconds"
+QTIMEOUT=$((10#$QTIMEOUT))
+(( QTIMEOUT >= 1 && QTIMEOUT <= 3600 )) || bad_usage "--query-timeout must be from 1 to 3600 seconds"
 (( ${#REPLICAS[@]} > 0 )) || bad_usage "give at least one replica host"
 # the host names go into the text of the flag: letters, digits and . _ : - only
 for h in "${REPLICAS[@]}" ${SRC_HOST:+"$SRC_HOST"}; do
@@ -100,10 +111,16 @@ done
 if [[ -n "$DEFAULTS_FILE" ]]; then DEFAULTS+=("--defaults-file=$DEFAULTS_FILE"); fi
 if [[ -n "$DEFAULTS_EXTRA" ]]; then DEFAULTS+=("--defaults-extra-file=$DEFAULTS_EXTRA"); fi
 
+# the time limit of one client call, when this machine has a timeout command that takes -k
+LIMIT=()
+for t in timeout gtimeout; do
+  if "$t" -k 5 5 true >/dev/null 2>&1; then LIMIT=("$t" -k 5 "$QTIMEOUT"); break; fi
+done
+
 # mysql client call for one host; the option files, when given, must come first
 client() {
   local host="$1"; shift
-  "$MYSQL_BIN" ${DEFAULTS[@]+"${DEFAULTS[@]}"} ${CONN[@]+"${CONN[@]}"} ${host:+--host="$host"} \
+  ${LIMIT[@]+"${LIMIT[@]}"} "$MYSQL_BIN" ${DEFAULTS[@]+"${DEFAULTS[@]}"} ${CONN[@]+"${CONN[@]}"} ${host:+--host="$host"} \
     --batch --connect-timeout=10 "$@"
 }
 
@@ -114,14 +131,22 @@ trap 'rm -f "$ERRF"' EXIT
 # first word is Yes only when every SQL thread runs, and the lag is the largest one, or NULL when a channel has no
 # lag (NULL or not a whole number). The client's error is printed to stderr when the replica cannot be read.
 replica_state() {
-  local out
-  # --vertical, not \G: the MySQL 26.10 client refuses \G inside -e ("Unknown command '\G'").
-  if ! out="$(client "$1" --vertical -e 'SHOW REPLICA STATUS' 2>"$ERRF")"; then
-    if ! out="$(client "$1" --vertical -e 'SHOW SLAVE STATUS' 2>"$ERRF")"; then
-      echo "$PROG: replica $1: $(tr -d '\r' < "$ERRF")" >&2
-      echo unreachable; return 0
+  local out err rc stmt
+  # ALL SLAVES first: on MariaDB the other two show the default connection only. MySQL refuses it.
+  for stmt in 'SHOW ALL SLAVES STATUS' 'SHOW REPLICA STATUS' 'SHOW SLAVE STATUS'; do
+    rc=0
+    # --vertical, not \G: the MySQL 26.10 client refuses \G inside -e ("Unknown command '\G'").
+    out="$(client "$1" --vertical -e "$stmt" 2>"$ERRF")" || rc=$?
+    (( rc != 0 )) || break
+    err="$(tr -d '\r' < "$ERRF")"
+    # a time limit (124, 137 or 143) or a lost connection says nothing about the statement: do not try the next one,
+    # which on MariaDB would leave the named connections out
+    if (( ${#LIMIT[@]} > 0 && (rc == 124 || rc == 137 || rc == 143) )); then err="no answer within $QTIMEOUT s"
+    elif [[ "$err" != *'ERROR 2006'* && "$err" != *'ERROR 2013'* && "$stmt" != 'SHOW SLAVE STATUS' ]]; then continue
     fi
-  fi
+    echo "$PROG: replica $1: $err" >&2
+    echo unreachable; return 0
+  done
   out="$(tr -d '\r' <<< "$out")"
   if [[ -z "$out" ]]; then echo not-a-replica; return 0; fi
   awk -F': ' '
