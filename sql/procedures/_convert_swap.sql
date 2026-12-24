@@ -7,23 +7,32 @@ DELIMITER $$
 --   p_next   the table that takes the name p_live
 --   p_plain  the one of the two that is the plain table (p_live going forward, p_next on rollback): its primary key
 --            says which rows the other lacks
--- Steps: (1) raise the AUTO_INCREMENT of p_next to at least the counter of p_live and max(id of p_live) + p_margin,
--- before the RENAME, so p_next never hands out an id p_live handed out; (2) read the watermark, the highest key
--- of p_next; (3) one RENAME TABLE p_live TO p_park, p_next TO p_live under lock_wait_timeout = p_lwt (retried by _exec
--- as the part_config row says); no LOCK TABLES, so the same sequence runs on MySQL and MariaDB; (4) when p_tail,
--- the rows of p_park from the watermark up that p_live lacks (_convert_tail). A failure before the RENAME leaves the
--- names as they were. @partman_cv_swapped is 1 from the moment the RENAME has succeeded.
+-- Steps: (1) read the watermark, the highest key of p_next, when the first primary key column is the AUTO_INCREMENT
+-- one; any other key may get new rows below it, so then there is none and the tail looks at every row; (2) before
+-- every attempt of the RENAME, raise the AUTO_INCREMENT of p_next to at least the counter of p_live and
+-- max(id of p_live) + p_margin, so p_next never hands out an id p_live handed out (p_live takes inserts while the
+-- RENAME waits); (3) one RENAME TABLE p_live TO p_park, p_next TO p_live under lock_wait_timeout = p_lwt (retried as
+-- the part_config row says); no LOCK TABLES, so the same sequence runs on MySQL and MariaDB; then, when p_cfg_name is
+-- not NULL, the part_config row is renamed to it at once; (4) when p_tail, the rows of p_park from the watermark up
+-- that p_live lacks (_convert_tail). A failure before the RENAME leaves the names as they were. @partman_cv_swapped is
+-- 1 from the moment the RENAME has succeeded. p_collision is NULL, or says that max(id) of p_park reached the counter
+-- given to p_next: ids may be in both tables, and the caller must fail.
 -- Rows are appended to the temporary table partman_result (action, statement, message) of the caller; p_dry
 -- runs nothing and only logs and lists the statements.
 CREATE PROCEDURE _convert_swap(IN p_cfg INT UNSIGNED, IN p_schema VARCHAR(64), IN p_live VARCHAR(64),
                                IN p_next VARCHAR(64), IN p_park VARCHAR(64), IN p_plain VARCHAR(64),
                                IN p_margin BIGINT, IN p_lwt INT UNSIGNED, IN p_batch BIGINT, IN p_dry BOOL,
-                               IN p_tail BOOL, OUT p_rows BIGINT, OUT p_wm TEXT)
+                               IN p_tail BOOL, IN p_cfg_name VARCHAR(64), OUT p_rows BIGINT, OUT p_wm TEXT,
+                               OUT p_collision TEXT)
 BEGIN
   DECLARE v_auto, v_key VARCHAR(64);
   DECLARE v_join TEXT;
   DECLARE v_c_live, v_c_next, v_target BIGINT UNSIGNED;
-  DECLARE v_max BIGINT UNSIGNED;
+  DECLARE v_max, v_new BIGINT UNSIGNED;
+  DECLARE v_try, v_retries, v_sleep INT UNSIGNED DEFAULT 0;
+  DECLARE v_errno INT DEFAULT 0;
+  DECLARE v_cols TEXT;
+  DECLARE v_wm_key BOOL;
   DECLARE v_sql TEXT;
   DECLARE v_ok BOOL;
   DECLARE v_msg TEXT;
@@ -35,7 +44,7 @@ BEGIN
     RESIGNAL;
   END;
 
-  SET p_rows = 0, p_wm = NULL, @partman_cv_swapped = 0;
+  SET p_rows = 0, p_wm = NULL, p_collision = NULL, @partman_cv_swapped = 0;
 
   -- the key of the plain table: its first primary key column finds the tail, all of them identify a row
   SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
@@ -48,54 +57,97 @@ BEGIN
    WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_plain AND INDEX_NAME = 'PRIMARY';
 
   SET SESSION lock_wait_timeout = p_lwt;
+  CALL _move_columns(p_schema, p_live, p_schema, p_next, NULL, v_cols);
 
-  -- 1. the counter
+  -- 1. the watermark
+  SELECT COUNT(*) INTO v_wm_key FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_plain AND COLUMN_NAME = v_key AND EXTRA LIKE '%auto_increment%';
+  IF v_wm_key THEN
+    CALL _convert_maxkey(p_schema, p_next, v_key, NULL, p_wm);
+  END IF;
+
+  -- 2. and 3. the counter, then the RENAME; both again on every retry
   SELECT COLUMN_NAME INTO v_auto FROM information_schema.COLUMNS
    WHERE TABLE_SCHEMA = p_schema AND TABLE_NAME = p_live AND EXTRA LIKE '%auto_increment%' LIMIT 1;
-  IF v_auto IS NOT NULL THEN
-    CALL _convert_counter(p_schema, p_live, v_c_live);
-    CALL _convert_counter(p_schema, p_next, v_c_next);
-    SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_live));
-    PREPARE partman_cv FROM @partman_cv_sql;
-    EXECUTE partman_cv;
-    DEALLOCATE PREPARE partman_cv;
-    SET v_max = COALESCE(@partman_cv_max, 0);
-    SET v_target = GREATEST(COALESCE(v_c_live, 1), v_max + p_margin, COALESCE(v_c_next, 1));
-    SET v_sql = CONCAT('ALTER TABLE ', v_qs, _qi(p_next), ' AUTO_INCREMENT = ', v_target);
-    CALL _exec(p_cfg, 'convert_cutover', v_sql, p_dry, v_ok, v_msg);
-    IF NOT v_ok THEN
+  SET v_retries = LEAST(COALESCE((SELECT lock_retries FROM part_config WHERE id = p_cfg), 3), 100),
+      v_sleep = LEAST(COALESCE((SELECT lock_retry_sleep FROM part_config WHERE id = p_cfg), 2), 3600);
+  SET v_sql = CONCAT('RENAME TABLE ', v_qs, _qi(p_live), ' TO ', v_qs, _qi(p_park), ', ', v_qs, _qi(p_next), ' TO ', v_qs, _qi(p_live));
+  attempt: LOOP
+    SET v_try = v_try + 1, v_errno = 0, v_msg = NULL;
+    IF v_auto IS NOT NULL THEN
+      CALL _convert_counter(p_schema, p_live, v_c_live);
+      CALL _convert_counter(p_schema, p_next, v_c_next);
+      SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_live));
+      PREPARE partman_cv FROM @partman_cv_sql;
+      EXECUTE partman_cv;
+      DEALLOCATE PREPARE partman_cv;
+      SET v_max = COALESCE(@partman_cv_max, 0);
+      SET v_new = GREATEST(COALESCE(v_c_live, 1), v_max + p_margin, COALESCE(v_c_next, 1));
+      IF v_target IS NULL OR v_new > v_target THEN
+        SET v_target = v_new;
+        SET @partman_cv_sql = CONCAT('ALTER TABLE ', v_qs, _qi(p_next), ' AUTO_INCREMENT = ', v_target);
+        CALL _exec(p_cfg, 'convert_cutover', @partman_cv_sql, p_dry, v_ok, v_msg);
+        IF NOT v_ok THEN
+          SET SESSION lock_wait_timeout = v_old_lwt;
+          CALL _fail(CONCAT('cutover aborted, no name changed: ', v_msg));
+        END IF;
+        INSERT INTO partman_result (action, statement, message)
+        VALUES ('auto_increment', CONCAT('ALTER TABLE ', v_qs, _qi(p_next), ' AUTO_INCREMENT = ', v_target),
+                CONCAT(IF(p_dry, 'would raise', 'raised'), ' the counter of ', p_next, ' from ', COALESCE(v_c_next, 1), ' to ',
+                       v_target, ' (counter of ', p_live, ' ', COALESCE(v_c_live, 1), ', max id ', v_max, ', margin ', p_margin, ')'));
+      END IF;
+    END IF;
+    IF p_dry THEN
+      CALL _exec(p_cfg, 'convert_cutover', v_sql, p_dry, v_ok, v_msg);
+      LEAVE attempt;
+    END IF;
+    BEGIN
+      DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        GET DIAGNOSTICS CONDITION 1 v_errno = MYSQL_ERRNO, v_msg = MESSAGE_TEXT;
+      SET @partman_ddl = v_sql;
+      PREPARE partman_ddl FROM @partman_ddl;
+      EXECUTE partman_ddl;
+    END;
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+      DEALLOCATE PREPARE partman_ddl;
+      SET @partman_ddl = NULL;
+    END;
+    IF v_errno = 0 THEN
+      CALL _log(p_cfg, 'convert_cutover', 'ok', v_sql, NULL);
+      LEAVE attempt;
+    ELSEIF v_errno IN (1205, 1213) AND v_try <= v_retries THEN
+      CALL _log(p_cfg, 'convert_cutover', 'retry', v_sql, CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
+      DO SLEEP(v_sleep);
+    ELSE
+      CALL _log(p_cfg, 'convert_cutover', 'error', v_sql, CONCAT('attempt ', v_try, ', errno ', v_errno, ': ', v_msg));
       SET SESSION lock_wait_timeout = v_old_lwt;
       CALL _fail(CONCAT('cutover aborted, no name changed: ', v_msg));
     END IF;
-    INSERT INTO partman_result (action, statement, message)
-    VALUES ('auto_increment', v_sql, CONCAT(IF(p_dry, 'would raise', 'raised'), ' the counter of ', p_next, ' from ',
-            COALESCE(v_c_next, 1), ' to ', v_target, ' (counter of ', p_live, ' ', COALESCE(v_c_live, 1), ', max id ', v_max,
-            ', margin ', p_margin, ')'));
-  END IF;
-
-  -- 2. the watermark
-  SET @partman_cv_sql = CONCAT('SELECT CAST(MAX(', _qi(v_key), ') AS CHAR) INTO @partman_cv_wm FROM ', v_qs, _qi(p_next));
-  PREPARE partman_cv FROM @partman_cv_sql;
-  EXECUTE partman_cv;
-  DEALLOCATE PREPARE partman_cv;
-  SET p_wm = @partman_cv_wm;
-
-  -- 3. the RENAME
-  SET v_sql = CONCAT('RENAME TABLE ', v_qs, _qi(p_live), ' TO ', v_qs, _qi(p_park), ', ', v_qs, _qi(p_next), ' TO ', v_qs, _qi(p_live));
-  CALL _exec(p_cfg, 'convert_cutover', v_sql, p_dry, v_ok, v_msg);
+  END LOOP;
   SET SESSION lock_wait_timeout = v_old_lwt;
-  IF NOT v_ok THEN
-    CALL _fail(CONCAT('cutover aborted, no name changed: ', v_msg));
-  END IF;
   INSERT INTO partman_result (action, statement, message)
   VALUES ('rename', v_sql, IF(p_dry, 'would swap the names in one atomic statement', 'swapped the names in one atomic statement'));
   IF NOT p_dry THEN
     SET @partman_cv_swapped = 1;
+    IF p_cfg_name IS NOT NULL THEN
+      UPDATE part_config SET table_name = p_cfg_name WHERE id = p_cfg;
+    END IF;
+    IF v_auto IS NOT NULL THEN
+      SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_park));
+      PREPARE partman_cv FROM @partman_cv_sql;
+      EXECUTE partman_cv;
+      DEALLOCATE PREPARE partman_cv;
+      SET v_max = COALESCE(@partman_cv_max, 0);
+      IF v_max >= v_target THEN
+        SET p_collision = CONCAT('id collision, ids ', v_target, ' to ', v_max, ' of ', p_park, ' may be reused in ', p_live);
+      END IF;
+    END IF;
   END IF;
 
   -- 4. the tail
-  SET v_sql = CONCAT('INSERT INTO ', v_qs, _qi(p_live), ' SELECT o.* FROM ', v_qs, _qi(p_park), ' o WHERE o.', _qi(v_key),
-                     IF(p_wm IS NULL, ' IS NOT NULL', CONCAT(' >= ', QUOTE(p_wm))),
+  SET v_sql = CONCAT('INSERT INTO ', v_qs, _qi(p_live), ' (', v_cols, ') SELECT ', v_cols, ' FROM ', v_qs, _qi(p_park),
+                     ' o WHERE o.', _qi(v_key), IF(p_wm IS NULL, ' IS NOT NULL', CONCAT(' >= ', p_wm)),
                      ' AND NOT EXISTS (SELECT 1 FROM ', v_qs, _qi(p_live), ' n WHERE ', v_join, ')');
   IF NOT p_tail THEN
     INSERT INTO partman_result (action, statement, message) VALUES ('tail', NULL, 'skipped (copy_back is off)');

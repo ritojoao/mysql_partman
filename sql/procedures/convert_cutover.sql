@@ -16,8 +16,8 @@ DELIMITER $$
 -- Options, all optional:
 --   dry_run              true = validate, then return the plan and the statements without running them
 --   auto_increment_margin  default 1000: the counter of p_new goes to at least max(id of p_table) + margin, and at
---                        least the counter of p_table, before the RENAME (ids handed out to the old table between
---                        that read and the RENAME stay below it)
+--                        least the counter of p_table, before every attempt of the RENAME (ids handed out to the old
+--                        table during one attempt must stay below it, else the call fails with "id collision")
 --   lock_wait_timeout    seconds for the ALTER and the RENAME (default: the table's lock_wait_timeout in part_config).
 --                        A transaction that holds a metadata lock on p_table makes the RENAME wait; after that time
 --                        (and lock_retries tries, lock_retry_sleep apart, from part_config) the call stops with
@@ -32,8 +32,10 @@ DELIMITER $$
 --                        copy_back), and the part_config row is named p_new again. Call it as
 --                        convert_cutover(t, t_new, '{"rollback": true}'): the same two names as the forward call
 --   copy_back            rollback only, default true
--- After the RENAME a failure (the tail, the verification) leaves the names swapped and says so; the rollback call
--- restores them. Result set and partman.partman_result, one row per step: step, action, statement, message.
+-- The part_config row follows the live table: forward, once the RENAME and the tail are done, before the verification;
+-- rollback, together with the RENAME. After the RENAME a failure (the tail, the verification, an id collision) leaves
+-- the names swapped and says so; after a forward call the rollback call restores them. Rollback copies inserted rows
+-- only: updates and deletes made on the partitioned table are not copied back (deleted rows reappear). Result set and partman.partman_result, one row per step: step, action, statement, message.
 -- Takes GET_LOCK('partman.maintenance') like the scheduled run (so maintenance never works on the tables in
 -- between) and GET_LOCK('partman_data_<id>') so no partition_data_proc runs. A dry run takes neither.
 CREATE PROCEDURE convert_cutover(IN p_table VARCHAR(261), IN p_new VARCHAR(261), IN p_options JSON)
@@ -54,6 +56,8 @@ BEGIN
   DECLARE v_ok TINYINT;
   DECLARE v_msg TEXT;
   DECLARE v_where TEXT;
+  DECLARE v_collision TEXT;
+  DECLARE v_gen VARCHAR(64);
   DECLARE v_locked, v_dlocked, v_started BOOL DEFAULT FALSE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -66,9 +70,13 @@ BEGIN
     END IF;
     IF v_started THEN
       CALL _log(v_id, 'convert_cutover', 'error', NULL,
-                CONCAT(IF(COALESCE(@partman_cv_swapped, 0) = 1,
-                          CONCAT('failed after the RENAME, the names are swapped (convert_cutover(', p_table, ', ', p_new, ', {"rollback": true}) restores them): '),
-                          'failed, no name changed: '), v_msg));
+                CONCAT(CASE
+                         WHEN COALESCE(@partman_cv_swapped, 0) = 0 THEN 'failed, no name changed: '
+                         WHEN v_rollback THEN CONCAT('rollback failed after the RENAME: ', p_table, ' is the plain table again and part_config names ',
+                                                     p_new, '. Updates and deletes made on the partitioned table are not copied back, and its new rows may be missing from ',
+                                                     p_table, ': compare them before dropping ', p_new, ': ')
+                         ELSE CONCAT('failed after the RENAME, the names are swapped (convert_cutover(', p_table, ', ', p_new, ', {"rollback": true}) restores them): ')
+                       END, v_msg));
     END IF;
     RESIGNAL;
   END;
@@ -170,6 +178,17 @@ BEGIN
       CALL _fail(CONCAT('no primary key: ', v_ts, '.', v_old));
     END IF;
   END IF;
+  -- a column generated on one side only would be recomputed by a copy, and its stored values lost
+  IF NOT v_rollback OR v_copyback THEN
+    SELECT MIN(a.COLUMN_NAME) INTO v_gen
+      FROM information_schema.COLUMNS a
+      JOIN information_schema.COLUMNS b ON b.TABLE_SCHEMA = a.TABLE_SCHEMA AND b.COLUMN_NAME = a.COLUMN_NAME
+     WHERE a.TABLE_SCHEMA = v_ts AND a.TABLE_NAME = v_tn AND b.TABLE_NAME = IF(v_rollback, v_old, v_nn)
+       AND COALESCE(a.GENERATION_EXPRESSION, '') <> COALESCE(b.GENERATION_EXPRESSION, '');
+    IF v_gen IS NOT NULL THEN
+      CALL _fail(CONCAT('the two tables differ in the generated column ', v_gen));
+    END IF;
+  END IF;
   SELECT partition_data_in_progress, undo_in_progress,
          LEAST(GREATEST(COALESCE(v_lwt_opt, lock_wait_timeout), 1), 3600)
     INTO v_pd, v_undo, v_lwt FROM part_config WHERE id = v_id;
@@ -210,18 +229,14 @@ BEGIN
     SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
      WHERE TABLE_SCHEMA = v_ts AND TABLE_NAME = v_tn AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1;
     IF v_pre THEN
-      SET @partman_cv_sql = CONCAT('SELECT CAST(MAX(', _qi(v_key), ') AS CHAR) INTO @partman_cv_wm FROM ', _qi(v_ns), '.', _qi(v_nn));
-      PREPARE partman_cv FROM @partman_cv_sql;
-      EXECUTE partman_cv;
-      DEALLOCATE PREPARE partman_cv;
-      SET v_wm0 = @partman_cv_wm;
+      CALL _convert_maxkey(v_ns, v_nn, v_key, NULL, v_wm0);
       IF v_wm0 IS NULL THEN
         INSERT INTO partman_result (action, message) VALUES ('pre_verify', 'skipped: the new table is empty');
       ELSEIF v_dry THEN
         INSERT INTO partman_result (action, message)
-        VALUES ('pre_verify', CONCAT('would compare ', p_table, ' and ', p_new, ' where ', _qi(v_key), ' < ', QUOTE(v_wm0)));
+        VALUES ('pre_verify', CONCAT('would compare ', p_table, ' and ', p_new, ' where ', _qi(v_key), ' < ', v_wm0));
       ELSE
-        SET v_where = CONCAT(_qi(v_key), ' < ', QUOTE(v_wm0));
+        SET v_where = CONCAT(_qi(v_key), ' < ', v_wm0);
         CALL _convert_verify_core(v_id, v_ts, v_tn, v_ns, v_nn, NULL, v_where, 1, v_rs, v_rn, v_cs, v_cn, v_ok, v_msg);
         IF NOT v_ok THEN
           CALL _fail(CONCAT('verification failed before the swap, nothing changed: ', v_msg));
@@ -232,7 +247,8 @@ BEGIN
       INSERT INTO partman_result (action, message) VALUES ('pre_verify', 'skipped (pre_verify is off)');
     END IF;
 
-    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, v_rows, v_wm);
+    CALL _convert_swap(v_id, v_ts, v_tn, v_nn, v_old, v_tn, v_margin, v_lwt, v_batch, v_dry, TRUE, NULL,
+                       v_rows, v_wm, v_collision);
 
     IF v_dry THEN
       INSERT INTO partman_result (action, message)
@@ -241,39 +257,50 @@ BEGIN
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_tn), ' WHERE id = ', v_id),
               CONCAT('would name the part_config row ', v_tn, ' instead of ', v_nn));
     ELSE
+      -- the RENAME and the tail are done: part_config follows the live table whatever the checks below say
+      UPDATE part_config SET table_name = v_tn WHERE id = v_id;
+      IF v_collision IS NOT NULL THEN
+        CALL _fail(v_collision);
+      END IF;
       -- the old table is frozen, the new one takes writes: compare up to the highest key of the old one
-      CALL _convert_maxkey(v_ts, v_old, v_key, v_wm0);
-      SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', QUOTE(v_wm0)));
+      CALL _convert_maxkey(v_ts, v_old, v_key, NULL, v_wm0);
+      SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', v_wm0));
       CALL _convert_verify_core(v_id, v_ts, v_old, v_ts, v_tn, NULL, v_where, 1, v_rs, v_rn, v_cs, v_cn, v_ok, v_msg);
       IF NOT v_ok THEN
+        CALL _log(v_id, 'convert_cutover', 'error', NULL,
+                  CONCAT('part_config names ', v_tn, '. Rows above the highest key of ', v_old, ' were not compared. An update or delete made on ',
+                         v_tn, ' since the swap also shows as a difference, and a rollback does not copy it back: ', v_msg));
         CALL _fail(CONCAT('verification failed after the swap (names are swapped, rollback restores them): ', v_msg));
       END IF;
       INSERT INTO partman_result (action, message) VALUES ('verify', v_msg);
-      UPDATE part_config SET table_name = v_tn WHERE id = v_id;
       CALL _log(v_id, 'convert_cutover', 'ok', NULL,
                 CONCAT('done: ', p_table, ' is the partitioned table, ', v_old, ' the old one; ', v_rows, ' tail rows; part_config row now ', v_tn));
       INSERT INTO partman_result (action, message) VALUES ('config', CONCAT('part_config row renamed from ', v_nn, ' to ', v_tn));
     END IF;
   ELSE
     -- ---- rollback: swap back, copy rows written to the partitioned table, verify, config ----
-    CALL _convert_swap(v_id, v_ts, v_tn, v_old, v_nn, v_old, v_margin, v_lwt, v_batch, v_dry, v_copyback, v_rows, v_wm);
+    CALL _convert_swap(v_id, v_ts, v_tn, v_old, v_nn, v_old, v_margin, v_lwt, v_batch, v_dry, v_copyback, v_nn,
+                       v_rows, v_wm, v_collision);
     IF v_dry THEN
       INSERT INTO partman_result (action, statement, message)
       VALUES ('config', CONCAT('UPDATE part_config SET table_name = ', QUOTE(v_nn), ' WHERE id = ', v_id),
               CONCAT('would name the part_config row ', v_nn));
     ELSE
+      -- _convert_swap has named the part_config row p_new, together with the RENAME
+      IF v_collision IS NOT NULL THEN
+        CALL _fail(v_collision);
+      END IF;
       IF v_copyback THEN
         SELECT COLUMN_NAME INTO v_key FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = v_ts AND TABLE_NAME = v_tn AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1;
-        CALL _convert_maxkey(v_ns, v_nn, v_key, v_wm0);
-        SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', QUOTE(v_wm0)));
+        CALL _convert_maxkey(v_ns, v_nn, v_key, NULL, v_wm0);
+        SET v_where = IF(v_wm0 IS NULL, '1 = 0', CONCAT(_qi(v_key), ' <= ', v_wm0));
         CALL _convert_verify_core(v_id, v_ts, v_tn, v_ns, v_nn, NULL, v_where, 1, v_rs, v_rn, v_cs, v_cn, v_ok, v_msg);
         IF NOT v_ok THEN
           CALL _fail(CONCAT('rollback done but the tables differ: ', v_msg));
         END IF;
         INSERT INTO partman_result (action, message) VALUES ('verify', v_msg);
       END IF;
-      UPDATE part_config SET table_name = v_nn WHERE id = v_id;
       CALL _log(v_id, 'convert_cutover', 'ok', NULL,
                 CONCAT('rolled back: ', p_table, ' is the plain table, ', p_new, ' the partitioned one; ', v_rows,
                        ' rows copied back; part_config row now ', v_nn));

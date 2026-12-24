@@ -4,7 +4,8 @@ DELIMITER $$
 
 -- Behind convert_verify and convert_cutover: count rows and checksum the rows of schema.table (source) and of the
 -- other table (new), the same WHERE on both, and log one convert_verify row (ok or error) for p_cfg.
--- p_expr: the comma list of column expressions to checksum, NULL = the first 16 columns of the source.
+-- p_expr: the comma list of column expressions to checksum, NULL = the first 16 columns of the source (binary types as
+-- HEX: CAST AS CHAR of bytes that are not text is NULL, the same for any value).
 -- p_where: a condition on both tables or NULL. p_checksum 0 = only count. It raises nothing about the comparison:
 -- p_ok is 1 when equal, p_msg says what was compared or the first check that differs ("row_count: ..." or "checksum: ...").
 -- It reads only: no lock beyond the consistent read of each statement.
@@ -22,7 +23,9 @@ BEGIN
 
   IF p_checksum AND v_expr IS NULL THEN
     SET SESSION group_concat_max_len = 65536;
-    SELECT GROUP_CONCAT(CONCAT('IFNULL(CAST(', _qi(COLUMN_NAME), ' AS CHAR), ''<null>'')') ORDER BY ORDINAL_POSITION SEPARATOR ',')
+    SELECT GROUP_CONCAT(CONCAT('IFNULL(', IF(DATA_TYPE IN ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob'),
+                                             CONCAT('HEX(', _qi(COLUMN_NAME), ')'), CONCAT('CAST(', _qi(COLUMN_NAME), ' AS CHAR)')),
+                               ', ''<null>'')') ORDER BY ORDINAL_POSITION SEPARATOR ',')
       INTO v_expr
       FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = p_ss AND TABLE_NAME = p_st AND ORDINAL_POSITION <= 16;
