@@ -2,7 +2,7 @@
 -- Convert a plain table into a partitioned one: copy it into a new partitioned table with
 -- partition_data_proc, swap the names with convert_cutover (which copies the last rows), then undo
 -- the swap with the rollback option.
--- Needs: mysql_partman installed (dist/mysql_partman--1.2.0.sql).
+-- Needs: mysql_partman installed (dist/mysql_partman--1.3.0.sql).
 -- Run:   mysql < examples/06-convert-plain-table.sql
 -- Creates schema partman_example_6 and drops it at the end.
 

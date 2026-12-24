@@ -62,7 +62,7 @@ On a managed service that account is normally the master user (`admin` on RDS an
 SQL, the administrator login on Azure):
 
 ```bash
-mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--1.2.0.sql
+mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--1.3.0.sql
 ```
 
 What the master user can and cannot do *(provider)*:
@@ -451,7 +451,7 @@ names.
 2. **Install as the master user.**
 
    ```bash
-   mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--1.2.0.sql
+   mysql -h <endpoint> -u admin -p --ssl-mode=VERIFY_IDENTITY < dist/mysql_partman--1.3.0.sql
    ```
 
    ```sql
@@ -462,7 +462,7 @@ names.
    Expected: with `log_bin_trust_function_creators = 1` the file runs with no error, also when `log_bin = 1`; with
    `log_bin_trust_function_creators = 0` and `log_bin = 1` it stops with error 1419 (write down which of the two
    your service has);
-   `version()` returns `1.2.0`.
+   `version()` returns `1.3.0`.
 
 3. **Install as a dedicated definer.** On a second scratch instance (or after `DROP DATABASE partman;`)
    create `partman` with the grants of [A dedicated definer](#a-dedicated-definer) and run the file as that

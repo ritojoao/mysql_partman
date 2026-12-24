@@ -31,7 +31,7 @@ again: update steps that are already applied are skipped.
 
 ```bash
 bin/upgrade.sh --dry-run -- -h db.example.com -u admin -p    # list the files, apply nothing
-bin/upgrade.sh --dist dist/mysql_partman--1.2.0.sql --updates updates -- -u admin -p
+bin/upgrade.sh --dist dist/mysql_partman--1.3.0.sql --updates updates -- -u admin -p
 ```
 
 What it does:
@@ -64,15 +64,46 @@ mysql -u root -p < updates/mysql_partman--0.8.0--0.9.0.sql    # refuses an unsup
 mysql -u root -p < updates/mysql_partman--0.9.0--1.0.0.sql    # no table changes (a placeholder, `DO 0;`)
 mysql -u root -p < updates/mysql_partman--1.0.0--1.1.0.sql    # refuses an unsupported server; part_config.export_target, export_format and export_warm_retention, the table part_export, the comment of part_log.action; refuses a second run
 mysql -u root -p < updates/mysql_partman--1.1.0--1.2.0.sql    # no table changes (a placeholder, `DO 0;`)
-mysql -u root -p < dist/mysql_partman--1.2.0.sql
+mysql -u root -p < updates/mysql_partman--1.2.0--1.3.0.sql    # no table changes (a placeholder, `DO 0;`)
+mysql -u root -p < dist/mysql_partman--1.3.0.sql
 ```
 
 Start at the file whose `<from>` is your installed version. Check the result with `SELECT partman.version();`.
 
+## From 1.2.0 to 1.3.0
+
+Upgrade soon if you use `undo_partition_proc`, `partition_data_proc`, `convert_cutover`, `restore_partition` or warm
+drop: 1.3.0 fixes cases where they could lose rows or updates ([CHANGELOG.md](../CHANGELOG.md)).
+
+1. Back up schema `partman` (see Rollback).
+2. Finish any `partition_data_proc`, `undo_partition_proc` or `convert_cutover` that is running, and check that no
+   restore is pending. A restore left pending by 1.2.0 has no mark in 1.3.0: see [tiered_storage.md](tiered_storage.md).
+3. If you installed with `bin/create_definer.sql`, run it again: the owner account now needs `TRIGGER`. With grants per
+   schema, add `TRIGGER` to each grant.
+4. List custom time encoders and decoders that are not `SQL SECURITY DEFINER`. Recreate each one as `DEFINER`, or the
+   maintenance of its table fails:
+
+   ```sql
+   SELECT c.table_schema, c.table_name, r.ROUTINE_SCHEMA, r.ROUTINE_NAME, r.SECURITY_TYPE
+     FROM partman.part_config c
+     JOIN information_schema.ROUTINES r
+       ON REPLACE(CONCAT(r.ROUTINE_SCHEMA, '.', r.ROUTINE_NAME), '`', '')
+          IN (REPLACE(c.time_encoder, '`', ''), REPLACE(c.time_decoder, '`', ''))
+    WHERE r.SECURITY_TYPE <> 'DEFINER';
+   ```
+
+5. Load `dist/mysql_partman--1.3.0.sql`, or run `bin/upgrade.sh`. `updates/mysql_partman--1.2.0--1.3.0.sql` changes no
+   table (it is `DO 0;`, so running it twice is harmless); routines and the event are replaced, tables and data are kept.
+
+No public routine, parameter or column changes. Some calls that ran before are now refused, because their result was
+wrong or unsafe: tables of the system schemas, tables that are not InnoDB, keys without the control column and
+`batch_interval` on a source column of another type. `bin/export_parquet.sh` now puts the schema in the file name.
+The setting `raise_on_error` is new and off by default.
+
 ## From 1.1.0 to 1.2.0
 
 1. Back up schema `partman` (see Rollback).
-2. Load `dist/mysql_partman--1.2.0.sql`, or run `bin/upgrade.sh`. `updates/mysql_partman--1.1.0--1.2.0.sql` changes no
+2. Load `dist/mysql_partman--1.3.0.sql`, or run `bin/upgrade.sh`. `updates/mysql_partman--1.1.0--1.2.0.sql` changes no
    table (it is `DO 0;`, so running it twice is harmless); routines and the event are replaced, tables and data are kept.
 
 Version 1.2.0 only adds the option `time_zone` of `create_partition` for `DATE` and `DATETIME` tables (it uses the
@@ -86,7 +117,7 @@ existing column `part_config.time_zone`; without it nothing changes). No 1.1.0 c
    (default `csv`) and `export_warm_retention` to `part_config`, which rebuilds that small table, creates
    `part_export` (the manifest of the cold tier) and rewords the comment of `part_log.action`. It changes no managed
    table and no existing value, and refuses a second run with `partman: update 1.0.0--1.1.0 already applied`.
-3. Load `dist/mysql_partman--1.2.0.sql`, or run `bin/upgrade.sh`, which does both steps. The install file is
+3. Load `dist/mysql_partman--1.3.0.sql`, or run `bin/upgrade.sh`, which does both steps. The install file is
    refused on the 1.0.0 layout with `partman: part_config has an older layout; apply updates/mysql_partman--1.0.0--1.1.0.sql first`.
 
 Nothing is exported until you set `export_target` on a table. The new routines are `export_partition`,
@@ -134,7 +165,7 @@ same definer, so routines keep the same owner:
 
 ```bash
 ./build.sh --definer 'partman_admin@%'
-bin/upgrade.sh --dist dist/mysql_partman--1.2.0.sql -- -u admin -p
+bin/upgrade.sh --dist dist/mysql_partman--1.3.0.sql -- -u admin -p
 ```
 
 Check the output file name before passing it to `--dist`.

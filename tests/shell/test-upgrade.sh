@@ -31,6 +31,8 @@ FIX10="$ROOT/tests/fixtures/mysql_partman--1.0.0.sql"
 UPD1011="$ROOT/updates/mysql_partman--1.0.0--1.1.0.sql"
 UPD1112="$ROOT/updates/mysql_partman--1.1.0--1.2.0.sql"
 FIX11="$ROOT/tests/fixtures/mysql_partman--1.1.0.sql"
+UPD1213="$ROOT/updates/mysql_partman--1.2.0--1.3.0.sql"
+FIX12="$ROOT/tests/fixtures/mysql_partman--1.2.0.sql"
 
 # has desc text pattern: text must contain pattern (fixed string).
 has() {
@@ -65,11 +67,11 @@ ALLCOLS="$COLS, offset_id, IFNULL(date_trunc_interval, 'NULL'), infinite_time_pa
       retention_keep_index, IFNULL(maintenance_order, 'NULL'), IFNULL(analyze_new_partition, 'NULL'),
       long_trx_threshold, IFNULL(maintenance_last_run, 'NULL')"
 
-tap_plan 206
+tap_plan 219
 
 # Released fixtures are MySQL dumps and cannot load on MariaDB: report the whole plan as SKIP.
 if is_mariadb; then
-  for ((i = 1; i <= 206; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
+  for ((i = 1; i <= 219; i++)); do skip "upgrade check $i" "mariadb: old release fixtures cannot load on MariaDB"; done
   tap_finish
   exit 0
 fi
@@ -340,16 +342,33 @@ log110=$(q "SELECT COUNT(*) FROM partman.part_log")
 parts_before=$(parts t up)
 out=$(sql < "$UPD1112" 2>&1) && pass "update 1.1.0--1.2.0 applies" || fail "update 1.1.0--1.2.0 applies" "$out"
 eq "update 1.1.0--1.2.0 changed no table" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log110"
-out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 1.1.0" || fail "$VERSION installs over 1.1.0" "$out"
-eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+out=$(sql < "$FIX12" 2>&1) && pass "1.2.0 installs over 1.1.0" || fail "1.2.0 installs over 1.1.0" "$out"
+eq "version 1.2.0" "$(q 'SELECT partman.version()')" "1.2.0"
 eq "config row survived unchanged over 1.1.0" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg110"
-eq "status view works on $VERSION over 1.1.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
-do_sql "run_maintenance on $VERSION over 1.1.0" "CALL partman.run_maintenance()"
-eq "no errors logged on $VERSION over 1.1.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
-eq "partitions unchanged by maintenance on $VERSION over 1.1.0" "$(parts t up)" "$parts_before"
+eq "status view works on 1.2.0 over 1.1.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
+do_sql "run_maintenance on 1.2.0 over 1.1.0" "CALL partman.run_maintenance()"
+eq "no errors logged on 1.2.0 over 1.1.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on 1.2.0 over 1.1.0" "$(parts t up)" "$parts_before"
 out=$(sql < "$UPD1112" 2>&1) && pass "update 1.1.0--1.2.0 twice is harmless" || fail "update 1.1.0--1.2.0 twice is harmless" "$out"
 snapshot cols_chain_120
 same_layout "1.2.0 layout equals the 1.1.0 layout" cols_chain_110 cols_chain_120
+
+# 1.2.0 -> 1.3.0 (no table change: the update is DO 0;), same database
+cfg120=$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")
+log120=$(q "SELECT COUNT(*) FROM partman.part_log")
+parts_before=$(parts t up)
+out=$(sql < "$UPD1213" 2>&1) && pass "update 1.2.0--1.3.0 applies" || fail "update 1.2.0--1.3.0 applies" "$out"
+eq "update 1.2.0--1.3.0 changed no table" "$(q "SELECT COUNT(*) FROM partman.part_log")" "$log120"
+out=$(sql < "$DIST" 2>&1) && pass "$VERSION installs over 1.2.0" || fail "$VERSION installs over 1.2.0" "$out"
+eq "version $VERSION" "$(q 'SELECT partman.version()')" "$VERSION"
+eq "config row survived unchanged over 1.2.0" "$(q "SELECT CONCAT_WS('|', $ALLCOLS, partition_method, epoch, has_pmax, IFNULL(time_zone, 'NULL'), undo_in_progress, partition_data_in_progress) FROM partman.part_config WHERE table_name = 'up'")" "$cfg120"
+eq "status view works on $VERSION over 1.2.0" "$(q "SELECT CONCAT(table_name, ' ', partitions, ' ', partitions_left) FROM partman.status")" "up 7 8185"
+do_sql "run_maintenance on $VERSION over 1.2.0" "CALL partman.run_maintenance()"
+eq "no errors logged on $VERSION over 1.2.0" "$(q "SELECT COUNT(*) FROM partman.part_log WHERE status = 'error'")" "0"
+eq "partitions unchanged by maintenance on $VERSION over 1.2.0" "$(parts t up)" "$parts_before"
+out=$(sql < "$UPD1213" 2>&1) && pass "update 1.2.0--1.3.0 twice is harmless" || fail "update 1.2.0--1.3.0 twice is harmless" "$out"
+snapshot cols_chain_130
+same_layout "1.3.0 layout equals the 1.2.0 layout" cols_chain_120 cols_chain_130
 
 settings_chain=$(q "SELECT GROUP_CONCAT(CONCAT_WS('|', name, value, description) ORDER BY name SEPARATOR ';') FROM partman.part_settings")
 q "DROP DATABASE partman"
@@ -381,9 +400,13 @@ out=$(sql < "$FIX11" 2>&1) && pass "fresh 1.1.0 install" || fail "fresh 1.1.0 in
 snapshot cols_fresh_110
 same_layout "1.0.0 plus update equals the fresh 1.1.0 layout" cols_chain_110 cols_fresh_110
 q "DROP DATABASE partman"
-out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
+out=$(sql < "$FIX12" 2>&1) && pass "fresh 1.2.0 install" || fail "fresh 1.2.0 install" "$out"
 snapshot cols_fresh_120
-same_layout "1.1.0 plus update equals the fresh $VERSION layout" cols_chain_120 cols_fresh_120
+same_layout "1.1.0 plus update equals the fresh 1.2.0 layout" cols_chain_120 cols_fresh_120
+q "DROP DATABASE partman"
+out=$(sql < "$DIST" 2>&1) && pass "fresh $VERSION install" || fail "fresh $VERSION install" "$out"
+snapshot cols_fresh_130
+same_layout "1.2.0 plus update equals the fresh $VERSION layout" cols_chain_130 cols_fresh_130
 eq "part_settings after the upgrade equals a fresh $VERSION install" "$(q "SELECT GROUP_CONCAT(CONCAT_WS('|', name, value, description) ORDER BY name SEPARATOR ';') FROM partman.part_settings")" "$settings_chain"
 
 # ---- 0.3.0 -> 0.4.0 on a fresh 0.3.0 install ------------------------------------------------
@@ -436,5 +459,5 @@ same_layout "direct 0.5.0 upgrade layout equals fresh 0.6.0 layout" cols_direct_
 
 q "DROP DATABASE partman"
 out=$(sql < "$DIST" 2>&1) && pass "leaves a fresh $VERSION install" || fail "leaves a fresh $VERSION install" "$out"
-q "DROP TABLE tap.cols_chain_030; DROP TABLE tap.cols_chain_040; DROP TABLE tap.cols_chain_050; DROP TABLE tap.cols_chain_060; DROP TABLE tap.cols_fresh_050; DROP TABLE tap.cols_fresh_060; DROP TABLE tap.cols_direct_040; DROP TABLE tap.cols_direct_050; DROP TABLE tap.cols_direct_060; DROP TABLE tap.cols_chain_070; DROP TABLE tap.cols_fresh_070; DROP TABLE tap.cols_chain_080; DROP TABLE tap.cols_fresh_080; DROP TABLE tap.cols_chain_090; DROP TABLE tap.cols_fresh_090; DROP TABLE tap.cols_chain_100; DROP TABLE tap.cols_fresh_100; DROP TABLE tap.cols_chain_110; DROP TABLE tap.cols_fresh_110; DROP TABLE tap.cols_chain_120; DROP TABLE tap.cols_fresh_120"
+q "DROP TABLE tap.cols_chain_030; DROP TABLE tap.cols_chain_040; DROP TABLE tap.cols_chain_050; DROP TABLE tap.cols_chain_060; DROP TABLE tap.cols_fresh_050; DROP TABLE tap.cols_fresh_060; DROP TABLE tap.cols_direct_040; DROP TABLE tap.cols_direct_050; DROP TABLE tap.cols_direct_060; DROP TABLE tap.cols_chain_070; DROP TABLE tap.cols_fresh_070; DROP TABLE tap.cols_chain_080; DROP TABLE tap.cols_fresh_080; DROP TABLE tap.cols_chain_090; DROP TABLE tap.cols_fresh_090; DROP TABLE tap.cols_chain_100; DROP TABLE tap.cols_fresh_100; DROP TABLE tap.cols_chain_110; DROP TABLE tap.cols_fresh_110; DROP TABLE tap.cols_chain_120; DROP TABLE tap.cols_fresh_120; DROP TABLE tap.cols_chain_130; DROP TABLE tap.cols_fresh_130"
 tap_finish
