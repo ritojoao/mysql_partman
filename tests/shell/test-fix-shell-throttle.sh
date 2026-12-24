@@ -10,7 +10,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # For --host H: H.all answers SHOW ALL SLAVES STATUS (else a syntax error, as MySQL), H.out SHOW REPLICA STATUS,
-# H.hang sleeps, H.lost loses the connection on ALL SLAVES. Without --host the statement goes to sql.log.
+# H.hang sleeps, H.lost loses the connection on ALL SLAVES, H.down refuses every connection. Without --host the statement goes to sql.log.
 cat > "$WORK/stub" <<'STUB'
 #!/usr/bin/env bash
 host="" sql=""
@@ -24,6 +24,7 @@ done
 if [[ -z "$host" || "$host" == src ]]; then printf '%s\n' "$sql" >> "$WORK/sql.log"; exit 0; fi
 echo "$host $sql" >> "$WORK/calls.log"
 if [[ -f "$WORK/$host.hang" ]]; then exec sleep 30; fi
+if [[ -f "$WORK/$host.down" ]]; then echo "ERROR 2003 (HY000): Can't connect to MySQL server" >&2; exit 1; fi
 case "$sql" in
   "SHOW ALL SLAVES STATUS")
     if [[ -f "$WORK/$host.lost" ]]; then echo "ERROR 2013 (HY000): Lost connection" >&2; exit 1; fi
@@ -45,7 +46,7 @@ run() {
 }
 has() { if grep -qF -- "$3" <<< "$2"; then pass "$1"; else fail "$1" "have: $2" "want to contain: $3"; fi; }
 
-tap_plan 13
+tap_plan 15
 
 row Yes 9 > "$WORK/r1.out"
 run --max-lag=8 --expiry=60 --host=src --port=3306 --user=u r1
@@ -66,6 +67,11 @@ has "multi-source: the lag of a named connection counts" "$OUT" "replica m lag 9
 run --max-lag 30 m
 has "lost connection: the replica cannot be read" "$OUT" "replica m cannot be read"
 eq "lost connection: the default connection is not asked alone" "$(grep -c 'SHOW REPLICA' "$WORK/calls.log")" 0
+
+: > "$WORK/d.down"
+run --max-lag 30 d
+has "unreachable: the replica cannot be read" "$OUT" "replica d cannot be read"
+eq "unreachable: no third connection attempt" "$(grep -c '^d ' "$WORK/calls.log")" 2
 
 help="$("$SCRIPT" --help)"
 has "help: MySQL privilege" "$help" "REPLICATION CLIENT on MySQL"

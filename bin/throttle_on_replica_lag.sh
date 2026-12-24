@@ -142,6 +142,7 @@ replica_state() {
     # a time limit (124, 137 or 143) or a lost connection says nothing about the statement: do not try the next one,
     # which on MariaDB would leave the named connections out
     if (( ${#LIMIT[@]} > 0 && (rc == 124 || rc == 137 || rc == 143) )); then err="no answer within $QTIMEOUT s"
+    elif [[ "$stmt" == 'SHOW REPLICA STATUS' && "$err" =~ ERROR\ (1045|2002|2003|2005) ]]; then :  # no login: stop here
     elif [[ "$err" != *'ERROR 2006'* && "$err" != *'ERROR 2013'* && "$stmt" != 'SHOW SLAVE STATUS' ]]; then continue
     fi
     echo "$PROG: replica $1: $err" >&2
