@@ -25,6 +25,7 @@ proc: BEGIN
   DECLARE v_pmax_max VARCHAR(64);  -- MAX(control column) of the rows in pmax, as text
   DECLARE v_aschema, v_aname VARCHAR(64);
   DECLARE v_blk VARCHAR(80);
+  DECLARE v_sess_tz VARCHAR(64);
   DECLARE v_idx TEXT;
   DECLARE v_pmax_limit BIGINT UNSIGNED;
   DECLARE v_trx INT UNSIGNED;
@@ -139,6 +140,10 @@ proc: BEGIN
   -- metadata instrument or without privilege on these tables the check finds nothing and is silent.
   IF v_trx > 0 THEN
     SET v_blk = NULL;
+    -- INNODB_TRX.trx_started is in the system time zone of the server, SYSDATE() in the session's: compare both
+    -- in the system zone (the session zone is the caller's or the table's)
+    SET v_sess_tz = @@SESSION.time_zone;
+    SET SESSION time_zone = 'SYSTEM';
     BEGIN
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
       -- SYSDATE() is the real clock; NOW() follows SET timestamp
@@ -154,6 +159,7 @@ proc: BEGIN
                     ORDER BY trx.trx_started
                     LIMIT 1);
     END;
+    SET SESSION time_zone = v_sess_tz;
     IF v_blk IS NOT NULL THEN
       CALL _log(p_id, 'maintenance', 'skipped', NULL,
                 CONCAT('table skipped: session ', SUBSTRING_INDEX(v_blk, '|', 1), ' holds a metadata lock on ', v_fq,
@@ -209,7 +215,16 @@ proc: BEGIN
       PREPARE partman_q FROM @partman_q;
       EXECUTE partman_q;
       DEALLOCATE PREPARE partman_q;
-      CALL _decode_value(p_id, CAST(@partman_max AS CHAR), v_t_ref);
+      -- A text value that does not parse raises 1411 in strict mode and is NULL otherwise: the clock decides then
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1411 SET v_t_ref = NULL;
+        CALL _decode_value(p_id, CAST(@partman_max AS CHAR), v_t_ref);
+      END;
+      IF v_t_ref IS NULL AND @partman_max IS NOT NULL THEN
+        CALL _log(p_id, 'premake', 'alert', NULL,
+                  CONCAT('MAX(', v_col, ') = ', LEFT(CAST(@partman_max AS CHAR), 64), ' does not parse; premake follows the clock'));
+        SET v_t_ref = _time_now(v_pm);
+      END IF;
     END IF;
     IF v_t_ref IS NULL THEN
       SET v_t_target = v_t_last;
@@ -221,11 +236,14 @@ proc: BEGIN
       END IF;
     END IF;
     IF v_pmax_max IS NOT NULL THEN
-      CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1411 SET v_t_pmax = NULL;
+        CALL _decode_value(p_id, v_pmax_max, v_t_pmax);
+      END;
     END IF;
     grow: LOOP
       SET v_t_lo = _time_add(v_t_last, v_k * v_n, v_unit);
-      IF NOT (v_t_lo < v_t_target OR (v_pmax_max IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
+      IF NOT (v_t_lo < v_t_target OR (v_t_pmax IS NOT NULL AND v_t_lo <= v_t_pmax)) THEN
         LEAVE grow;
       END IF;
       IF v_k >= v_maxrun THEN
@@ -292,7 +310,7 @@ proc: BEGIN
   ELSEIF (v_nparts + v_k) * COALESCE(v_sn, 1) > 8192 THEN
     CALL _log(p_id, 'premake', 'alert', NULL,
               CONCAT('would exceed 8192 partitions (', v_nparts, ' + ', v_k, IF(v_sn IS NULL, '', CONCAT(', ', v_sn, ' subpartitions each')),
-                     '); nothing created'));
+                     '); nothing created: set retention or drop old partitions'));
   ELSEIF v_k > 0 AND v_list <> '' THEN
     IF v_haspmax THEN
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' REORGANIZE PARTITION pmax INTO (', v_list,
@@ -321,6 +339,11 @@ proc: BEGIN
         END IF;
         SET v_cur = (SELECT MIN(pos) FROM _partition_decoded WHERE bound_desc <> 'MAXVALUE' AND upper_t > v_t_ref);
       END IF;
+    ELSEIF v_i_max IS NOT NULL AND v_pm = 'list_columns' THEN
+      -- a LIST bound is the value stored, not an upper bound: the previous partition is the highest value below
+      -- MAX(control), whatever its position
+      SET v_aname = (SELECT name FROM _partition_layout WHERE CAST(descr AS SIGNED) < v_i_max
+                      ORDER BY CAST(descr AS SIGNED) DESC LIMIT 1);
     ELSEIF v_i_max IS NOT NULL THEN
       -- from the layout read above (before premake); the table holds only this table's rows, so no CASE guard
       SET v_cur = (SELECT MIN(pos) FROM _partition_layout

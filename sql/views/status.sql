@@ -2,7 +2,8 @@
 -- estimates or counts of the moment you read; nothing is scanned.
 --   partitions              count, pmax included (subpartitions are not counted; rows are summed over them)
 --   premade                 partitions after the current one, pmax not counted. Time: whose lower bound is
---                           after now (UTC for epoch and UUID tables). Id: after the last partition that holds rows (estimates).
+--                           after now (UTC for epoch and UUID tables; part_config.time_zone for DATE, DATETIME and text
+--                           tables that have one). Id: after the last partition that holds rows, pmax included (estimates).
 --                           A custom encoder table (range_columns_custom) shows NULL: a view cannot call time_decoder.
 --   pmax_rows_estimate      estimated rows in pmax; check_default gives an exact answer
 --                           MySQL 8 computes the InnoDB statistics of every partition whose TABLE_ROWS it reads, so a time table
@@ -44,20 +45,24 @@ SELECT c.table_schema, c.table_name,
                     MAX(CASE WHEN y.pos = y.total - y.hp THEN y.name END) AS newest,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'time' AND y.lower_desc IS NOT NULL
                               AND CASE WHEN y.ptype = 'time' AND y.lower_desc <> 'MAXVALUE'
-                                       THEN _bound_to_time(y.lower_desc, y.pm, y.ep, NULL) END > _time_now(y.pm)
+                                       THEN _bound_to_time(y.lower_desc, y.pm, y.ep, NULL) END
+                                  -- bounds that are wall clock literals of the table's zone need "now" in that zone
+                                  > COALESCE(CASE WHEN y.pm IN ('range_columns', 'range_columns_text', 'range_to_days',
+                                                               'range_to_seconds', 'range_year')
+                                                  THEN CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', y.tz) END,
+                                             _time_now(y.pm))
                              THEN 1 ELSE 0 END) AS n_future_time,
                     SUM(CASE WHEN NOT y.is_pmax AND y.ptype = 'id' AND y.pos > y.last_rows_pos THEN 1 ELSE 0 END)
                       AS n_after_rows
-               FROM (SELECT z.cid, z.ptype, z.pm, z.ep, z.hp, z.pos, z.name,
+               FROM (SELECT z.cid, z.ptype, z.pm, z.ep, z.tz, z.hp, z.pos, z.name,
                             (z.descr = 'MAXVALUE') AS is_pmax,
                             z.table_rows,
                             LAG(z.descr) OVER w AS lower_desc,
                             COUNT(*) OVER (PARTITION BY z.cid) AS total,
-                            COALESCE(MAX(CASE WHEN z.table_rows > 0 AND z.descr <> 'MAXVALUE'
-                                              THEN z.pos END) OVER (PARTITION BY z.cid), 0)
+                            COALESCE(MAX(CASE WHEN z.table_rows > 0 THEN z.pos END) OVER (PARTITION BY z.cid), 0)
                               AS last_rows_pos
                        FROM (SELECT c2.id AS cid, c2.partition_type AS ptype,
-                                    c2.partition_method AS pm, c2.epoch AS ep, c2.has_pmax AS hp,
+                                    c2.partition_method AS pm, c2.epoch AS ep, c2.time_zone AS tz, c2.has_pmax AS hp,
                                     p.PARTITION_ORDINAL_POSITION AS pos,
                                     p.PARTITION_NAME AS name,
                                     MAX(p.PARTITION_DESCRIPTION) AS descr,
@@ -67,7 +72,7 @@ SELECT c.table_schema, c.table_name,
                                JOIN information_schema.PARTITIONS AS p
                                  ON p.TABLE_SCHEMA = c2.table_schema AND p.TABLE_NAME = c2.table_name
                               WHERE p.PARTITION_NAME IS NOT NULL
-                              GROUP BY c2.id, c2.partition_type, c2.partition_method, c2.epoch, c2.has_pmax,
+                              GROUP BY c2.id, c2.partition_type, c2.partition_method, c2.epoch, c2.time_zone, c2.has_pmax,
                                        p.PARTITION_ORDINAL_POSITION, p.PARTITION_NAME) AS z
                      WINDOW w AS (PARTITION BY z.cid ORDER BY z.pos)) AS y
               GROUP BY y.cid) AS a ON a.cid = c.id;
