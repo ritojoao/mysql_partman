@@ -21,7 +21,8 @@
 --
 -- The script stops before CREATE USER while the password is empty or still the CHANGE_ME one.
 -- Re-running this file is safe: the account is created if missing, the password is NOT
--- changed on a second run, and the grants are re-applied.
+-- changed on a second run, and the grants are re-applied. An owner created by an earlier version of this file has no
+-- TRIGGER privilege: run the file again after the upgrade.
 --
 -- Prerequisites:
 --   * log_bin_trust_function_creators = 1 when the binary log is on (the default on MySQL 8).
@@ -46,8 +47,9 @@ SET @partman_owner_pass = 'CHANGE_ME_before_running';
 -- The account
 -- ---------------------------------------------------------------------------------------
 -- Stop here, with the reason in the error text, unless the password was set. SIGNAL cannot be prepared,
--- so the refusal is a SELECT from a table that does not exist.
-SET @partman_sql = IF(COALESCE(@partman_owner_pass, '') = '' OR @partman_owner_pass LIKE 'CHANGE\_ME%',
+-- so the refusal is a SELECT from a table that does not exist. LEFT, not LIKE with a backslash: under sql_mode
+-- NO_BACKSLASH_ESCAPES the pattern would not match and the placeholder would be accepted.
+SET @partman_sql = IF(COALESCE(@partman_owner_pass, '') = '' OR LEFT(@partman_owner_pass, 9) = 'CHANGE_ME',
                       'SELECT * FROM information_schema.`set @partman_owner_pass before running`', 'DO 0');
 PREPARE partman_stmt FROM @partman_sql;
 EXECUTE partman_stmt;
