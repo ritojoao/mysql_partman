@@ -1,6 +1,6 @@
 -- cold tier: SELECT * leaves INVISIBLE columns out of the file. Such a table is not exported, not replaced by a restore,
 -- and never dropped by the warm drop, whose manifest row becomes 'failed'.
-CALL tap.plan(12);
+CALL tap.plan(14);
 CALL tap.set_now('2026-11-12 12:00:00');
 SET @partman_quiet = 1;
 TRUNCATE partman.part_export;
@@ -43,5 +43,15 @@ UPDATE partman.part_export SET status = 'verified';
 CALL tap.throws_ok('CALL partman.restore_partition(''t.inv'', ''pa'', ''{"replace": true}'')', '^partman: cannot replace a table with INVISIBLE columns', 'restore does not replace it');
 CALL tap.query_is('SELECT secret FROM t.inv_pa', 'keepme2', 'the values stay');
 CALL tap.query_is('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ''t'' AND TABLE_NAME LIKE ''inv\\_pa%''', '1', 'no side table');
+
+
+-- the refused table does not stop the next one
+UPDATE partman.part_export SET status = 'failed';
+CREATE TABLE t.inv_pb LIKE t.inv_pa;
+ALTER TABLE t.inv_pb MODIFY secret VARCHAR(20);
+INSERT INTO t.inv_pb (id, created_at, secret) VALUES (3, '2026-11-09 08:00:00', 'x');
+CALL partman.export_pending('t.inv');
+CALL tap.query_is('SELECT status FROM partman.part_export WHERE partition_name = ''pb''', 'verified', 'the next archive table is exported');
+CALL tap.query_is('SELECT COUNT(*) FROM partman.part_log WHERE action = ''export'' AND status = ''error'' AND message LIKE ''pa not exported: %INVISIBLE%'' AND id = (SELECT MAX(id) FROM partman.part_log WHERE message LIKE ''pa %'')', '1', 'and the refusal is logged');
 
 CALL tap.finish();

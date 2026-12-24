@@ -9,6 +9,8 @@ DELIMITER $$
 --   p_dry_run  log and return the statement, write nothing and leave the manifest alone
 --   p_overwrite  1 = replace an existing manifest row (S3: OVERWRITE ON); 0 = an existing row is an error
 --   p_status   dry_run, verified or failed (a failed export is not an error of this call: it is in part_export and part_log)
+-- An archive table that restore_partition created ('[partman:restored]' in its comment) is refused: it may still be
+-- waiting for its load, and its export would replace the manifest of the good file.
 -- A source with INVISIBLE columns is refused: SELECT * leaves them out, so the file would lose their values.
 -- A file:/// export of an archive table that follows an export of the live partition is written to
 -- <prefix>_<partition>.archive.<ext>: the server never overwrites the older file.
@@ -39,6 +41,11 @@ BEGIN
   SELECT table_schema, table_name, lock_wait_timeout INTO v_schema, v_table, v_lwt FROM part_config WHERE id = p_id;
   CALL _export_source(p_id, p_partition, v_aschema, v_archive, v_src, v_isarch);
   SET v_sschema = IF(v_isarch, v_aschema, v_schema), v_stable = IF(v_isarch, v_archive, v_table);
+  IF v_isarch AND EXISTS (SELECT 1 FROM information_schema.TABLES
+                           WHERE TABLE_SCHEMA = v_aschema AND TABLE_NAME = v_archive
+                             AND TABLE_COMMENT LIKE '%[partman:restored]%') THEN
+    CALL _fail('cannot export a restored table: remove [partman:restored] from its comment first');
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.COLUMNS
               WHERE TABLE_SCHEMA = v_sschema AND TABLE_NAME = v_stable
                 AND EXTRA LIKE '%INVISIBLE%' AND EXTRA NOT REGEXP 'VIRTUAL|STORED') THEN

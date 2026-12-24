@@ -37,7 +37,7 @@ ALTER TABLE t.$1 DROP PARTITION p20261110;
 SQL
 }
 
-tap_plan 13
+tap_plan 18
 q "TRUNCATE partman.part_export"
 
 # ---- replace twice -----------------------------------------------------------------------------------------------
@@ -70,6 +70,24 @@ q "UPDATE partman.part_export SET finished_at = '2000-01-01'"
 q "UPDATE partman.part_config SET export_warm_retention = '1 day' WHERE table_name = 'rs'"
 do_sql "warm drop runs" "CALL partman._export_warm_drop((SELECT id FROM partman.part_config WHERE table_name = 'rs'), FALSE, @f)"
 eq "the restored table and its edits stay" "$(q "SELECT SUM(v) FROM t.$ARCH" 2>/dev/null)" "1998"
+
+# ---- export_pending between the two restore calls ------------------------------------------------------------------
+setup pd >/dev/null
+PD=pd_p20261110
+manifest() { q "SELECT CONCAT(status, ':', rows_exported, ':', target_uri) FROM partman.part_export WHERE parent_table = '$1'"; }
+good=$(manifest pd)
+q "CALL partman.restore_partition('t.pd', 'p20261110', NULL)" >/dev/null 2>&1
+do_sql "export_pending while the restore may be pending" "CALL partman.export_pending('t.pd')"
+eq "the manifest still names the good file" "$(manifest pd)" "$good"
+out=$(q "CALL partman.export_partition('t.pd', 'p20261110', '{\"overwrite\": true}')" 2>&1)
+eq "export_partition of the restored table is refused" "$(grep -c 'cannot export a restored table' <<< "$out" | tr -d ' ')" "1"
+finish pd p20261110
+eq "the restore finishes with its rows" "$(count $PD)" "2"
+# a saved original next to it is not exported as a partition of its own (the warm drop would take it later)
+q "CREATE TABLE t.${PD}_mpmold LIKE t.$PD; ALTER TABLE t.${PD}_mpmold COMMENT = ''"
+q "CALL partman.export_pending('t.pd')" >/dev/null
+eq "a saved original is not exported" "$(q "SELECT COUNT(*) FROM partman.part_export WHERE parent_table = 'pd'")" "1"
+q "DROP TABLE t.${PD}_mpmold"
 
 # ---- archive name of 64 characters --------------------------------------------------------------------------------
 setup "$LONG" >/dev/null
