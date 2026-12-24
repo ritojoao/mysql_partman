@@ -6,7 +6,10 @@ DELIMITER $$
 -- p_encoder and p_decoder are 'schema.function'; p_ctype is the DATA_TYPE and p_coltype the COLUMN_TYPE of the
 -- control column (for the length of a CHAR/VARCHAR and for unsigned). Errors:
 --   - both names must be given, each as schema.function, with only the characters of a plain identifier
---   - each must exist as a FUNCTION, be DETERMINISTIC and take exactly one parameter
+--   - each must exist as a FUNCTION, be DETERMINISTIC, be SQL SECURITY DEFINER and take exactly one parameter. An
+--     INVOKER function called from a partman procedure runs with the rights of the partman definer, so its author
+--     would get them. The check is made here, at registration: the owners of the functions must still be trusted,
+--     since a function can be replaced later
 --   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
 --   - every sampled value must fit the control column: text no longer than the column, an integer inside the
@@ -51,6 +54,13 @@ BEGIN
                       AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
                       AND IS_DETERMINISTIC = 'YES') THEN
       CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be DETERMINISTIC'));
+    END IF;
+    -- before the first call: the sample below runs the function
+    IF NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                    WHERE ROUTINE_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)
+                      AND ROUTINE_NAME = SUBSTRING_INDEX(v_raw, '.', -1) AND ROUTINE_TYPE = 'FUNCTION'
+                      AND SECURITY_TYPE = 'DEFINER') THEN
+      CALL _fail(CONCAT(IF(v_i = 1, 'time_encoder', 'time_decoder'), ' must be SQL SECURITY DEFINER'));
     END IF;
     IF (SELECT COUNT(*) FROM information_schema.PARAMETERS
          WHERE SPECIFIC_SCHEMA = SUBSTRING_INDEX(v_raw, '.', 1)

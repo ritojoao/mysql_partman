@@ -12,7 +12,8 @@ DELIMITER $$
 CREATE PROCEDURE _create_partition(IN p_table VARCHAR(261), IN p_column VARCHAR(64), IN p_type VARCHAR(8),
                                    IN p_interval VARCHAR(32), IN p_options JSON, IN p_min_premake INT)
 main: BEGIN
-  DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema VARCHAR(64);
+  DECLARE v_schema, v_table, v_col, v_method, v_last_name, v_trunc, v_rschema, v_engine VARCHAR(64);
+  DECLARE v_badkey VARCHAR(64);
   DECLARE v_ctype VARCHAR(16);
   DECLARE v_coltype, v_tz VARCHAR(64);
   DECLARE v_pm VARCHAR(32) DEFAULT 'range_columns';
@@ -76,6 +77,11 @@ main: BEGIN
   IF p_type IS NOT NULL AND p_type NOT IN ('time', 'id') THEN
     CALL _fail('type must be ''time'' or ''id''');
   END IF;
+  -- MariaDB does not validate a JSON parameter, and JSON_CONTAINS_PATH gives NULL for text it cannot parse: every
+  -- option, dry_run included, would be skipped
+  IF p_options IS NOT NULL AND COALESCE(JSON_VALID(p_options), 0) = 0 THEN
+    CALL _fail('options must be a JSON object');
+  END IF;
 
   IF NOT EXISTS (SELECT 1 FROM information_schema.TABLES
                   WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')) THEN
@@ -83,6 +89,11 @@ main: BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM part_config WHERE table_schema = v_schema AND table_name = v_table) THEN
     CALL _fail(CONCAT('already managed: ', p_table));
+  END IF;
+  -- MariaDB also partitions MyISAM and Aria, which copy and move rows without transactions
+  SELECT MAX(ENGINE) INTO v_engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table;
+  IF v_engine <> 'InnoDB' THEN
+    CALL _fail(CONCAT('table must be InnoDB, engine is ', v_engine));
   END IF;
   SELECT MAX(COLUMN_NAME), MAX(DATA_TYPE), MAX(COLUMN_TYPE), MAX(IS_NULLABLE) INTO v_col, v_ctype, v_coltype, v_nullable
     FROM information_schema.COLUMNS
@@ -581,9 +592,30 @@ main: BEGIN
         -- through the procedure: a custom decoder is a user function, which only dynamic SQL can call
         CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_min AS CHAR), v_min_t);
         CALL _decode_value_by(v_pm, v_epoch, v_dec, CAST(@partman_max AS CHAR), v_max_t);
+        -- a routine installed without strict mode gets NULL, not an error, for text that is not a time
+        IF v_start_t IS NULL AND @partman_min IS NOT NULL AND v_min_t IS NULL THEN
+          CALL _fail('the smallest value of the control column is not a valid time; fix it or pass start_partition');
+        END IF;
+        IF @partman_max IS NOT NULL AND v_max_t IS NULL THEN
+          CALL _fail('the largest value of the control column is not a valid time; fix it');
+        END IF;
       ELSE
         SET v_min_i = CAST(@partman_min AS SIGNED), v_max_i = CAST(@partman_max AS SIGNED);
       END IF;
+    END IF;
+
+    -- Every PRIMARY and UNIQUE key must hold the control column, or the ALTER fails (error 1503): checked here so
+    -- that dry_run does not approve it. The text is the server's.
+    SET v_badkey = (SELECT INDEX_NAME FROM information_schema.STATISTICS
+                     WHERE TABLE_SCHEMA = v_schema AND TABLE_NAME = v_table AND NON_UNIQUE = 0
+                     GROUP BY INDEX_NAME
+                    HAVING SUM(COALESCE(COLUMN_NAME = v_col, 0)) = 0
+                     ORDER BY INDEX_NAME <> 'PRIMARY'
+                     LIMIT 1);
+    IF v_badkey = 'PRIMARY' THEN
+      CALL _fail('A PRIMARY KEY must include all columns in the table''s partitioning function');
+    ELSEIF v_badkey IS NOT NULL THEN
+      CALL _fail('A UNIQUE INDEX must include all columns in the table''s partitioning function');
     END IF;
 
     -- First boundary, then everything up to the target maintenance would use: premake periods past the

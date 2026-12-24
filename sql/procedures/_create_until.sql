@@ -7,8 +7,13 @@ DELIMITER $$
 --   p_kind  'time' (value in p_t) or 'id' (value in p_i); must match the table
 -- Does nothing when the value is below the last bound (the partition exists). Raises an error, creating
 -- nothing, when more than max_partitions_per_run partitions are needed, when the table would pass 8192
--- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), when the
--- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)", or when the statement fails.
+-- partitions, when pmax holds more than pmax_repair_max_rows rows (splitting copies them), or when the
+-- layout is not "..., pmax VALUES LESS THAN (MAXVALUE)".
+-- Partitions are added in statements of at most 400. Each statement is atomic, the call is not: when one fails,
+-- the partitions of the earlier statements stay (DDL cannot be rolled back), the error says how many, and calling
+-- again continues from the new last bound.
+-- Unless p_bulk, no statement is run while a transaction open longer than long_trx_threshold holds a metadata
+-- lock on the table, as in maintenance.
 --   p_bulk  TRUE (partition_data_proc): the move needs the partitions, so max_partitions_per_run and the
 --           pmax_repair_max_rows check do not apply; the 8192 limit still does
 -- Unless p_bulk, it holds GET_LOCK('partman.maintenance') and GET_LOCK('partman_data_<id>', 0) and raises an error when
@@ -40,6 +45,9 @@ proc: BEGIN
   DECLARE v_old_lwt BIGINT DEFAULT @@SESSION.lock_wait_timeout;
   DECLARE v_locked, v_dlocked BOOL DEFAULT FALSE;
   DECLARE v_pd, v_undo TINYINT;
+  DECLARE v_trx INT UNSIGNED;
+  DECLARE v_blk VARCHAR(80);
+  DECLARE v_made, v_batch BIGINT DEFAULT 0;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
     IF v_dlocked THEN
@@ -56,9 +64,9 @@ proc: BEGIN
   SET @partman_run_id = NULL;
   SELECT table_schema, table_name, control_type, partition_type, partition_interval,
          max_partitions_per_run, lock_wait_timeout, LEAST(pmax_repair_max_rows, 9223372036854775806), partition_method, epoch, has_pmax,
-         sub_partitions, partition_data_directory, datetime_string
+         sub_partitions, partition_data_directory, datetime_string, long_trx_threshold
     INTO v_schema, v_table, v_ctype, v_ptype, v_interval, v_maxrun, v_lwt, v_limit, v_pm, v_epoch, v_haspmax,
-         v_sn, v_dd, v_dts
+         v_sn, v_dd, v_dts, v_trx
     FROM part_config WHERE id = p_id;
   SET v_lwt = LEAST(GREATEST(v_lwt, 1), 3600);
   IF v_ptype <> p_kind THEN
@@ -154,7 +162,7 @@ proc: BEGIN
   -- At most 400 partitions per statement (keeps the statement text small); each one leaves pmax in place.
   SET v_done = 0;
   chunk: WHILE v_done < v_k DO
-    SET v_j = v_done, v_list = '';
+    SET v_j = v_done, v_list = '', v_batch = 0;
     WHILE v_j < v_k AND v_j < v_done + 400 DO
       IF p_kind = 'time' THEN
         SET v_t_lo = _time_add(v_t_last, v_j * v_n, v_unit),
@@ -179,6 +187,7 @@ proc: BEGIN
           SET v_list = CONCAT(v_list, 'PARTITION ', _qi(_time_name(v_t_lo, v_unit, v_dts)), ' VALUES LESS THAN (',
                               v_b_hi, ')',
                               _part_place(_time_name(v_t_lo, v_unit, v_dts), v_sn, v_dd), ', ');
+          SET v_batch = v_batch + 1;
         END IF;
       ELSE
         SET v_i_lo = v_i_last + v_j * v_n;
@@ -186,6 +195,7 @@ proc: BEGIN
                             IF(v_pm = 'list_columns', CONCAT(' VALUES IN (', v_i_lo, ')'),
                                CONCAT(' VALUES LESS THAN (', v_i_lo + v_n, ')')),
                             _part_place(CONCAT('p', v_i_lo), v_sn, v_dd), ', ');
+        SET v_batch = v_batch + 1;
       END IF;
       SET v_j = v_j + 1;
     END WHILE;
@@ -201,12 +211,38 @@ proc: BEGIN
     ELSE
       SET v_sql = CONCAT('ALTER TABLE ', v_fq, ' ADD PARTITION (', LEFT(v_list, CHAR_LENGTH(v_list) - 2), ')');
     END IF;
+    -- the check of _maintain_core: behind such a transaction the ALTER would queue, and every new query behind it
+    IF v_trx > 0 AND NOT p_bulk THEN
+      SET v_blk = NULL;
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_blk = NULL;
+        -- SYSDATE() is the real clock; NOW() follows SET timestamp. trx_started is in the server's time zone,
+        -- the session may be in another one (the table's)
+        SET v_blk = (SELECT th.PROCESSLIST_ID
+                       FROM performance_schema.metadata_locks AS ml
+                       JOIN performance_schema.threads AS th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+                       JOIN information_schema.INNODB_TRX AS trx ON trx.trx_mysql_thread_id = th.PROCESSLIST_ID
+                      WHERE ml.OBJECT_TYPE = 'TABLE' AND ml.LOCK_STATUS = 'GRANTED'
+                        AND ml.OBJECT_SCHEMA = v_schema
+                        AND ml.OBJECT_NAME = v_table
+                        AND th.PROCESSLIST_ID <> CONNECTION_ID()
+                        AND TIMESTAMPDIFF(SECOND, trx.trx_started, CONVERT_TZ(SYSDATE(), @@SESSION.time_zone, 'SYSTEM')) > v_trx
+                      ORDER BY trx.trx_started
+                      LIMIT 1);
+      END;
+      IF v_blk IS NOT NULL THEN
+        SET v_ok = FALSE,
+            v_msg = CONCAT('session ', v_blk, ' holds a metadata lock on the table in a long transaction');
+        LEAVE chunk;
+      END IF;
+    END IF;
     SET SESSION lock_wait_timeout = v_lwt;
     CALL _exec(p_id, 'create_partition', v_sql, FALSE, v_ok, v_msg);
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF NOT v_ok THEN
       LEAVE chunk;
     END IF;
+    SET v_made = v_made + v_batch;
   END WHILE;
   CALL _tz_leave(v_old_tz);
   IF v_dlocked THEN
@@ -218,7 +254,7 @@ proc: BEGIN
     SET v_locked = FALSE;
   END IF;
   IF NOT v_ok THEN
-    CALL _fail(v_msg);
+    CALL _fail(IF(v_made = 0, v_msg, CONCAT(v_made, ' partitions kept, call again to resume: ', v_msg)));
   END IF;
 END$$
 
