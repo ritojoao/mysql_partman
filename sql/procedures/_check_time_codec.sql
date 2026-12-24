@@ -8,8 +8,8 @@ DELIMITER $$
 --   - both names must be given, each as schema.function, with only the characters of a plain identifier
 --   - each must exist as a FUNCTION, be DETERMINISTIC, be SQL SECURITY DEFINER and take exactly one parameter. An
 --     INVOKER function called from a partman procedure runs with the rights of the partman definer, so its author
---     would get them. The check is made here, at registration: the owners of the functions must still be trusted,
---     since a function can be replaced later
+--     would get them. _encode_time_by and _decode_value_by check it again before each call, since a function can be
+--     replaced later. The owners of the functions must still be trusted: the check and the call are not atomic
 --   - the encoder must return a plain integer (integer column) or text of at most 38 characters from
 --     [0-9A-Za-z_.:-] (CHAR/VARCHAR column), so that quoting a bound and reading it back is exact
 --   - every sampled value must fit the control column: text no longer than the column, an integer inside the
