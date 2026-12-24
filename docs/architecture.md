@@ -209,15 +209,18 @@ with `ADD PARTITION` and out-of-range inserts fail. That is the strict mode.
    `maintenance_wait` between tables.
 3. Purge `part_log` rows older than `log_retention_days` (0 = keep all): one
    `DELETE ... LIMIT 10000`, never in a dry run, silent if it fails.
-   `run_maintenance_proc` does the same; `run_maintenance_table` does not.
+   `run_maintenance_proc` does the same; `run_maintenance_table` of one table does not (with `p_table` NULL it
+   purges like `run_maintenance()`).
 
 `_maintain_one(config_id, analyze, dry_run)`:
 
 1. Skip when `undo_in_progress` or `partition_data_in_progress` (one `skipped` row,
    `maintenance_last_run` untouched). Otherwise `_tz_enter`, then the steps below
    (`_maintain_core`), then `_tz_leave`, also when the table fails.
-2. Read the layout from `information_schema.PARTITIONS`; verify it still matches
-   the config (method, expression, catch-all). A mismatch is an `error`, no DDL.
+2. Read the layout from `information_schema.PARTITIONS`; check that the last
+   partition is `pmax VALUES LESS THAN (MAXVALUE)`, after at least one other (with
+   `has_pmax = 0`: that there is no `MAXVALUE` partition). A mismatch is an `error`,
+   no DDL. The partition method and expression are not compared with `part_config`.
 3. Pre-check locks: if a transaction older than `long_trx_threshold` holds a
    metadata lock on the table (`performance_schema.metadata_locks` joined with
    `threads` and `information_schema.INNODB_TRX`), log `skipped` with the

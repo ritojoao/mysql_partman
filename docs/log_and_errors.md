@@ -371,7 +371,7 @@ The lock rows apply to real runs only. The in-progress check (`has not finished`
 | `source table must be schema-qualified, e.g. app.events` | the source name has no `schema.` | write `schema.table` |
 | `source table not found: <table>` | the source table does not exist | check the name |
 | `the source table is the managed table itself` | the source is the managed table | give another table |
-| `the table has no pmax partition (has_pmax = 0); there is nothing to drain` | a pmax drain on a table without `pmax` | nothing to do, or pass a source table to copy rows in |
+| `the table has no pmax partition (has_pmax = 0); there is nothing to drain` | a pmax drain on a table without `pmax` (also raised by `partition_data_async`) | nothing to do, or pass a source table to copy rows in |
 | `another partition_data_proc or undo_partition_proc is running for this table` | the table lock is held | wait, or check for a dead session |
 | `an unfinished <mode> run exists; finish it first` | the stored position belongs to a run of another mode (`pmax` or `source`) | run that mode to the end |
 | `an unfinished <method> drain exists; run it again with option method <method>` | the stored position belongs to a drain with another method | repeat with the same method |

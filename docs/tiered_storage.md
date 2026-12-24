@@ -70,7 +70,7 @@ UPDATE partman.part_config
        export_target          = 's3-eu-west-1://my-bucket/archive/app/events',
        export_format          = 'csv',
        export_warm_retention  = '7 days'
- WHERE parent_table = 'app.events';
+ WHERE table_schema = 'app' AND table_name = 'events';
 ```
 
 From then on each maintenance run:
@@ -110,7 +110,7 @@ Set up the role and the privilege first, as in
 ```sql
 UPDATE partman.part_config
    SET export_target = 's3-eu-west-1://my-bucket/archive/app/events', export_format = 'csv'
- WHERE parent_table = 'app.events';
+ WHERE table_schema = 'app' AND table_name = 'events';
 
 CALL partman.export_partition('app.events', 'p20260101', NULL);
 ```
@@ -124,7 +124,7 @@ first real export. A missing privilege is a `failed` row with the server error, 
 ```sql
 UPDATE partman.part_config
    SET export_target = 'file:///var/lib/mysql-files/archive/app/events', export_format = 'csv'
- WHERE parent_table = 'app.events';
+ WHERE table_schema = 'app' AND table_name = 'events';
 ```
 
 The server writes the file on its own host, so the path has to be inside `secure_file_priv`. Check it with
@@ -160,9 +160,10 @@ What it does:
   `AWS_PROFILE`) *(provider)*. The S3 `COPY` was not run against a real bucket; the local path was.
 - Verified with DuckDB 2.0.0 against mysql:8.4 and mariadb:11.4 (`tests/shell/test-export-parquet-real.sh`: 1000 rows,
   NULLs, accents, DECIMAL and microseconds read back unchanged). If the server certificate is self-signed, the
-  `mariadb` or `mysql` client that runs the final `CALL partman.record_export` verifies it by default and fails with a
-  TLS error, and the Parquet file stays written without a manifest row: pass a client option through
-  `--defaults-file` (`ssl-verify-server-cert=0`) or fix the certificate, then call `record_export` by hand.
+  `mariadb` client that runs the final `CALL partman.record_export` may verify it by default and fail with a TLS
+  error, and the Parquet file stays written without a manifest row: pass `ssl-ca=<CA file>` or
+  `loose-ssl-verify-server-cert=0` under `[client]` through `--defaults-file`, then call `record_export` by hand.
+  The MySQL client verifies the certificate only with `ssl-mode` `VERIFY_CA` or `VERIFY_IDENTITY`.
 - The password never goes on the command line (`--password` is refused). Use `--defaults-file` (mode 600) or
   `MYSQL_PWD`. For DuckDB the script writes the connection to a private temporary file that is removed on exit.
 - `--dry-run` prints the plan and runs nothing: no connection, no file.

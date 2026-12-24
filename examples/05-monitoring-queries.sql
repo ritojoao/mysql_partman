@@ -16,11 +16,17 @@ CALL partman.run_maintenance_table('partman_example_5.metrics', NULL, 0);
 
 SELECT partman.version() AS installed_version;
 
--- One row per managed table: partitions left, last run and status, errors in the last 24 hours.
-SELECT table_schema, table_name, partitions_left, last_status, errors_24h
+-- One row per managed table: partitions ahead, distance to the 8192 limit, last run and status, errors in the last 24 hours.
+SELECT table_schema, table_name, premade, premake, partitions_left, last_status, errors_24h
   FROM partman.status WHERE table_schema = 'partman_example_5';
 
--- Tables closest to running out of premade partitions.
+-- Tables with fewer partitions ahead than premake. A time table can show premade = premake - 1 between a period
+-- boundary and the next maintenance run, so alert on a lower value such as premade <= 1. premade is NULL for
+-- tables with a custom encoder.
+SELECT table_schema, table_name, premade, premake
+  FROM partman.status WHERE premade < premake ORDER BY premade;
+
+-- Distance to the 8192-partition limit.
 SELECT table_schema, table_name, partitions_left
   FROM partman.status ORDER BY partitions_left LIMIT 10;
 
