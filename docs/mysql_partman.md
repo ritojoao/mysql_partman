@@ -142,7 +142,7 @@ quoted parts of 64 characters with every backtick doubled.
   procedures that create or move data fail with `table must be schema-qualified, e.g. app.events` (the source and
   target tables of `partition_data_proc` and `undo_partition_proc` have their own text with `source` or
   `target`); the read-only procedures fail with `not managed: <name>`.
-- *Unreleased.* A table of the schema `mysql`, `sys`, `partman`, `information_schema` or `performance_schema` (any
+- *Since 1.3.0.* A table of the schema `mysql`, `sys`, `partman`, `information_schema` or `performance_schema` (any
   letter case) is refused with `partman: schema <name> is reserved: partman does not work on its tables`. The refusal
   holds for a `part_config` row that already exists, in every procedure that reads it, `config_cleanup` included.
   Remove such a row with `DELETE FROM partman.part_config`.
@@ -482,7 +482,7 @@ for an integer column). The names are stored in `part_config.time_encoder` and `
   also fit the control column: text no longer than the column, an integer inside the range of its type (`TINYINT`
   to `BIGINT`, signed or unsigned); otherwise the call is refused with `time_encoder value does not fit the column`.
   A later bound that does not fit still fails at the `ALTER TABLE`.
-- *Unreleased.* Both functions must be `SQL SECURITY DEFINER`, the default for a new function
+- *Since 1.3.0.* Both functions must be `SQL SECURITY DEFINER`, the default for a new function
   (`time_encoder must be SQL SECURITY DEFINER`, the same for `time_decoder`). An `INVOKER` function would run with the
   rights of the routine owner. The check runs at registration and again before every call. It is not atomic with the
   call, so the owner of the functions is trusted. A table with `INVOKER` functions fails in maintenance until the
@@ -596,7 +596,7 @@ when more are needed, when the table would pass 8192 partitions, when the layout
 `..., pmax VALUES LESS THAN (MAXVALUE)`, or when the table is partitioned by the other
 kind. These checks run before the first `ALTER TABLE`.
 
-*Unreleased.* The partitions are added in statements of at most 400. Each statement is atomic, the call is not. When
+*Since 1.3.0.* The partitions are added in statements of at most 400. Each statement is atomic, the call is not. When
 a later statement fails, the earlier partitions stay and the error says `<n> partitions kept, call again to resume`.
 Call again to continue. Before each `ALTER TABLE` the call checks for long transactions, as maintenance does, and
 raises `session <n> holds a metadata lock on the table in a long transaction` instead of queueing the statement.
@@ -617,7 +617,7 @@ CALL partman.run_maintenance();
 ```
 
 Maintains every table with `automatic_maintenance = 1`, in `maintenance_order`.
-*Unreleased.* A scheduler that calls `CALL partman.run_maintenance()` from cron sees a failed table only with the
+*Since 1.3.0.* A scheduler that calls `CALL partman.run_maintenance()` from cron sees a failed table only with the
 setting `raise_on_error` `on` (see [part_settings](#part_settings)).
 A failure while maintaining one table does not raise: it is logged as a `maintenance` row with status `error` (`errno N: message`), `maintenance_last_run` becomes NULL for that table, and the run continues with the next one. An error outside the per-table work, such as a failed lock or cursor statement, is raised to the caller after the lock is released. A server that is skipped (read-only, non-primary member) or a run that finds another one in progress does not raise either; it logs `skipped` or `skip` and returns. All rows of the call share one `part_log.run_id`. Pauses `maintenance_wait` seconds between tables (a larger value counts as 3600). Returns
 immediately when the server is read-only (`read_only`, `super_read_only` or `innodb_read_only`, as on an Aurora
@@ -753,7 +753,7 @@ also has rows is never overwritten: retention logs an `error` naming the table a
 partition, keeps the partition and goes on with the next one. Rename that table. Its
 rows stay in it.
 
-*Unreleased.* An archive table that waits for a restore (mark `[partman:pending]`, see
+*Since 1.3.0.* An archive table that waits for a restore (mark `[partman:pending]`, see
 [restore_partition](#restore_partition)) is not reused: retention logs an `error`. After an exchange
 into an emptied restored table, retention removes the `[partman:restored]` mark, so the table is an
 ordinary archive table again. Before each `DROP PARTITION` retention checks with a locking read that no
@@ -788,7 +788,7 @@ table. For one table, an error is raised when the statement fails or the table d
 exist (`partman: table does not exist: s.t`). For all tables, a failure is logged with
 status `error` and the next table runs.
 
-*Unreleased.* With the setting `skip_read_only` `on`, nothing is analyzed on a read-only server or on a Group
+*Since 1.3.0.* With the setting `skip_read_only` `on`, nothing is analyzed on a read-only server or on a Group
 Replication member that is not the primary. A call for one table raises `partman: server is read only (setting
 skip_read_only is on); not analyzed`, or the `Group Replication member` message. A call for all tables returns one
 row with an empty `Table`, `Msg_type` `note` and the reason, and logs nothing. Scheduled maintenance analyzes only the
@@ -834,7 +834,7 @@ A partition is refused, left as it is, with an `alert` in `part_log` (action
 `gap_fill`) and a row in the result with `statement` NULL, when it holds more than
 `pmax_repair_max_rows` rows, needs more pieces than `max_partitions_per_run`, would
 take the table past 8192 partitions, or when a piece would take the name of another
-partition. *Unreleased.* A real run also refuses a partition while a transaction older than `long_trx_threshold`
+partition. *Since 1.3.0.* A real run also refuses a partition while a transaction older than `long_trx_threshold`
 seconds holds a metadata lock on the table. A failing statement raises an error.
 
 Output: one row per statement or refusal, `action, statement, message`. With
@@ -978,7 +978,7 @@ it.
 | `stage_table` | `<table>_pmax_stage` | name of the staging table, in the schema of the managed table; needs `method` `stage`. It must not exist when a drain starts |
 | `allow_triggers` | false | `method` `stage` refuses a table with triggers, because they would fire for every row moved out and back; `true` accepts that |
 | `analyze` | false | `true` runs `ANALYZE TABLE` on the managed table once, when the run has finished (*since 0.9.0*). It is not run when the run stopped by `batches` or failed; a later run that finishes does it. A failed `ANALYZE` is logged (`analyze`, `error`) and does not fail the move. Accepts `true`, `false`, `1` and `0`; anything else is refused. pg_partman's `p_analyze` defaults to true; here the default is false, so calls that do not pass the key behave as before |
-| `batch_interval` | false | source table only (*since 0.9.0*; pg_partman's `p_batch_interval`). `true` makes one batch of all the source rows whose control value falls into one partition of the managed table (one time interval, or one id step), instead of `batch_size` rows. The oldest interval that still has rows goes first, or with `order` `'DESC'` the newest; an interval without rows is skipped and is not a batch, so `batches` counts intervals with rows (with it, pg_partman's `p_batch_count`). The partitions an interval needs are created first. `batch_size` is not used: passing it together with `batch_interval` is refused. Refused without a source table, with `method` `stage`, and on a time table whose control column is not `DATE`, `DATETIME` or `TIMESTAMP` (epoch, text and uuid columns). *Unreleased.* The control column of the source is checked too: it must be an integer or decimal type for an id table, and `DATE`, `DATETIME` or `TIMESTAMP` for a time table (`option batch_interval needs an integer or date control column in the source; copy by rows`). A string column sorts `'10'` before `'5'`, so rows would be left behind. On an id table each value must be a whole number. Rows whose control value is `NULL` are not moved. Accepts `true`, `false`, `1` and `0`. The position records the start of the next interval, not a key, so a run resumes only with the same option: the other mode is refused |
+| `batch_interval` | false | source table only (*since 0.9.0*; pg_partman's `p_batch_interval`). `true` makes one batch of all the source rows whose control value falls into one partition of the managed table (one time interval, or one id step), instead of `batch_size` rows. The oldest interval that still has rows goes first, or with `order` `'DESC'` the newest; an interval without rows is skipped and is not a batch, so `batches` counts intervals with rows (with it, pg_partman's `p_batch_count`). The partitions an interval needs are created first. `batch_size` is not used: passing it together with `batch_interval` is refused. Refused without a source table, with `method` `stage`, and on a time table whose control column is not `DATE`, `DATETIME` or `TIMESTAMP` (epoch, text and uuid columns). *Since 1.3.0.* The control column of the source is checked too: it must be an integer or decimal type for an id table, and `DATE`, `DATETIME` or `TIMESTAMP` for a time table (`option batch_interval needs an integer or date control column in the source; copy by rows`). A string column sorts `'10'` before `'5'`, so rows would be left behind. On an id table each value must be a whole number. Rows whose control value is `NULL` are not moved. Accepts `true`, `false`, `1` and `0`. The position records the start of the next interval, not a key, so a run resumes only with the same option: the other mode is refused |
 | `ignored_columns` | NULL (none) | source table only (*since 0.9.0*; pg_partman's `p_ignored_columns`). A JSON array of column names, for example `["audit_user"]`. These columns are not copied, so the column of the managed table takes its default, and they may exist on one table only. Refused: a name found on neither table, the control column, a primary key column, and a value that is not an array of strings. Without the option both tables must have the same columns (`same columns needed`) |
 | `max_threads_running` | NULL (off) | positive integer (*since 0.9.0*). Before each batch the server status `Threads_running` is read (`performance_schema.global_status` on MySQL, `information_schema.GLOBAL_STATUS` on MariaDB); while it is greater than the value the run sleeps 1 second and reads it again. A value that cannot be read counts as not exceeded |
 | `max_history_length` | NULL (off) | positive integer (*since 0.9.0*). The same loop on the InnoDB history list length (`information_schema.INNODB_METRICS`, `trx_rseg_history_len`). A value that cannot be read (no row) counts as not exceeded |
@@ -1157,7 +1157,7 @@ Day D of converting a large plain table into a partitioned one. `p_table` is the
 
 The tail starts at the highest first primary key column of `p_new` only when that column is the `AUTO_INCREMENT` column of the plain table. Otherwise (a UUID, `(tenant_id, id)`) it looks at every key, so a row written with a lower key is carried too. The keys that `p_new` held before the `RENAME` are saved in a temporary table, so a row deleted from the live table after the swap is not inserted again. The routine owner needs `CREATE TEMPORARY TABLES` on the schema, and the server needs temporary disk space for those keys. When the first column is not `AUTO_INCREMENT`, every key is read, and the time of that read is added before the `RENAME`.
 
-With `pre_verify` on, the call compares the rows below the highest key of `p_new` before the swap and stops when a row is missing from `p_new`. With `pre_verify` false, the tail carries it. *Unreleased.* A row that is in `p_new` and no longer in `p_table` also stops the call before the swap. With `pre_verify` false, or when the row is deleted just before the swap, the call fails after the swap instead. The rows stay, `part_log` has their number and the first 10 keys, and the final comparison is not made.
+With `pre_verify` on, the call compares the rows below the highest key of `p_new` before the swap and stops when a row is missing from `p_new`. With `pre_verify` false, the tail carries it. *Since 1.3.0.* A row that is in `p_new` and no longer in `p_table` also stops the call before the swap. With `pre_verify` false, or when the row is deleted just before the swap, the call fails after the swap instead. The rows stay, `part_log` has their number and the first 10 keys, and the final comparison is not made.
 
 With `autocommit = 0` in your session, run `COMMIT` after the call. Without it, a disconnect rolls the tail back while the names stay swapped, and the next call says that the conversion did not finish.
 
@@ -1165,7 +1165,7 @@ The `part_config` row follows the live table: it is renamed right after the `REN
 
 The counter is raised before every attempt of the `RENAME`. If the plain table handed out ids past the raised counter, the call fails with `id collision, ids <first> to <last> of <t>_old may be reused in <t>`: compare that id range in both tables. A column that is generated in one table and not in the other is refused. `INVISIBLE` columns are copied.
 
-Refused before anything changes (`partman: ...`): `p_new` not managed or not partitioned; both names in `part_config` (*Unreleased.*); a `partition_data_proc` or undo not finished; `p_table` already partitioned; a foreign key on or to `p_table`; different columns; no primary key; an `<t>_old` that exists or whose name is longer than 64 characters; tables in two schemas. A call after the conversion is done says `already converted`. *Unreleased.* After a call that stopped behind the `RENAME`, it says `names are swapped, but that call did not finish`: keep the old table and see [the error reference](log_and_errors.md).
+Refused before anything changes (`partman: ...`): `p_new` not managed or not partitioned; both names in `part_config` (*Since 1.3.0.*); a `partition_data_proc` or undo not finished; `p_table` already partitioned; a foreign key on or to `p_table`; different columns; no primary key; an `<t>_old` that exists or whose name is longer than 64 characters; tables in two schemas. A call after the conversion is done says `already converted`. *Since 1.3.0.* After a call that stopped behind the `RENAME`, it says `names are swapped, but that call did not finish`: keep the old table and see [the error reference](log_and_errors.md).
 
 | option | default | meaning |
 |---|---|---|
@@ -1199,7 +1199,7 @@ Exports one partition. The source is its archive table when it exists, else the 
 | `dry_run` | false | return the statement, write nothing, leave the manifest alone |
 | `overwrite` | false | replace the manifest row of this partition and format (on S3 also `OVERWRITE ON`); without it an existing row is refused. On `file:///` the server itself refuses to write over an existing file, which is a `failed` row |
 
-*Unreleased.* An archive table is refused when it was created by `restore_partition` (`cannot export a restored table: remove [partman:restored] from its comment first`). A table with `INVISIBLE` columns is refused, archive or live (`cannot export a table with INVISIBLE columns, SELECT * leaves them out: make them VISIBLE`). On a `file:///` target, when the archive table is exported after a live-partition export of the same format, the file name ends in `.archive.<ext>`, so the earlier file is not overwritten.
+*Since 1.3.0.* An archive table is refused when it was created by `restore_partition` (`cannot export a restored table: remove [partman:restored] from its comment first`). A table with `INVISIBLE` columns is refused, archive or live (`cannot export a table with INVISIBLE columns, SELECT * leaves them out: make them VISIBLE`). On a `file:///` target, when the archive table is exported after a live-partition export of the same format, the file name ends in `.archive.<ext>`, so the earlier file is not overwritten.
 
 A failed export is not an error of the call: read `part_export` or the result. Result set and `partman.partman_result`, one row: `action`, `statement`, `message` (`verified`, the error text, or NULL on a dry run). Log action `export`.
 
@@ -1235,7 +1235,7 @@ CALL partman.restore_partition(p_table, p_partition, p_options);
 
 Brings a cold partition back as a warm one. It reads the `verified` manifest row of the partition (format `csv` or `text`), creates the archive table `<table>_<partition>` (the name retention uses) like the managed table without partitioning, in `restore_schema`, else `retention_schema`, else the schema of the managed table, loads the files and compares `COUNT(*)` with `rows_exported`. The statement is `LOAD DATA FROM S3 PREFIX '<uri>.part_'` for an `s3-<region>://` URI (with `IGNORE 1 LINES` for csv; never run against Aurora, only `dry_run` is tested) and `LOAD DATA INFILE '<file>'` for `file:///`, with `CHARACTER SET utf8mb4`. A Parquet export is refused: the server cannot read it. It does not change the managed table or `part_export`, and takes `GET_LOCK('partman.maintenance')` (not on a dry run).
 
-*Unreleased.* The new table gets `[partman:restored][partman:pending]` in its comment. `[partman:pending]` is removed when the row count matches. `[partman:restored]` stays: warm drop and `export_pending` skip the table, `export_partition` refuses it, and you drop it by hand. Retention removes the mark only when it exchanges a partition into the emptied table.
+*Since 1.3.0.* The new table gets `[partman:restored][partman:pending]` in its comment. `[partman:pending]` is removed when the row count matches. `[partman:restored]` stays: warm drop and `export_pending` skip the table, `export_partition` refuses it, and you drop it by hand. Retention removes the mark only when it exchanges a partition into the emptied table.
 
 MariaDB loads inside the call. MySQL refuses `LOAD DATA` inside a routine (error 1295): the call leaves the empty table and returns the statement with the message `pending: run the statement with the client, then call restore_partition with {"verify": true}` (log status `skip`); the client runs the statement and calls again with `{"verify": true}`, which counts the table and finishes. The code takes this path on any error 1295 at the load.
 
@@ -1334,7 +1334,7 @@ them. A real run returns no result set; the rows are in `partman.partman_result`
 as `retention`, with run_id NULL. A failure raises `partman: retention failed: <message>`, with the first error of this call.
 The result holds only the statements of this call.
 
-*Unreleased.* An id table whose highest value is more than `max_partitions_per_run` partitions ahead is refused, also in a dry run
+*Since 1.3.0.* An id table whose highest value is more than `max_partitions_per_run` partitions ahead is refused, also in a dry run
 (`retention failed: MAX(<column>) is over max_partitions_per_run partitions ahead; check for bad rows`). A real run
 refuses while a transaction older than `long_trx_threshold` seconds holds a metadata lock on the table
 (`retention failed: session <n> holds a metadata lock on the table in a long transaction`). A real run also raises
@@ -1451,7 +1451,7 @@ applies to partitions created from then on. Do not change `control_column`,
 | `default_premake` | `4` | used when `premake` is NULL; whole number, a value above 8000 counts as 8000, a negative or non-numeric value counts as 4; 0 is accepted: `create_parent` with premake NULL then keeps 0 ahead, while `create_partition` raises it to 1 (its minimum) |
 | `test_hooks` | `off` | `on` makes `_load_check` honour the session variables `@partman_test_threads_running`, `@partman_test_history_length` and `@partman_test_applier_queue` in place of the server load; for the test suite only (0.9.0). With `off` the variables are ignored, so a session that only has `EXECUTE` cannot fake a low load to get past a throttle limit. Only an account that can write `part_settings` can turn it on; leave it `off` in production |
 | `schema_lock_wait` | `60` | seconds `run_maintenance_schema` (and the per-schema events) waits for `partman.maintenance` while another run holds it, before it logs `skip`; `0` skips at once, a value that is not a whole number of seconds counts as `60`, and a value above `3600` (one hour) counts as `3600` (0.9.0). `run_maintenance` and `run_maintenance_table` never wait |
-| `raise_on_error` | no row (off) | *Unreleased.* `on`: a run of `run_maintenance` that is not a dry run raises `partman: maintenance run <id>: <n> table(s) failed` after all tables, so cron or a client sees the failure. Add it with `INSERT INTO partman.part_settings (name, value) VALUES ('raise_on_error', 'on')` |
+| `raise_on_error` | no row (off) | *Since 1.3.0.* `on`: a run of `run_maintenance` that is not a dry run raises `partman: maintenance run <id>: <n> table(s) failed` after all tables, so cron or a client sees the failure. Add it with `INSERT INTO partman.part_settings (name, value) VALUES ('raise_on_error', 'on')` |
 
 ### part_throttle
 

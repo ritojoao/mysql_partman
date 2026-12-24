@@ -277,7 +277,7 @@ While `<name>_mpmold` exists, only a call with `verify` is accepted. A table wit
 
 ### A partition that comes back
 
-*Unreleased.* Late rows can bring back a partition whose archive table was exported and dropped. Retention archives it
+*Since 1.3.0.* Late rows can bring back a partition whose archive table was exported and dropped. Retention archives it
 again under the same name, but the verified export holds the first rows only. Retention adds `[partman:unexported]` to
 the comment of the new archive table and logs an `alert`. Warm drop, `export_pending` and `restore_partition` with
 `replace` leave the table alone. The old export stays.

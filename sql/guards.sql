@@ -80,6 +80,7 @@ BEGIN
   END IF;
   -- 0.9.0--1.0.0 changes no table: there is no layout to check for it.
   -- 1.1.0--1.2.0 changes no table: there is no layout to check for it.
+  -- 1.2.0--1.3.0 changes no table: there is no layout to check for it.
   -- 1.0.0--1.1.0 adds export_target, export_format and export_warm_retention: the routines name them, so the update comes first.
   IF EXISTS (SELECT 1 FROM information_schema.TABLES
               WHERE TABLE_SCHEMA = 'partman' AND TABLE_NAME = 'part_config')

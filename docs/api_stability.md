@@ -89,6 +89,12 @@ Parameters are listed as `MODE name` in declaration order. The list is the one a
 The column lists of `part_config`, `part_log`, `part_settings`, `part_async_queue`, `part_throttle` and `part_export` are in `tests/test-api-surface.sql` and in the
 reference, [mysql_partman.md](mysql_partman.md).
 
+## Changes in 1.3.0
+
+No public routine, parameter, view or column changed. One setting is new: `raise_on_error` in `part_settings`, off when
+it has no row. Calls that lost rows, or that ran with wrong or unsafe input, are now refused with a `partman: ` error;
+[CHANGELOG.md](../CHANGELOG.md) lists each one.
+
 ## Additions in 1.2.0 and in 1.1.0
 
 Every change in 1.2.0 and in 1.1.0 is an addition, as the rules above allow in a minor release:

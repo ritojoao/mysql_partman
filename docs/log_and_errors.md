@@ -2,7 +2,7 @@
 
 What mysql_partman writes to `partman.part_log` and every error it raises to the caller. The tables are
 built from the routines under `sql/procedures/`. For views and alert rules see [monitoring.md](monitoring.md).
-Describes version 1.2.0.
+Describes version 1.3.0.
 
 - [How rows are written](#how-rows-are-written)
 - [part_log actions and statuses](#part_log-actions-and-statuses)
@@ -628,7 +628,7 @@ install needs a sql_mode without ORACLE and NO_BACKSLASH_ESCAPES`. It also stops
 updates/mysql_partman--<from>--<to>.sql first`. It checks `part_config` for six columns, in this order. The
 first one missing names the script to apply: `maintenance_last_run` (`0.2.0--0.3.0`), `partition_method`
 (`0.4.0--0.5.0`), `partition_data_in_progress` (`0.5.0--0.6.0`), `datetime_string` (`0.6.0--0.7.0`),
-`time_decoder` (`0.8.0--0.9.0`), `export_warm_retention` (`1.0.0--1.1.0`). The steps 0.7.0 to 0.8.0 and 0.9.0 to 1.0.0 have no check: they change no table.
+`time_decoder` (`0.8.0--0.9.0`), `export_warm_retention` (`1.0.0--1.1.0`). The steps 0.7.0 to 0.8.0, 0.9.0 to 1.0.0, 1.1.0 to 1.2.0 and 1.2.0 to 1.3.0 have no check: they change no table.
 The step 0.8.0 to 0.9.0 adds `time_encoder` and `time_decoder`, and the routines name them, so the update must
 come first. Apply the script, then install again. See [upgrading.md](upgrading.md).
 

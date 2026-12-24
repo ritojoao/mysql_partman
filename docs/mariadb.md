@@ -19,7 +19,7 @@ them fails the build.
 
 ## Install
 
-There is one install file for both servers: `dist/mysql_partman--1.2.0.sql`. There is no MariaDB variant; the few
+There is one install file for both servers: `dist/mysql_partman--1.3.0.sql`. There is no MariaDB variant; the few
 differences are handled by runtime branches (see "How the code branches"). Install it with the `mariadb` client the
 same way as with `mysql`.
 

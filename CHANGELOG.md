@@ -2,7 +2,11 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); older sections keep their original layout.
 
-## Unreleased
+## 1.3.0 (2026-12-24)
+
+Fixes for cases where 1.2.0 could lose rows or updates, in `undo_partition_proc`, `partition_data_proc`,
+`convert_cutover`, `restore_partition` and warm drop. No public routine, parameter or column changes
+(see `docs/api_stability.md`). Read [From 1.2.0 to 1.3.0](docs/upgrading.md#from-120-to-130) before you upgrade.
 
 - Fix a possible loss of rows in `undo_partition_proc`: a row committed into a partition just before the partition was dropped was deleted with it. No partition is dropped while rows move now, so the space of the table is freed at the end by `REMOVE PARTITIONING`. A late row is kept and reported with `rows arrived while moving`. Test: `tests/shell/test-fix-undo-late-rows.sh`.
 - Fix lost updates in `partition_data_proc` and `undo_partition_proc`: under `READ COMMITTED`, an `UPDATE` committed between the copy and the delete of a batch was thrown away. The rows of a batch are now locked. Test: `tests/shell/test-fix-data-lost-update.sh`.
