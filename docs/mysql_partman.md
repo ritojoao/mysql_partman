@@ -1159,6 +1159,8 @@ The tail starts at the highest first primary key column of `p_new` only when tha
 
 With `pre_verify` on, the call compares the rows below the highest key of `p_new` before the swap and stops when a row is missing from `p_new`. With `pre_verify` false, the tail carries it. *Unreleased.* A row that is in `p_new` and no longer in `p_table` also stops the call before the swap. With `pre_verify` false, or when the row is deleted just before the swap, the call fails after the swap instead. The rows stay, `part_log` has their number and the first 10 keys, and the final comparison is not made.
 
+With `autocommit = 0` in your session, run `COMMIT` after the call. Without it, a disconnect rolls the tail back while the names stay swapped, and the next call says that the conversion did not finish.
+
 The `part_config` row follows the live table: it is renamed right after the `RENAME`, before the tail, and keeps that name when the tail or a later check fails. When the first primary key column does not grow with inserts, the application can insert a low key after the swap. That key falls inside the verified range, so the call reports a difference in the row count. `part_config` is already correct.
 
 The counter is raised before every attempt of the `RENAME`. If the plain table handed out ids past the raised counter, the call fails with `id collision, ids <first> to <last> of <t>_old may be reused in <t>`: compare that id range in both tables. A column that is generated in one table and not in the other is refused. `INVISIBLE` columns are copied.
