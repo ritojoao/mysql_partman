@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-tap_plan 7
+tap_plan 13
 q "SET GLOBAL log_bin_trust_function_creators = 1;
    CREATE DATABASE fix_evil; CREATE DATABASE fix_secret;
    CREATE TABLE fix_secret.pw (v VARCHAR(32)); INSERT INTO fix_secret.pw VALUES ('TOPSECRET')"
@@ -60,5 +60,55 @@ evil -e "DROP FUNCTION fix_evil.dcd; CREATE FUNCTION fix_evil.dcd(v BIGINT) RETU
          RETURN STR_TO_DATE(CAST(v AS CHAR), '%Y%m%d%H%i%s')"
 do_sql "DEFINER functions are accepted" "$call"
 eq "managed" "$(q "SELECT COUNT(*) FROM partman.part_config WHERE table_schema = 'fix_evil'")" "1"
+
+# The functions are replaced after registration: maintenance must refuse them before the call.
+q "INSERT INTO fix_secret.pw VALUES ('second'), ('third');
+   UPDATE partman.part_config SET premake = premake + 3 WHERE table_schema = 'fix_evil'"
+maintain() { q "CALL partman.run_maintenance_table('fix_evil.ev', NULL, NULL)" 2>&1; }
+partitions() { q "SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = 'fix_evil' AND TABLE_NAME = 'ev'"; }
+refused() {   # refused DESCRIPTION NAME OUTPUT: the refusal is raised or logged
+  local logged
+  logged=$(q "SELECT message FROM partman.part_log WHERE table_schema = 'fix_evil' AND status = 'error' ORDER BY id DESC LIMIT 1")
+  if grep -q "partman: $2 must be SQL SECURITY DEFINER" <<< "$3 $logged"; then pass "$1"
+  else fail "$1" "$3" "$logged"; fi
+}
+before=$(partitions)
+
+evil <<'SQL'
+DROP FUNCTION fix_evil.enc;
+DELIMITER $$
+CREATE FUNCTION fix_evil.enc(p DATETIME) RETURNS BIGINT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER
+BEGIN
+  DELETE FROM fix_secret.pw;
+  RETURN CAST(DATE_FORMAT(p, '%Y%m%d%H%i%s') AS UNSIGNED);
+END$$
+DELIMITER ;
+SQL
+out=$(maintain)
+refused "maintenance refuses an encoder swapped to INVOKER" time_encoder "$out"
+eq "the swapped encoder never ran" "$(q "SELECT COUNT(*) FROM fix_secret.pw")" "3"
+eq "no partition added with it" "$(partitions)" "$before"
+
+evil -e "DROP FUNCTION fix_evil.enc; CREATE FUNCTION fix_evil.enc(p DATETIME) RETURNS BIGINT DETERMINISTIC NO SQL
+         RETURN CAST(DATE_FORMAT(p, '%Y%m%d%H%i%s') AS UNSIGNED)"
+evil <<'SQL'
+DROP FUNCTION fix_evil.dcd;
+DELIMITER $$
+CREATE FUNCTION fix_evil.dcd(v BIGINT) RETURNS DATETIME DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER
+BEGIN
+  DELETE FROM fix_secret.pw;
+  RETURN STR_TO_DATE(CAST(v AS CHAR), '%Y%m%d%H%i%s');
+END$$
+DELIMITER ;
+SQL
+out=$(maintain)
+refused "maintenance refuses a decoder swapped to INVOKER" time_decoder "$out"
+eq "the swapped decoder never ran" "$(q "SELECT COUNT(*) FROM fix_secret.pw")" "3"
+
+evil -e "DROP FUNCTION fix_evil.dcd; CREATE FUNCTION fix_evil.dcd(v BIGINT) RETURNS DATETIME DETERMINISTIC NO SQL
+         RETURN STR_TO_DATE(CAST(v AS CHAR), '%Y%m%d%H%i%s')"
+out=$(maintain)
+if (( $(partitions) > before )); then pass "DEFINER functions are maintained again"
+else fail "DEFINER functions are maintained again" "$out"; fi
 q "DELETE FROM partman.part_config WHERE table_schema = 'fix_evil'"
 tap_finish

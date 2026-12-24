@@ -617,6 +617,26 @@ main: BEGIN
     ELSEIF v_badkey IS NOT NULL THEN
       CALL _fail('A UNIQUE INDEX must include all columns in the table''s partitioning function');
     END IF;
+    -- The same rule covers the subpartitioning columns: each KEY column, or a HASH expression that is one column.
+    -- The columns of a longer HASH expression are not read here: the ALTER checks them.
+    IF v_sn IS NOT NULL THEN
+      SET v_badkey = (SELECT s.INDEX_NAME
+                        FROM information_schema.STATISTICS AS s
+                        JOIN information_schema.COLUMNS AS c
+                          ON c.TABLE_SCHEMA = v_schema AND c.TABLE_NAME = v_table
+                         AND IF(v_sm = 'key', LOCATE(_qi(c.COLUMN_NAME), v_sx) > 0,
+                                c.COLUMN_NAME = TRIM(BOTH '`' FROM v_sx))
+                       WHERE s.TABLE_SCHEMA = v_schema AND s.TABLE_NAME = v_table AND s.NON_UNIQUE = 0
+                       GROUP BY s.INDEX_NAME, c.COLUMN_NAME
+                      HAVING SUM(COALESCE(s.COLUMN_NAME = c.COLUMN_NAME, 0)) = 0
+                       ORDER BY s.INDEX_NAME <> 'PRIMARY'
+                       LIMIT 1);
+      IF v_badkey = 'PRIMARY' THEN
+        CALL _fail('A PRIMARY KEY must include all columns in the table''s partitioning function');
+      ELSEIF v_badkey IS NOT NULL THEN
+        CALL _fail('A UNIQUE INDEX must include all columns in the table''s partitioning function');
+      END IF;
+    END IF;
 
     -- First boundary, then everything up to the target maintenance would use: premake periods past the
     -- one holding NOW() (time) or id 0 (id), or past the first partition when that is later.
