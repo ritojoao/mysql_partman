@@ -5,7 +5,7 @@ supported PostgreSQL version. mysql_partman follows the same model.
 
 ## Size and last full runs
 
-292 test files (223 SQL, 69 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
+293 test files (223 SQL, 70 shell) run in CI on MySQL 8.0.39, 8.4 and `mysql:latest`, and on MariaDB 10.11 and 11.4,
 plus a simulated RDS, asynchronous replication and a two-node Group Replication cluster.
 On 2026-12-08, `MPM_IMAGES=mysql:8.4 tests/run.sh` (8.4.13) passed 6817 assertions in 245 files.
 On 2026-12-09, a local run (not in the CI matrix) of the same suite passed on `mysql:9` (9.7.4, 6817 assertions) and
@@ -477,7 +477,7 @@ File names mirror pg_partman where the case is the same.
 | `test-fix-cutover-columns.sql` (9) | `convert_cutover` copies by column name: generated and `INVISIBLE` columns | Unreleased |
 | `test-fix-cutover-composite-tail.sql` (5) | the tail carries a low key written after the copy when the first key column does not increase | Unreleased |
 | `test-fix-cutover-deleted-after-copy.sql` (25) | a row deleted from the old table after its copy stops the cutover, or is reported after the swap | Unreleased |
-| `test-fix-cutover-config.sql` (24) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback | Unreleased |
+| `test-fix-cutover-config.sql` (27) | `part_config` follows the live table when a check after the `RENAME` fails, forward and rollback; a call after an unfinished one says so, also with `old_name` or without the old table | Unreleased |
 | `test-fix-data-dryrun-stats.sql` (3) | `dry_run` estimates rows from current statistics | Unreleased |
 | `test-fix-data-dump-key-quotes.sql` (4) | dump of a `KEY` subpartitioned table created under `ANSI_QUOTES` | Unreleased |
 | `test-fix-data-interval-integer.sql` (14) | `batch_interval` refuses a source control column of the wrong type, and a value past `BIGINT` | Unreleased |
@@ -512,6 +512,7 @@ File names mirror pg_partman where the case is the same.
 | `shell/test-fix-shell-parquet.sh` (9) | `bin/export_parquet.sh`: file name, password quoting and redaction | Unreleased |
 | `shell/test-fix-shell-throttle.sh` (15) | `bin/throttle_on_replica_lag.sh`: options, time limit, MariaDB channels | Unreleased |
 | `shell/test-fix-shell-upgrade.sh` (12) | `bin/upgrade.sh`: dist choice, `$MYSQL`, rerun after a failure | Unreleased |
+| `shell/test-fix-completion-type.sh` (14) | `partition_data_proc`, `convert_cutover` and `undo_partition_proc` with `completion_type` `CHAIN` and `RELEASE` | Unreleased |
 | `shell/test-fix-undo-late-rows.sh` (11) | a row that arrives during `undo_partition_proc` survives | Unreleased |
 
 The `test-crash-*.sh` files start a server of their own (container `<suite container>-crash-<name>`, own volume, 700 MB), kill it with `docker kill -s KILL`, start it again on the same volume and run the same call; the helpers are in `tests/shell/crash-lib.sh`, which is not a test. Each removes its container and volume on exit. They take a few minutes each.

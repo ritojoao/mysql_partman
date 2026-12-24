@@ -1,7 +1,7 @@
 -- part_config follows the live table even when a check after the RENAME fails: forward (a difference found by the
 -- verification), rollback after an update and a delete on the partitioned table, and a rollback whose copy-back fails.
--- Plan: 24 assertions.
-CALL tap.plan(24);
+-- Plan: 27 assertions.
+CALL tap.plan(27);
 CALL tap.set_now('2026-11-10 12:00:00');
 CALL tap.mysql_only_set('information_schema_stats_expiry = 0');
 SET @partman_quiet = 1;
@@ -84,4 +84,17 @@ SET autocommit = 1;
 CALL tap.query_is('SELECT table_name FROM partman.part_config WHERE table_name IN (''f'', ''f_new'')', 'f', 'autocommit off: part_config names the live table');
 CALL tap.throws_ok('CALL partman.convert_cutover(''t.f'', ''t.f_new'', NULL)', 'that call did not finish', 'the same call again says that the conversion did not finish');
 CALL tap.lives_ok('CALL partman.convert_cutover(''t.f'', ''t.f_new'', ''{"rollback": true}'')', 'the rollback runs');
+
+-- the same with option old_name in the first call only, and after the old table is gone
+CREATE TABLE t.g (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, v INT);
+INSERT INTO t.g (v) VALUES (1), (2);
+CREATE TABLE t.g_new LIKE t.g;
+CALL partman.create_partition('t.g_new', 'id', '10', '{"premake": 2}');
+CALL partman.partition_data_proc('t.g_new', 't.g', NULL);
+ALTER TABLE t.g_new ADD CONSTRAINT g_small CHECK (v < 100);
+INSERT INTO t.g (v) VALUES (500);
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.g'', ''t.g_new'', ''{"old_name": "g_bak"}'')', '.', 'the tail fails with old_name');
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.g'', ''t.g_new'', NULL)', 'that call did not finish', 'a call without old_name says that it did not finish');
+DROP TABLE t.g_bak;
+CALL tap.throws_ok('CALL partman.convert_cutover(''t.g'', ''t.g_new'', NULL)', 'that call did not finish', 'also when the old table is gone');
 CALL tap.finish();

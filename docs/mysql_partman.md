@@ -1163,7 +1163,7 @@ The `part_config` row follows the live table: it is renamed right after the `REN
 
 The counter is raised before every attempt of the `RENAME`. If the plain table handed out ids past the raised counter, the call fails with `id collision, ids <first> to <last> of <t>_old may be reused in <t>`: compare that id range in both tables. A column that is generated in one table and not in the other is refused. `INVISIBLE` columns are copied.
 
-Refused before anything changes (`partman: ...`): `p_new` not managed or not partitioned; both names in `part_config` (*Unreleased.*); a `partition_data_proc` or undo not finished; `p_table` already partitioned; a foreign key on or to `p_table`; different columns; no primary key; an `<t>_old` that exists or whose name is longer than 64 characters; tables in two schemas. A call after the conversion is done says `already converted`.
+Refused before anything changes (`partman: ...`): `p_new` not managed or not partitioned; both names in `part_config` (*Unreleased.*); a `partition_data_proc` or undo not finished; `p_table` already partitioned; a foreign key on or to `p_table`; different columns; no primary key; an `<t>_old` that exists or whose name is longer than 64 characters; tables in two schemas. A call after the conversion is done says `already converted`. *Unreleased.* After a call that stopped behind the `RENAME`, it says `names are swapped, but that call did not finish`: keep the old table and see [the error reference](log_and_errors.md).
 
 | option | default | meaning |
 |---|---|---|

@@ -120,7 +120,7 @@ pdp: BEGIN
       SET v_errmsg = CONCAT('errno ', v_errno, ': ', v_errmsg);
     END IF;
     IF v_in_txn THEN
-      ROLLBACK;
+      ROLLBACK AND NO CHAIN NO RELEASE;
     END IF;
     CALL _tz_leave(v_old_tz);
     IF v_old_exp IS NOT NULL THEN
@@ -637,7 +637,7 @@ pdp: BEGIN
                                                    'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED),
                                                    'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
-      COMMIT;
+      COMMIT AND NO CHAIN NO RELEASE;
       SET v_in_txn = FALSE;
       CALL _log(v_id, 'partition_data', 'ok', NULL,
                 CONCAT('batch ', v_batches, ': ', v_rows, ' rows, ', v_total, ' in total, interval ', v_pname));
@@ -677,7 +677,7 @@ pdp: BEGIN
          SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED),
                                                    'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
-      COMMIT;
+      COMMIT AND NO CHAIN NO RELEASE;
       SET v_in_txn = FALSE;
       CALL _log(v_id, 'partition_data', 'ok', NULL,
                 CONCAT('batch ', v_batches, ': ', v_rows, ' rows, ', v_total, ' in total, up to key ', v_upper));
@@ -733,7 +733,7 @@ pdp: BEGIN
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
                                                      'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         CALL _log(v_id, 'partition_data', 'ok', NULL,
                   CONCAT('batch ', v_batches, ': ', v_rows, ' rows staged, ', v_total, ' in total, up to key ', v_upper));
@@ -775,7 +775,7 @@ pdp: BEGIN
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
                                                      'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         CALL _log(v_id, 'partition_data', 'ok', NULL,
                   CONCAT('batch ', v_batches, ': ', v_rows, ' rows copied back, ', v_rows_in, ' in total, up to key ', v_upper));

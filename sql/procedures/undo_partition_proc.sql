@@ -54,7 +54,7 @@ undo_main: BEGIN
       SET v_errmsg = CONCAT('errno ', v_errno, ': ', v_errmsg);
     END IF;
     IF v_in_txn THEN
-      ROLLBACK;
+      ROLLBACK AND NO CHAIN NO RELEASE;
     END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF v_lock IS NOT NULL THEN
@@ -235,7 +235,7 @@ undo_main: BEGIN
         SET v_in_txn = TRUE;
         START TRANSACTION;
         CALL _batch_copy(v_from, v_tgt_fq, v_cols, v_pk, v_where, TRUE, v_rows);
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         SET v_total = v_total + v_rows, v_batches = v_batches + 1;
         CALL _log(v_id, 'undo', 'ok', NULL,

@@ -127,10 +127,11 @@ BEGIN
     IF v_id IS NULL THEN
       SET v_id = _config_id(p_table);
       IF v_id IS NOT NULL AND _convert_partitioned(v_ts, v_tn) THEN
-        -- a crash or an error behind the RENAME leaves no 'done' row after it: the old table may be the only full copy
+        -- a crash or an error behind the RENAME leaves no 'done' row after it: the old table may be the only full copy.
+        -- The old table is not looked for: it may have another name (old_name) or be dropped already
         SELECT MAX(id) INTO v_renamed FROM part_log
          WHERE config_id = v_id AND action = 'convert_cutover' AND status = 'ok' AND statement LIKE 'RENAME TABLE%';
-        IF v_renamed IS NOT NULL AND _convert_exists(v_ts, v_old)
+        IF v_renamed IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM part_log WHERE config_id = v_id AND id > v_renamed
                               AND action = 'convert_cutover' AND message LIKE 'done: %') THEN
           CALL _fail('names are swapped, but that call did not finish: rows may be missing. Keep the old table, see part_log');

@@ -1789,8 +1789,9 @@ BEGIN
     SET @partman_cv_swapped = 1;
     IF p_cfg_name IS NOT NULL THEN
       UPDATE part_config SET table_name = p_cfg_name WHERE id = p_cfg;
-      -- the RENAME cannot be rolled back, so with autocommit off the new name must not be either
-      COMMIT;
+      -- the RENAME cannot be rolled back, so with autocommit off the new name must not be either;
+      -- NO CHAIN NO RELEASE: the caller's completion_type must not open a transaction or close the session here
+      COMMIT AND NO CHAIN NO RELEASE;
     END IF;
     IF v_auto IS NOT NULL THEN
       SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_park));
@@ -6354,10 +6355,11 @@ BEGIN
     IF v_id IS NULL THEN
       SET v_id = _config_id(p_table);
       IF v_id IS NOT NULL AND _convert_partitioned(v_ts, v_tn) THEN
-        -- a crash or an error behind the RENAME leaves no 'done' row after it: the old table may be the only full copy
+        -- a crash or an error behind the RENAME leaves no 'done' row after it: the old table may be the only full copy.
+        -- The old table is not looked for: it may have another name (old_name) or be dropped already
         SELECT MAX(id) INTO v_renamed FROM part_log
          WHERE config_id = v_id AND action = 'convert_cutover' AND status = 'ok' AND statement LIKE 'RENAME TABLE%';
-        IF v_renamed IS NOT NULL AND _convert_exists(v_ts, v_old)
+        IF v_renamed IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM part_log WHERE config_id = v_id AND id > v_renamed
                               AND action = 'convert_cutover' AND message LIKE 'done: %') THEN
           CALL _fail('names are swapped, but that call did not finish: rows may be missing. Keep the old table, see part_log');
@@ -7580,7 +7582,7 @@ pdp: BEGIN
       SET v_errmsg = CONCAT('errno ', v_errno, ': ', v_errmsg);
     END IF;
     IF v_in_txn THEN
-      ROLLBACK;
+      ROLLBACK AND NO CHAIN NO RELEASE;
     END IF;
     CALL _tz_leave(v_old_tz);
     IF v_old_exp IS NOT NULL THEN
@@ -8097,7 +8099,7 @@ pdp: BEGIN
                                                    'next', v_inext, 'end', CAST(v_iend AS SIGNED), 'rows', CAST(v_total AS SIGNED),
                                                    'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
-      COMMIT;
+      COMMIT AND NO CHAIN NO RELEASE;
       SET v_in_txn = FALSE;
       CALL _log(v_id, 'partition_data', 'ok', NULL,
                 CONCAT('batch ', v_batches, ': ', v_rows, ' rows, ', v_total, ' in total, interval ', v_pname));
@@ -8137,7 +8139,7 @@ pdp: BEGIN
          SET partition_data_position = JSON_OBJECT('mode', 'source', 'source', v_srcname, 'order', v_order, 'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED),
                                                    'skip', CAST(v_skip AS SIGNED))
        WHERE id = v_id;
-      COMMIT;
+      COMMIT AND NO CHAIN NO RELEASE;
       SET v_in_txn = FALSE;
       CALL _log(v_id, 'partition_data', 'ok', NULL,
                 CONCAT('batch ', v_batches, ': ', v_rows, ' rows, ', v_total, ' in total, up to key ', v_upper));
@@ -8193,7 +8195,7 @@ pdp: BEGIN
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'out', 'stage', v_stage_full,
                                                      'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         CALL _log(v_id, 'partition_data', 'ok', NULL,
                   CONCAT('batch ', v_batches, ': ', v_rows, ' rows staged, ', v_total, ' in total, up to key ', v_upper));
@@ -8235,7 +8237,7 @@ pdp: BEGIN
            SET partition_data_position = JSON_OBJECT('mode', 'pmax', 'method', 'stage', 'phase', 'in', 'stage', v_stage_full,
                                                      'key', JSON_EXTRACT(v_upper, '$'), 'rows', CAST(v_total AS SIGNED), 'rows_in', CAST(v_rows_in AS SIGNED))
          WHERE id = v_id;
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         CALL _log(v_id, 'partition_data', 'ok', NULL,
                   CONCAT('batch ', v_batches, ': ', v_rows, ' rows copied back, ', v_rows_in, ' in total, up to key ', v_upper));
@@ -9371,7 +9373,7 @@ undo_main: BEGIN
       SET v_errmsg = CONCAT('errno ', v_errno, ': ', v_errmsg);
     END IF;
     IF v_in_txn THEN
-      ROLLBACK;
+      ROLLBACK AND NO CHAIN NO RELEASE;
     END IF;
     SET SESSION lock_wait_timeout = v_old_lwt;
     IF v_lock IS NOT NULL THEN
@@ -9552,7 +9554,7 @@ undo_main: BEGIN
         SET v_in_txn = TRUE;
         START TRANSACTION;
         CALL _batch_copy(v_from, v_tgt_fq, v_cols, v_pk, v_where, TRUE, v_rows);
-        COMMIT;
+        COMMIT AND NO CHAIN NO RELEASE;
         SET v_in_txn = FALSE;
         SET v_total = v_total + v_rows, v_batches = v_batches + 1;
         CALL _log(v_id, 'undo', 'ok', NULL,

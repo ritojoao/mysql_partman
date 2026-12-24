@@ -168,8 +168,9 @@ BEGIN
     SET @partman_cv_swapped = 1;
     IF p_cfg_name IS NOT NULL THEN
       UPDATE part_config SET table_name = p_cfg_name WHERE id = p_cfg;
-      -- the RENAME cannot be rolled back, so with autocommit off the new name must not be either
-      COMMIT;
+      -- the RENAME cannot be rolled back, so with autocommit off the new name must not be either;
+      -- NO CHAIN NO RELEASE: the caller's completion_type must not open a transaction or close the session here
+      COMMIT AND NO CHAIN NO RELEASE;
     END IF;
     IF v_auto IS NOT NULL THEN
       SET @partman_cv_sql = CONCAT('SELECT MAX(', _qi(v_auto), ') INTO @partman_cv_max FROM ', v_qs, _qi(p_park));
